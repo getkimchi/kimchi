@@ -60,6 +60,11 @@ export type SessionRecord = {
 	// paths (pre-write reads for per-turn diffs).
 	cwd: string
 	/**
+	 * Whether this live record accepted a `_kimchi.dev/set_project_trust` answer.
+	 * Deliberately not persisted: new and loaded records start unanswered.
+	 */
+	projectTrustAnswered: boolean
+	/**
 	 * Credential epoch this session's runtime auth snapshot belongs to.
 	 * Captured at newSession/loadSession time. A credential mutation (browser
 	 * login, settled-SSO login — later, logout) that completes without
@@ -244,6 +249,7 @@ export function createProjectionSessionRecord(
 		thinkingLevelByModel: new Map(),
 		unsubscribe: () => {},
 		cwd,
+		projectTrustAnswered: false,
 		credentialEpoch: 0,
 		childToolIdHistory,
 		nextBlockId: 0,

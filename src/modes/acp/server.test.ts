@@ -18415,7 +18415,7 @@ describe("KimchiAcpAgent project trust writes and pin sweep", () => {
 			decision: "trust",
 		})
 
-		expect(result).toMatchObject({ trusted: true })
+		expect(result).toEqual({ trusted: true, decided: true, answered: true, blocked: [] })
 		expect(isProjectScopeAllowed(parentDir)).toBe(true)
 		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(true)
 		expect(new ProjectTrustStore(agentDir).getEntry(parentDir)?.decision).toBe(true)
@@ -18441,7 +18441,7 @@ describe("KimchiAcpAgent project trust writes and pin sweep", () => {
 
 		// its own fail-closed pin is nearer in the ancestor walk than the new
 		// grant and would otherwise keep shadowing it.
-		expect(result).toMatchObject({ trusted: true })
+		expect(result).toEqual({ trusted: true, decided: true, answered: true, blocked: [] })
 		expect(isProjectScopeAllowed(parentDir)).toBe(true)
 		expect(isProjectScopeAllowed(childDir)).toBe(true)
 		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(true)
@@ -18467,7 +18467,7 @@ describe("KimchiAcpAgent project trust writes and pin sweep", () => {
 		// In-memory grant for this connection; the store stays empty, so the
 		// decision is not persisted (nothing to assert on disk beyond the
 		// absence of trust.json).
-		expect(result).toMatchObject({ trusted: true })
+		expect(result).toEqual({ trusted: true, decided: false, answered: true, blocked: [] })
 		expect(isProjectScopeAllowed(parentDir)).toBe(true)
 		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(true)
 		expect(existsSync(join(agentDir, "trust.json"))).toBe(false)
@@ -18485,7 +18485,7 @@ describe("KimchiAcpAgent project trust writes and pin sweep", () => {
 
 		// The refusal is both in the store (future sessions) and mirrored to
 		// the live pin (this session).
-		expect(result).toMatchObject({ trusted: false })
+		expect(result).toEqual({ trusted: false, decided: true, answered: true, blocked: [] })
 		expect(isProjectScopeAllowed(parentDir)).toBe(false)
 		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(false)
 		const store = new ProjectTrustStore(agentDir)
@@ -18504,10 +18504,62 @@ describe("KimchiAcpAgent project trust writes and pin sweep", () => {
 
 		// In-memory refusal for this connection only: the gate is closed now,
 		// but nothing is persisted — the next session still re-asks.
-		expect(result).toMatchObject({ trusted: false })
+		expect(result).toEqual({ trusted: false, decided: false, answered: true, blocked: [] })
 		expect(isProjectScopeAllowed(parentDir)).toBe(false)
 		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(false)
 		expect(existsSync(join(agentDir, "trust.json"))).toBe(false)
+	})
+
+	it("malformed decisions and unknown sessions leave the live answered state untouched", async () => {
+		makeTrustAgent()
+		const res = await agent.newSession({ cwd: parentDir, mcpServers: [] })
+		const { sessions } = agent as unknown as { sessions: ReadonlyMap<string, { projectTrustAnswered: boolean }> }
+
+		await expect(
+			agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, { sessionId: res.sessionId, decision: "maybe" }),
+		).rejects.toThrow()
+		await expect(
+			agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, { sessionId: "missing", decision: "trust" }),
+		).rejects.toThrow()
+		expect(sessions.get(res.sessionId)?.projectTrustAnswered).toBe(false)
+
+		await agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, {
+			sessionId: res.sessionId,
+			decision: "trust_session",
+		})
+		expect(sessions.get(res.sessionId)?.projectTrustAnswered).toBe(true)
+	})
+
+	it("notifications preserve each affected session's own answered state", async () => {
+		makeTrustAgent()
+		const parent = await agent.newSession({ cwd: parentDir, mcpServers: [] })
+		const child = await agent.newSession({ cwd: childDir, mcpServers: [] })
+		const notify = vi.spyOn(trustUpdates, "notifyProjectTrustUpdate")
+
+		await agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, {
+			sessionId: parent.sessionId,
+			decision: "trust_session",
+		})
+
+		expect(notify).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ sessionId: parent.sessionId, decided: false, answered: true }),
+		)
+		expect(notify).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ sessionId: child.sessionId, decided: false, answered: false }),
+		)
+
+		await agent.extMethod(AVAILABLE_EXT_METHODS.set_path_trust, { path: parentDir, decision: "deny" })
+
+		expect(notify).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ sessionId: parent.sessionId, decided: true, answered: true }),
+		)
+		expect(notify).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ sessionId: child.sessionId, decided: true, answered: false }),
+		)
 	})
 
 	it.each(["deny", "deny_persist"])("%s denies synchronously and awaits TypeScript termination", async (decision) => {
@@ -18534,7 +18586,12 @@ describe("KimchiAcpAgent project trust writes and pin sweep", () => {
 		])
 		expect(pending).toBe(true)
 		finishTermination()
-		await expect(request).resolves.toMatchObject({ trusted: false })
+		await expect(request).resolves.toEqual({
+			trusted: false,
+			decided: decision === "deny_persist",
+			answered: true,
+			blocked: [],
+		})
 	})
 
 	it("sessionless denial denies synchronously and awaits TypeScript termination", async () => {
@@ -18571,7 +18628,7 @@ describe("KimchiAcpAgent project trust writes and pin sweep", () => {
 		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(false)
 		expect(notify).toHaveBeenCalledWith(
 			expect.anything(),
-			expect.objectContaining({ sessionId: res.sessionId, trusted: false }),
+			expect.objectContaining({ sessionId: res.sessionId, trusted: false, decided: false, answered: false }),
 		)
 		expect(refresh).toHaveBeenCalled()
 	})

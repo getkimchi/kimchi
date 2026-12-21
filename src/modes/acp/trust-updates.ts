@@ -7,9 +7,10 @@
 // This module gives clients two things:
 //
 // 1. `project_trust_update` extNotifications (push after session creation and
-//    after any decision change): `{ sessionId, trusted, blocked }` where
-//    `blocked` is a coarse category list, never per-file paths of the
-//    untrusted repo (info-leak footgun).
+//    after any decision change): `{ sessionId, trusted, decided, answered, blocked }`
+//    where `decided` comes from the persisted store's nearest-wins resolution,
+//    `answered` is live session state, and `blocked` is a coarse category list,
+//    never per-file paths of the untrusted repo (info-leak footgun).
 // 2. The `_kimchi.dev/set_project_trust` ext method payload contract:
 //    `{ sessionId, decision: "trust" | "trust_session" | "trust_parent" | "deny" | "deny_persist" }`.
 //
@@ -40,6 +41,10 @@ export type ProjectTrustDecision = "trust" | "trust_session" | "trust_parent" | 
 export interface ProjectTrustUpdate {
 	readonly sessionId: string
 	readonly trusted: boolean
+	/** Whether the persisted store resolves a decision for this cwd, including ancestors. */
+	readonly decided: boolean
+	/** Whether this live session record has accepted a project-trust answer. */
+	readonly answered: boolean
 	readonly blocked: readonly BlockedTrustCategory[]
 }
 
@@ -111,13 +116,19 @@ export function computeBlockedTrustCategories(
 	return blocked
 }
 
-/** The push payload for a session cwd under the *current* gate state. */
-export function buildProjectTrustUpdate(sessionId: string, cwd: string): ProjectTrustUpdate {
-	const trusted = isProjectScopeAllowed(cwd)
+/** The push payload for a session cwd under the *current* gate and live-record state. */
+export function buildProjectTrustUpdate(
+	sessionId: string,
+	session: { readonly cwd: string; readonly projectTrustAnswered: boolean },
+	store: Pick<ProjectTrustStore, "getEntry">,
+): ProjectTrustUpdate {
+	const trusted = isProjectScopeAllowed(session.cwd)
 	return {
 		sessionId,
 		trusted,
-		blocked: trusted ? [] : computeBlockedTrustCategories(cwd),
+		decided: store.getEntry(session.cwd) !== null,
+		answered: session.projectTrustAnswered,
+		blocked: trusted ? [] : computeBlockedTrustCategories(session.cwd),
 	}
 }
 
@@ -131,6 +142,8 @@ export function notifyProjectTrustUpdate(conn: AgentContext, update: ProjectTrus
 	emitExtNotification(conn, AVAILABLE_EXT_NOTIFICATIONS.project_trust_update, {
 		sessionId: update.sessionId,
 		trusted: update.trusted,
+		decided: update.decided,
+		answered: update.answered,
 		blocked: [...update.blocked],
 	})
 }

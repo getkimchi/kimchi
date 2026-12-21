@@ -78,31 +78,82 @@ describe("computeBlockedTrustCategories", () => {
 
 describe("buildProjectTrustUpdate", () => {
 	let dir: string
+	let agentDir: string
+	let store: ProjectTrustStore
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "trust-updates-"))
+		agentDir = mkdtempSync(join(tmpdir(), "trust-updates-agent-"))
+		store = new ProjectTrustStore(agentDir)
 	})
 
 	afterEach(() => {
 		rmSync(dir, { recursive: true, force: true })
+		rmSync(agentDir, { recursive: true, force: true })
 		resetProjectScopeTrustForTests()
 	})
 
-	it("reports untrusted with blocked categories when no decision is recorded", () => {
+	it("reports undecided and unanswered when no persisted or live decision exists", () => {
 		mkdirSync(join(dir, ".kimchi", "skills"), { recursive: true })
-		expect(buildProjectTrustUpdate("s1", dir)).toEqual({
+		expect(buildProjectTrustUpdate("s1", { cwd: dir, projectTrustAnswered: false }, store)).toEqual({
 			sessionId: "s1",
 			trusted: false,
+			decided: false,
+			answered: false,
 			blocked: ["skills"],
 		})
 	})
 
-	it("reports trusted with no blocked categories once the gate opens", () => {
+	it("reports a persisted grant independently of the live answered state", () => {
 		mkdirSync(join(dir, ".kimchi", "skills"), { recursive: true })
+		store.set(dir, true)
 		setProjectScopeTrusted(dir, true)
-		expect(buildProjectTrustUpdate("s2", dir)).toEqual({
+		expect(buildProjectTrustUpdate("s2", { cwd: dir, projectTrustAnswered: false }, store)).toEqual({
 			sessionId: "s2",
 			trusted: true,
+			decided: true,
+			answered: false,
+			blocked: [],
+		})
+	})
+
+	it("reports a persisted denial without losing the live answered state", () => {
+		mkdirSync(join(dir, ".kimchi", "skills"), { recursive: true })
+		store.set(dir, false)
+		setProjectScopeTrusted(dir, false)
+		expect(buildProjectTrustUpdate("s3", { cwd: dir, projectTrustAnswered: true }, store)).toEqual({
+			sessionId: "s3",
+			trusted: false,
+			decided: true,
+			answered: true,
+			blocked: ["skills"],
+		})
+	})
+
+	it("inherits decided state from the nearest persisted ancestor entry", () => {
+		store.set(dir, false)
+		const nested = join(dir, "packages", "app")
+		mkdirSync(nested, { recursive: true })
+		setProjectScopeTrusted(nested, false)
+		expect(buildProjectTrustUpdate("s4", { cwd: nested, projectTrustAnswered: false }, store)).toEqual({
+			sessionId: "s4",
+			trusted: false,
+			decided: true,
+			answered: false,
+			blocked: [],
+		})
+	})
+
+	it.each([
+		{ decision: "trust_session", trusted: true },
+		{ decision: "deny", trusted: false },
+	])("$decision is answered without fabricating persisted decided state", ({ trusted }) => {
+		setProjectScopeTrusted(dir, trusted)
+		expect(buildProjectTrustUpdate("s5", { cwd: dir, projectTrustAnswered: true }, store)).toEqual({
+			sessionId: "s5",
+			trusted,
+			decided: false,
+			answered: true,
 			blocked: [],
 		})
 	})

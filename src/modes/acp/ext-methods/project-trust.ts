@@ -31,6 +31,7 @@ export interface ProjectTrustHost {
 		root: string,
 		grant: boolean,
 		inMemoryOverride?: { cwd: string; trusted: boolean },
+		answeredRecord?: SessionRecord,
 	) => Promise<void>
 }
 
@@ -133,13 +134,20 @@ export async function handleSetProjectTrust(
 	// of a store lookup. Sessions AT affectedRoot are included: without
 	// them a session pinned untrusted at the parent would keep shadowing a
 	// trust_parent grant.
+	const store = new ProjectTrustStore(host.agentDir)
 	await host.refreshAffectedSessions(
-		new ProjectTrustStore(host.agentDir),
+		store,
 		affectedRoot,
 		trusted,
 		decision === "trust_session" || decision === "deny" ? { cwd, trusted } : undefined,
+		record,
 	)
 
-	const update = buildProjectTrustUpdate(sessionId, cwd)
-	return { trusted: update.trusted, blocked: [...update.blocked] }
+	const update = buildProjectTrustUpdate(sessionId, record, store)
+	return {
+		trusted: update.trusted,
+		decided: update.decided,
+		answered: update.answered,
+		blocked: [...update.blocked],
+	}
 }

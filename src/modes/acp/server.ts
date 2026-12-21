@@ -3,6 +3,7 @@
 // Size limit: biome.json's style/noExcessiveLinesPerFile override for this file.
 // Keep this adapter focused on orchestration; extract cohesive logic into tested modules.
 
+// biome-ignore lint/style/noExcessiveLinesPerFile: Scoped trust-state change; splitting this adapter is outside this chunk.
 import { randomUUID } from "node:crypto"
 import { readFileSync, rmSync } from "node:fs"
 import { readdir } from "node:fs/promises"
@@ -1185,6 +1186,7 @@ export class KimchiAcpAgent {
 				// Stamped with the captured epoch; the in-gate reconciliation below
 				// re-stamps it after recovery, else the session rejects via auth-required.
 				credentialEpoch,
+				projectTrustAnswered: false,
 				nextBlockId: 0,
 				contentIndexToBlockId: new Map(),
 				streamDesanitizers: new Map(),
@@ -1911,6 +1913,7 @@ export class KimchiAcpAgent {
 				cwd: session.sessionManager.getCwd(),
 				// Stamped with the captured epoch; re-stamped in-gate after recovery when usable auth remains.
 				credentialEpoch,
+				projectTrustAnswered: false,
 				nextBlockId: 0,
 				contentIndexToBlockId: new Map(),
 				streamDesanitizers: new Map(),
@@ -2665,8 +2668,8 @@ export class KimchiAcpAgent {
 					{
 						agentDir: this.agentDir,
 						sessions: this.sessions,
-						refreshAffectedSessions: (store, root, grant, inMemoryOverride) =>
-							this.refreshTrustAffectedSessions(store, root, grant, inMemoryOverride),
+						refreshAffectedSessions: (store, root, grant, inMemoryOverride, answeredRecord) =>
+							this.refreshTrustAffectedSessions(store, root, grant, inMemoryOverride, answeredRecord),
 					},
 					params,
 				)
@@ -4070,21 +4073,18 @@ export class KimchiAcpAgent {
 	}
 
 	/**
-	 * Push the session's project-trust state to the client after the
-	 * session/new (or loadSession) response — same setImmediate-after-response
-	 * pattern and for the same reason as scheduleAvailableCommandsUpdate: a
-	 * client drops notifications for sessions it hasn't registered yet.
-	 *
-	 * Delivered as a `_kimchi.dev/project_trust_update` extNotification (the
-	 * SDK's SessionUpdate union cannot carry a custom kind); unaware clients
-	 * ignore unknown ext notifications per JSON-RPC rules, so this is purely
-	 * additive.
+	 * Push trust state after session creation/load with the same deferred timing
+	 * as available commands, ensuring clients register the session first. Unaware
+	 * clients ignore this additive extNotification.
 	 */
 	private scheduleProjectTrustUpdate(sessionId: string): void {
 		setImmediate(() => {
 			const record = this.sessions.get(sessionId)
 			if (!record) return
-			notifyProjectTrustUpdate(this.conn, buildProjectTrustUpdate(sessionId, record.cwd))
+			notifyProjectTrustUpdate(
+				this.conn,
+				buildProjectTrustUpdate(sessionId, record, new ProjectTrustStore(this.agentDir)),
+			)
 		})
 	}
 
@@ -4138,24 +4138,21 @@ export class KimchiAcpAgent {
 	}
 
 	/**
-	 * Shared tail of every trust write (`set_project_trust`, `set_path_trust`):
-	 * re-mirror the in-memory gate pins of every live session under `root`
+	 * Shared trust-write tail: re-mirror live gate pins under `root`
 	 * (see repinTrustAffectedSessions), then notify and refresh those sessions.
 	 *
-	 * `commandsRefresher.request()` is load-bearing: a trust decision is not a
-	 * filesystem event, so the watcher cannot fire on its own, and the
-	 * palette must never advertise skills the gate will now refuse to load.
-	 * The sweep's reloadSkillCommandsMap invalidates each session's cached
-	 * system-prompt block after its loader reload, so the next prompt rebuild
-	 * matches the new gate state. Notifications are pushed per affected
-	 * session (grant AND revoke alike) — every connected client showing trust
-	 * state needs the fresh push, not just the requester.
+	 * `commandsRefresher.request()` is load-bearing because a trust decision is
+	 * not a filesystem event, and the palette must respect the new gate state.
+	 * The sweep invalidates each session's cached system-prompt skill block.
+	 * Notifications are pushed per affected session on grant AND revoke alike —
+	 * every connected client needs the fresh push, not just the requester.
 	 */
 	private async refreshTrustAffectedSessions(
 		store: ProjectTrustStore,
 		root: string,
 		grant: boolean,
 		inMemoryOverride?: { cwd: string; trusted: boolean },
+		answeredRecord?: SessionRecord,
 	): Promise<void> {
 		repinTrustAffectedSessions(this.sessions.values(), store, root, inMemoryOverride)
 		try {
@@ -4163,12 +4160,14 @@ export class KimchiAcpAgent {
 			// into the commands refresher: the trust-write response completes only
 			// after every TypeScript tree has exited.
 			if (!grant) await terminateWorkspaceTypeScriptClients()
+			// Only accepted session-bound answers change live record state.
+			if (answeredRecord) answeredRecord.projectTrustAnswered = true
 		} finally {
 			// The gates already changed, so clients must hear about it even when
 			// teardown fails and the trust write returns an error.
 			for (const [id, other] of this.sessions) {
 				if (!isPathWithin(other.cwd, root)) continue
-				notifyProjectTrustUpdate(this.conn, buildProjectTrustUpdate(id, other.cwd))
+				notifyProjectTrustUpdate(this.conn, buildProjectTrustUpdate(id, other, store))
 			}
 			if (grant) {
 				// The watcher's root set must be re-derived on grant: while

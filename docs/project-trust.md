@@ -105,6 +105,35 @@ Pi still reports the automatic trust for that session, but Kimchi keeps
 TypeScript denied. Note that pi's `/reload` saves this automatic trust to the
 trust store, so the next launch treats the folder as trusted.
 
+## ACP project-trust state
+
+ACP clients receive `_kimchi.dev/project_trust_update` after session creation
+or load and after trust changes. Its payload is:
+
+```json
+{
+  "sessionId": "...",
+  "trusted": false,
+  "decided": false,
+  "answered": false,
+  "blocked": ["skills", "project_config", "pi_settings"]
+}
+```
+
+`decided` reports only persisted `ProjectTrustStore` state, using the same
+nearest-wins ancestor resolution as the session gate. It therefore remains
+true for both persisted grants and persisted denials, including decisions
+inherited from an ancestor. `answered` is live `SessionRecord` state: it
+starts false for every new or loaded session and becomes true only after an
+accepted `_kimchi.dev/set_project_trust` decision. It is never persisted, so a
+new live session starts unanswered even when `decided` is true.
+
+Session-only `trust_session` and `deny` decisions set `answered` without
+creating a persisted entry or otherwise changing `decided`. Notifications for
+other affected sessions preserve each session's own `answered` value. The
+`_kimchi.dev/set_project_trust` response contains the same `trusted`,
+`decided`, `answered`, and `blocked` fields, without `sessionId`.
+
 ## TypeScript language-server execution
 
 The same trust decision gates both supported TypeScript configurations:
