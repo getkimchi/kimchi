@@ -14,7 +14,7 @@ import { cleanErrorCode, cleanErrorType, cleanReportFrame, type ReportFrame } fr
 import { cleanSessionId, cleanTraceId, type ProblemRecord, recordMessage } from "./record.js"
 import type { ReportDestination } from "./report.js"
 import { scrubSecrets, scrubText } from "./scrub.js"
-import { isCatalogId, SITES } from "./sites.js"
+import { isCatalogId, isReason, isSite, SITES } from "./sites.js"
 import type { DiagnosticValue, UserReport } from "./user-report.js"
 
 export interface SentryDestinationOptions {
@@ -91,8 +91,8 @@ export function toEvent(record: ProblemRecord): Event {
 					exception: {
 						values: [
 							{
-								type: error.type,
-								value: error.code ?? "",
+								type: recordMessage(record),
+								value: error.code !== undefined ? `${error.type} ${error.code}` : error.type,
 								...(error.frames !== undefined
 									? {
 											stacktrace: {
@@ -235,6 +235,28 @@ function cleanTraceContext(context: {
 	}
 }
 
+/** The title of an exception event: a site and one of its reasons from the registry, and nothing else. */
+function cleanExceptionTitle(type: unknown): string | undefined {
+	if (typeof type !== "string") return undefined
+	const separator = type.indexOf(": ")
+	if (separator <= 0) return undefined
+	const site = type.slice(0, separator)
+	const reason = type.slice(separator + 2)
+	return isSite(site) && isReason(site, reason) ? type : undefined
+}
+
+/** The detail under the title: an allowlisted error class name, then its allowlisted code when it has one. */
+function cleanExceptionDetail(value: unknown): string {
+	if (typeof value !== "string") return ""
+	const parts = value.split(" ")
+	if (parts.length > 2) return ""
+	const errorType = cleanErrorType(parts[0], true)
+	if (errorType === undefined) return ""
+	if (parts.length === 1) return errorType
+	const code = cleanErrorCode(parts[1])
+	return code === undefined ? "" : `${errorType} ${code}`
+}
+
 export function scrubEvent(event: Event): Event | null {
 	try {
 		const cleaned: Event = {}
@@ -250,14 +272,14 @@ export function scrubEvent(event: Event): Event | null {
 		if (event.exception !== undefined) {
 			cleaned.exception = {
 				values: (event.exception.values ?? []).map((exception) => {
-					const type = cleanErrorType(exception.type, true)
+					const type = cleanExceptionTitle(exception.type)
 					const frames = exception.stacktrace?.frames
 						?.slice(0, 50)
 						.map(cleanReportFrame)
 						.filter((frame): frame is ReportFrame => frame !== undefined)
 					return {
 						...(type !== undefined ? { type } : {}),
-						value: cleanErrorCode(exception.value) ?? "",
+						value: cleanExceptionDetail(exception.value),
 						...(frames !== undefined ? { stacktrace: { frames } } : {}),
 					}
 				}),

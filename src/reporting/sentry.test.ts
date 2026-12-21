@@ -6,7 +6,7 @@ import { gunzipSync } from "node:zlib"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { ProblemRecord, ProcessFacts } from "./record.js"
 import { flushReporting, initReporting, reportProblem, resetReportingForTests } from "./report.js"
-import { createSentryDestination, scrubEvent, scrubFeedback, scrubLog } from "./sentry.js"
+import { createSentryDestination, scrubEvent, scrubFeedback, scrubLog, toEvent } from "./sentry.js"
 import { buildUserReport, formatUserReport, prepareNote, type UserReport } from "./user-report.js"
 
 const NOW = "2026-01-08T00:00:00.000Z"
@@ -215,8 +215,8 @@ describe("Sentry destination", () => {
 			exception: {
 				values: [
 					{
-						type: "Error",
-						value: "ENOENT",
+						type: "model_request: bad_request",
+						value: "Error ENOENT",
 						stacktrace: {
 							frames: [
 								{ function: "outer", filename: "outer.ts", lineno: 3, colno: 4 },
@@ -227,6 +227,24 @@ describe("Sentry destination", () => {
 				],
 			},
 			tags: { errorType: "Error", nodeErrorCode: "ENOENT" },
+		})
+	})
+
+	it("titles an exception with its site and reason", () => {
+		expect(toEvent(record({ error: { type: "TypeError", code: "ENOENT" } }))).toMatchObject({
+			exception: {
+				values: [{ type: "model_request: bad_request", value: "TypeError ENOENT" }],
+			},
+		})
+		expect(toEvent(record({ error: { type: "TypeError" } }))).toMatchObject({
+			exception: {
+				values: [{ type: "model_request: bad_request", value: "TypeError" }],
+			},
+		})
+		expect(toEvent(record({ error: { type: "NonError" } }))).toMatchObject({
+			exception: {
+				values: [{ type: "model_request: bad_request", value: "NonError" }],
+			},
 		})
 	})
 
@@ -763,7 +781,6 @@ describe("Sentry content boundaries", () => {
 			exception: {
 				values: [
 					{
-						type: "Error",
 						value: "",
 						stacktrace: { frames: [{ filename: "file.ts", function: "run", lineno: 1, colno: 2 }] },
 					},
@@ -785,6 +802,59 @@ describe("Sentry content boundaries", () => {
 				release: "1.2.3",
 			},
 		})
+		expect(
+			scrubEvent({
+				exception: { values: [{ type: "model_request: bad_request", value: "Error" }] },
+			} as Parameters<typeof scrubEvent>[0]),
+		).toEqual({
+			sdk: SENTRY_SDK,
+			exception: { values: [{ type: "model_request: bad_request", value: "Error" }] },
+		})
+	})
+
+	it("drops an exception title that is not a registered site and reason", () => {
+		const invalidTitles = [
+			"Error",
+			"nosuchsite: failed",
+			"model_request: made_up",
+			"model_request: bad_request extra",
+			"/Users/privateSeed/file.ts: failed",
+			": failed",
+			42,
+			undefined,
+		]
+		for (const type of invalidTitles) {
+			expect(scrubEvent({ exception: { values: [{ type }] } } as Parameters<typeof scrubEvent>[0])).toEqual({
+				sdk: SENTRY_SDK,
+				exception: { values: [{ value: "" }] },
+			})
+		}
+	})
+
+	it("keeps only a class name and a code in the exception detail", () => {
+		const cases: [unknown, string][] = [
+			["Error", "Error"],
+			["TypeError ENOENT", "TypeError ENOENT"],
+			["Error ERR_INVALID_ARG_TYPE", "Error ERR_INVALID_ARG_TYPE"],
+			["ENOENT", "ENOENT"],
+			["Error my password is swordfish", ""],
+			["Error /Users/privateSeed", ""],
+			["error", ""],
+			["Error  ENOENT", ""],
+			[["sk", "fakeKey123456"].join("-"), ""],
+			[["ghp", "fakeToken1234567890"].join("_"), ""],
+			[42, ""],
+		]
+		for (const [value, expected] of cases) {
+			expect(
+				scrubEvent({
+					exception: { values: [{ type: "model_request: bad_request", value }] },
+				} as Parameters<typeof scrubEvent>[0]),
+			).toEqual({
+				sdk: SENTRY_SDK,
+				exception: { values: [{ type: "model_request: bad_request", value: expected }] },
+			})
+		}
 	})
 
 	it("drops invalid catalogue ids and invalid trace contexts", () => {
