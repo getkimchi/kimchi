@@ -40,7 +40,7 @@ interface Grant {
 	autoFix: boolean
 	mode?: PRRepairMode
 	instructions?: string
-	origin?: WatchGrantOrigin
+	origin: WatchGrantOrigin
 }
 
 interface Repair {
@@ -122,6 +122,8 @@ export class PRWatcher {
 	private disposed = false
 	/** Targets whose authorship is verified for automatic fixes in this session. */
 	private readonly ownershipVerified = new Set<string>()
+	/** Per-target grant revision so a stale authorship result cannot revoke a newer grant. */
+	private readonly grantRevisions = new Map<string, number>()
 	/** Counts the user's changes, so an answer to an older question cannot undo a newer choice. */
 	revision = 0
 
@@ -177,7 +179,8 @@ export class PRWatcher {
 	/** Keeps watching the PRs, or the given ones, without fixes. */
 	pause(urls: string[] = []): PRWatchState {
 		this.revision++
-		for (const target of this.select(urls)) if (target.enabled) this.grant(target, { autoFix: false })
+		for (const target of this.select(urls))
+			if (target.enabled) this.grant(target, { autoFix: false, origin: "explicit" })
 		this.persistAndPublish()
 		return this.snapshot
 	}
@@ -291,9 +294,9 @@ export class PRWatcher {
 		if (autoFix && !target.autoFix) target.attempts = 0
 		target.enabled = true
 		target.autoFix = autoFix
-		if (origin) target.grantOrigin = origin
-		else if (autoFix) target.grantOrigin = "explicit"
-		if (origin === "automatic") this.ownershipVerified.add(target.url)
+		this.grantRevisions.set(target.url, (this.grantRevisions.get(target.url) ?? 0) + 1)
+		if (autoFix) target.grantOrigin = origin
+		if (autoFix && origin === "automatic") this.ownershipVerified.add(target.url)
 		target.mode = mode ?? target.mode
 		target.instructions = instructions ?? target.instructions
 		target.message = autoFix && this.planMode() ? PLAN_MODE_MESSAGE : null
@@ -342,11 +345,28 @@ export class PRWatcher {
 				target.message = target.autoFix && this.planMode() ? PLAN_MODE_MESSAGE : null
 			}
 			if (target.autoFix && target.grantOrigin !== "explicit" && !this.ownershipVerified.has(target.url)) {
-				if (!(await authoredBySignedInUser(target.url, pr.author, signal))) {
-					this.pauseFixes(target, "Only the PR's author can enable automatic fixes. Enable auto-fix again to continue.")
-					return
+				const revision = this.grantRevisions.get(target.url) ?? 0
+				let mine: boolean
+				try {
+					mine = await authoredBySignedInUser(target.url, pr.author, signal)
+				} catch (error) {
+					if (signal.aborted || this.disposed) return
+					if ((this.grantRevisions.get(target.url) ?? 0) !== revision || this.isExplicit(target)) return
+					throw error
 				}
-				this.ownershipVerified.add(target.url)
+				if (signal.aborted || this.disposed) return
+				if ((this.grantRevisions.get(target.url) ?? 0) === revision && !this.isExplicit(target)) {
+					if (!mine) {
+						this.pauseFixes(
+							target,
+							target.grantOrigin === undefined
+								? "This saved auto-fix grant predates authorship checks. If this is your PR, enable auto-fix again to continue."
+								: "Only the PR's author can enable automatic fixes. Enable auto-fix again to continue.",
+						)
+						return
+					}
+					this.ownershipVerified.add(target.url)
+				}
 			}
 			if (target.autoFix && !this.repair) await this.maybeRepair(target, pr, signal)
 		} catch (error) {
@@ -474,6 +494,10 @@ export class PRWatcher {
 
 	private ready(target: TargetState, signal: AbortSignal): boolean {
 		return !signal.aborted && !this.disposed && target.enabled && target.autoFix && this.idle()
+	}
+
+	private isExplicit(target: TargetState): boolean {
+		return target.grantOrigin === "explicit"
 	}
 
 	private trusted(cwd: string): boolean {

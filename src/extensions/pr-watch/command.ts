@@ -30,7 +30,7 @@ function withNotice(state: PRWatchState, notice: string): PRWatchState {
 async function enable(watcher: PRWatcher): Promise<PRWatchState> {
 	writePRWatchPreference(true)
 	try {
-		return withNotice(await watcher.start({ autoFix: true, mode: "ci", instructions: "" }), ENABLED)
+		return withNotice(await watcher.start({ autoFix: true, mode: "ci", instructions: "", origin: "explicit" }), ENABLED)
 	} catch (error) {
 		return withNotice({ ...watcher.snapshot, message: error instanceof Error ? error.message : String(error) }, ENABLED)
 	}
@@ -59,12 +59,12 @@ export async function runPRWatchCommand(watcher: PRWatcher, args: string): Promi
 			return {
 				state: watcher.snapshot.targets.some((target) => target.enabled)
 					? watcher.pause()
-					: await watcher.start({ autoFix: false }),
+					: await watcher.start({ autoFix: false, origin: "explicit" }),
 			}
 		case "ci":
 		case "reviews":
 		case "all":
-			return { state: await watcher.start({ autoFix: true, mode: action }) }
+			return { state: await watcher.start({ autoFix: true, mode: action, origin: "explicit" }) }
 	}
 	const parts = words(action)
 	const [first, ...rest] = parts
@@ -85,5 +85,5 @@ export async function runPRWatchCommand(watcher: PRWatcher, args: string): Promi
 	// A single word or a subcommand with extra words is a typo far more often than repair instructions.
 	if (parts.length === 1 || SUBCOMMANDS.includes(first))
 		throw new Error(`Unknown /pr-watch command "${action}". Use ${SUBCOMMANDS.join(", ")}, PR URLs or instructions.`)
-	return { state: await watcher.start({ autoFix: true, instructions: action }) }
+	return { state: await watcher.start({ autoFix: true, instructions: action, origin: "explicit" }) }
 }

@@ -78,8 +78,9 @@ such as "only fix lint" guide the agent; they do not filter checks.
 
 A resumed session watches its PRs again. Fixes resume only while automatic watching is
 enabled and the grant has repairs left; a stopped PR stays stopped. Restored grants
-from automatic watching recheck that you authored the PR before fixing; explicit
-grants stay allowed. GitHub account discovery reports its 1000-result search limit
+from automatic watching—and grants saved before Kimchi recorded where a grant came
+from—recheck that you authored the PR before fixing; explicit grants saved with an
+origin stay allowed. GitHub account discovery reports its 1000-result search limit
 instead of watching a partial set.
 
 ## Studio and other ACP clients

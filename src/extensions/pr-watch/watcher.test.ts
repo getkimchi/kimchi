@@ -90,7 +90,7 @@ describe("PR watcher", () => {
 		const watcher = new PRWatcher(extension.api, ctx)
 		watchers.push(watcher)
 		const watchHere = (autoFix = true, mode?: "ci" | "reviews" | "all") =>
-			watcher.add([{ url: URL7, cwd: HERE }], { autoFix, mode })
+			watcher.add([{ url: URL7, cwd: HERE }], { autoFix, mode, origin: "explicit" })
 		return { watcher, ctx, extension, watchHere, repairs: () => extension.sendMessage.mock.calls.map(([m]) => m) }
 	}
 
@@ -119,7 +119,10 @@ describe("PR watcher", () => {
 
 	it("prepares an existing checkout elsewhere without a tool call", async () => {
 		const { watcher, ctx } = setup()
-		const state = await watcher.add([{ url: URL8, cwd: "/work/other" }], { autoFix: true })
+		const state = await watcher.add([{ url: URL8, cwd: "/work/other" }], {
+			autoFix: true,
+			origin: "explicit",
+		})
 		expect(preparePRCheckout).toHaveBeenCalledWith(ctx, URL8, expect.any(AbortSignal), "/work/other", true)
 		expect(state.targets).toEqual([
 			expect.objectContaining({ url: URL8, cwd: "/checkouts/8", enabled: true, autoFix: true }),
@@ -299,7 +302,7 @@ describe("PR watcher", () => {
 	it("repairs one PR at a time and moves on after the first push", async () => {
 		const { watcher, repairs } = setup()
 		const toolCtx = createToolContext({ cwd: HERE })
-		await watcher.add([{ url: URL7 }, { url: URL8 }], { autoFix: true }, toolCtx)
+		await watcher.add([{ url: URL7 }, { url: URL8 }], { autoFix: true, origin: "explicit" }, toolCtx)
 		expect(repairs().map((repair) => repair.details)).toEqual([expect.objectContaining({ pullRequest: URL7 })])
 		vi.mocked(readPRSnapshot).mockImplementation(async (url) =>
 			url === URL8 ? pr({ url, number: 8 }) : pr({ headSha: "b".repeat(40) }),
@@ -321,7 +324,7 @@ describe("PR watcher", () => {
 		const toolCtx = createToolContext({ cwd: HERE })
 		const state = await watcher.add(
 			[{ url: `${URL7}/?tab=checks#top` }, { url: URL8 }, { url: "https://github.com/owner/repo/pull/9" }],
-			{ autoFix: false },
+			{ autoFix: false, origin: "explicit" },
 			toolCtx,
 		)
 		expect(state.targets.map(({ url, cwd }) => [url, cwd])).toEqual([
@@ -336,16 +339,16 @@ describe("PR watcher", () => {
 	it("grants every PR it can, reports the rest, and asks to trust a checkout added read-only", async () => {
 		const { watcher, repairs } = setup()
 		const toolCtx = createToolContext({ cwd: HERE })
-		await watcher.add([{ url: URL7, cwd: HERE }, { url: URL8 }], { autoFix: false }, toolCtx)
+		await watcher.add([{ url: URL7, cwd: HERE }, { url: URL8 }], { autoFix: false, origin: "explicit" }, toolCtx)
 		vi.mocked(resolvePreMainProjectTrust).mockReturnValue(false)
-		const started = await watcher.start({ autoFix: true })
+		const started = await watcher.start({ autoFix: true, origin: "explicit" })
 		expect(started.message).toBe(`${URL8}: Trust /checkouts/8 before enabling auto-fix.`)
 		expect(started.targets.map(({ autoFix }) => autoFix)).toEqual([true, false])
 		expect(repairs()).toHaveLength(1)
 		vi.mocked(confirmCheckoutTrust).mockImplementation(async () => {
 			vi.mocked(resolvePreMainProjectTrust).mockReturnValue(true)
 		})
-		const granted = await watcher.start({ autoFix: true }, toolCtx)
+		const granted = await watcher.start({ autoFix: true, origin: "explicit" }, toolCtx)
 		expect(confirmCheckoutTrust).toHaveBeenCalledWith(toolCtx, "/checkouts/8", expect.any(AbortSignal))
 		expect(granted.targets.map(({ autoFix }) => autoFix)).toEqual([true, true])
 	})
@@ -354,13 +357,13 @@ describe("PR watcher", () => {
 		const { watcher } = setup()
 		const toolCtx = createToolContext({ cwd: HERE })
 		await Promise.all([
-			watcher.add([{ url: URL8 }], { autoFix: false }, toolCtx),
-			watcher.add([{ url: URL8 }], { autoFix: false }, toolCtx),
+			watcher.add([{ url: URL8 }], { autoFix: false, origin: "explicit" }, toolCtx),
+			watcher.add([{ url: URL8 }], { autoFix: false, origin: "explicit" }, toolCtx),
 		])
 		expect(preparePRCheckout).toHaveBeenCalledOnce()
 		let finish!: (cwd: string) => void
 		vi.mocked(preparePRCheckout).mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
-		const adding = watcher.add([{ url: URL7 }], { autoFix: true }, toolCtx)
+		const adding = watcher.add([{ url: URL7 }], { autoFix: true, origin: "explicit" }, toolCtx)
 		await vi.waitFor(() => expect(preparePRCheckout).toHaveBeenCalledTimes(2))
 		watcher.stop()
 		finish("/checkouts/7")
@@ -370,7 +373,11 @@ describe("PR watcher", () => {
 
 	it("pauses or stops one URL and leaves the others running", async () => {
 		const { watcher } = setup()
-		await watcher.add([{ url: URL7 }, { url: URL8 }], { autoFix: false }, createToolContext({ cwd: HERE }))
+		await watcher.add(
+			[{ url: URL7 }, { url: URL8 }],
+			{ autoFix: false, origin: "explicit" },
+			createToolContext({ cwd: HERE }),
+		)
 		watcher.stop([URL8])
 		expect(() => watcher.pause(["https://github.com/owner/repo/pull/9"])).toThrow("not being watched")
 		expect(watcher.snapshot.targets.map(({ enabled }) => enabled)).toEqual([true, false])
@@ -378,13 +385,16 @@ describe("PR watcher", () => {
 
 	it("starts with this branch's PR when nothing is watched, then grants every watched PR", async () => {
 		const { watcher, repairs } = setup()
-		await expect(watcher.start({ autoFix: true })).rejects.toThrow("Open a pull request")
+		await expect(watcher.start({ autoFix: true, origin: "explicit" })).rejects.toThrow("Open a pull request")
 		vi.mocked(lookupBranchPullRequest).mockResolvedValue({
 			branch: "fix/parser",
 			pullRequest: { url: URL7, state: "open" } as WorkPullRequest,
 		})
-		expect((await watcher.start({ autoFix: false })).targets[0]).toMatchObject({ cwd: HERE, autoFix: false })
-		await watcher.start({ autoFix: true, mode: "all", instructions: "only fix lint" })
+		expect((await watcher.start({ autoFix: false, origin: "explicit" })).targets[0]).toMatchObject({
+			cwd: HERE,
+			autoFix: false,
+		})
+		await watcher.start({ autoFix: true, mode: "all", instructions: "only fix lint", origin: "explicit" })
 		expect(repairs()[0].content).toContain("Additional instructions from the user: only fix lint")
 	})
 
@@ -433,7 +443,9 @@ describe("PR watcher", () => {
 		expect(watcher.snapshot.targets[0]).toMatchObject({
 			autoFix: false,
 			phase: "attention",
-			message: expect.stringContaining("Only the PR's author"),
+			message: expect.stringContaining(
+				grantOrigin === undefined ? "predates authorship checks" : "Only the PR's author",
+			),
 		})
 	})
 
@@ -446,6 +458,28 @@ describe("PR watcher", () => {
 		await watcher.refresh()
 		expect(repairs()).toHaveLength(1)
 		expect(authoredBySignedInUser).not.toHaveBeenCalled()
+	})
+
+	it("keeps a newer explicit grant when a restored ownership check resolves false", async () => {
+		vi.mocked(readPRWatchPreference).mockReturnValue(true)
+		let resolveCheck!: (mine: boolean) => void
+		vi.mocked(authoredBySignedInUser).mockReturnValue(
+			new Promise<boolean>((resolve) => {
+				resolveCheck = resolve
+			}),
+		)
+		const target = { url: URL7, cwd: HERE, enabled: true, autoFix: true, attempts: 0, grantOrigin: "automatic" }
+		const entry = { type: "custom", customType: "pr_watch", data: { targets: [target] } }
+		const { watcher, repairs } = setup([entry])
+		const refreshing = watcher.refresh()
+		await vi.waitFor(() => expect(authoredBySignedInUser).toHaveBeenCalledOnce())
+		const adding = watcher.add([{ url: URL7, cwd: HERE }], { autoFix: true, origin: "explicit" })
+		await vi.waitFor(() => expect(watcher.snapshot.targets[0]?.grantOrigin).toBe("explicit"))
+		resolveCheck(false)
+		await refreshing
+		await adding
+		expect(watcher.snapshot.targets[0]).toMatchObject({ autoFix: true, grantOrigin: "explicit" })
+		expect(repairs()).toHaveLength(1)
 	})
 
 	it("keeps a display failure from blocking a repair", async () => {

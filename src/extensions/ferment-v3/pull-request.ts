@@ -40,7 +40,7 @@ export async function watchFermentPR(
 	try {
 		const state = await deps.watcher.add(
 			[{ url: pr.url, cwd: pr.cwd }],
-			{ autoFix: true, mode: "all", instructions: "" },
+			{ autoFix: true, mode: "all", instructions: "", origin: "explicit" },
 			deps.ctx,
 			deps.signal,
 		)

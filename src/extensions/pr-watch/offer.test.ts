@@ -285,20 +285,29 @@ describe("following the checkout's PR", () => {
 		expect(watcher.add).not.toHaveBeenCalled()
 	})
 
-	it("retries a retryable authorship failure without notifying", async () => {
-		vi.mocked(readPRWatchPreference).mockReturnValue(true)
-		vi.mocked(authoredBySignedInUser)
-			.mockRejectedValueOnce(new LookupError("GitHub lookup timed out. Kimchi will retry.", "retry"))
-			.mockResolvedValueOnce(true)
-		const { ctx, watcher, detect } = setup()
-		detect()
-		await vi.waitFor(() => expect(authoredBySignedInUser).toHaveBeenCalledTimes(1))
-		await new Promise((resolve) => setTimeout(resolve, 0))
-		expect(ctx.ui.notify).not.toHaveBeenCalled()
-		detect()
-		await vi.waitFor(() =>
-			expect(watcher.add).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ autoFix: true })),
-		)
+	it("retries a retryable authorship failure after a delay without another event", async () => {
+		vi.useFakeTimers()
+		try {
+			vi.mocked(readPRWatchPreference).mockReturnValue(true)
+			vi.mocked(authoredBySignedInUser)
+				.mockRejectedValueOnce(new LookupError("GitHub lookup timed out. Kimchi will retry.", "retry"))
+				.mockResolvedValueOnce(true)
+			const { ctx, watcher, detect } = setup()
+			detect()
+			await vi.advanceTimersByTimeAsync(0)
+			expect(authoredBySignedInUser).toHaveBeenCalledTimes(1)
+			expect(ctx.ui.notify).not.toHaveBeenCalled()
+			expect(watcher.add).not.toHaveBeenCalled()
+			await vi.advanceTimersByTimeAsync(30_000)
+			await vi.advanceTimersByTimeAsync(0)
+			expect(authoredBySignedInUser).toHaveBeenCalledTimes(2)
+			expect(watcher.add).toHaveBeenCalledWith(
+				expect.anything(),
+				expect.objectContaining({ autoFix: true, origin: "automatic" }),
+			)
+		} finally {
+			vi.useRealTimers()
+		}
 	})
 
 	it("still watches someone else's PR read-only with --pr-watch", async () => {
