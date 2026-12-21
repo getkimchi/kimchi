@@ -38,13 +38,26 @@ def base_record(scenario, rep=0):
             row["buckets"].extend([{**row["buckets"][0], "p": 2}, {**row["buckets"][1], "p": 2}])
         if scenario == "ledger":
             row.update({"fixture_generation": fixtures.LEDGER_GENERATION, "source_sha": "source-fixture",
-                        "harness_sha": "harness-fixture", "ledger_indexes": []})
+                        "harness_sha": "harness-fixture",
+                        "ledger_indexes": list(gate.LEDGER_REQUIRED_INDEXES)})
+    elif scenario == "ledger_work":
+        row["batches"] = [
+            {"instr": 100, "cycles": 0, "cpu_ms": 30, "desc_instr": 10, "desc_cycles": 0,
+             "desc_cpu_ms": 0, "disk_r": 1e6, "desc_disk_r": 1e6, "disk_w": 0, "desc_disk_w": 0,
+             "disk_tree_r": 1e6, "outcome": "completed"},
+            {"instr": 120, "cycles": 0, "cpu_ms": 30, "desc_instr": 10, "desc_cycles": 0,
+             "desc_cpu_ms": 0, "disk_r": 1e6, "desc_disk_r": 1e6, "disk_w": 1e6, "desc_disk_w": 1e6,
+             "disk_tree_r": 2e6, "outcome": "completed"},
+        ]
+        row.update({"fixture_generation": fixtures.LEDGER_WORK_GENERATION, "source_sha": "source-fixture",
+                    "harness_sha": "harness-fixture", "passes_failed": 0})
     return row
 
 
 def test_root(generation):
     root = tempfile.mkdtemp(prefix="perf-calibration-check-")
     budgets = {"_meta": {"counter": "cgroup-instructions", "ledger_generation": generation,
+                         "ledger_work_generation": fixtures.LEDGER_WORK_GENERATION,
                          "source_sha": "source-fixture", "harness_sha": "harness-fixture"}}
     for scenario, metrics in gate.EXTRACTORS.items():
         budgets[scenario] = {metric: {"limit": meta[3][1] if meta[3][0] == gate.ABS else 1000}
@@ -219,10 +232,10 @@ def check_cases():
     changed = json.load(open(budget_path))
     if changed["session"] == before["session"]:
         raise AssertionError("session calibration did not rewrite session limits")
-    for section in ("cold", "resume", "idle", "ledger"):
+    for section in ("cold", "resume", "idle", "ledger", "ledger_work"):
         if changed[section] != before[section]:
             raise AssertionError(f"session calibration rewrote {section} limits")
-    for key in ("ledger_generation", "source_sha", "harness_sha"):
+    for key in ("ledger_generation", "ledger_work_generation", "source_sha", "harness_sha"):
         if changed["_meta"].get(key) != before["_meta"].get(key):
             raise AssertionError(f"session calibration rewrote {key}")
     if gate.generation_mismatch([], changed) is not None:

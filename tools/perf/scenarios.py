@@ -454,9 +454,20 @@ LEDGER_READY_LIMIT_S = 240
 LEDGER_MEASUREMENT_S = 180
 LEDGER_REMAINING_CACHE_VALIDATIONS = 4 * 90
 
+# Fixed-work ledger view (scenario `ledger_work`): the same retained outbox
+# history with fewer work records and journals, at a scale where one reconcile
+# pass completes inside the product's 3 s pass budget on the slower CI CPU
+# (Neoverse-N2). Measured as batches of appended receipts instead of a
+# wall-clock window, so the work per measurement does not move with CPU speed.
+LEDGER_WORK_RECORDS = 250_000
+LEDGER_WORK_JOURNALS = 1_000
+LEDGER_WORK_BATCHES = 4
+LEDGER_WORK_BATCH_RECORDS = 60
+LEDGER_WORK_BATCH_LIMIT_S = 120
+
 
 def scenario_timeout(scenario, reps):
-    if scenario != "ledger":
+    if scenario not in ("ledger", "ledger_work"):
         return 900
     return LEDGER_WARM_LIMIT_S + LEDGER_READY_LIMIT_S + reps * (LEDGER_READY_LIMIT_S + LEDGER_MEASUREMENT_S + LEDGER_REMAINING_CACHE_VALIDATIONS)
 
@@ -469,6 +480,35 @@ def ledger_records_from_env():
     """KIMCHI_PERF_LEDGER_RECORDS overrides the seeded count (sweeps, selfcheck)."""
     raw = os.environ.get("KIMCHI_PERF_LEDGER_RECORDS")
     return int(raw) if raw else None
+
+
+def ledger_live_journal(home):
+    """The live journal the appends grow: the largest seeded journal when present."""
+    jd = os.path.join(home, ".config", "kimchi", "harness", "work-attribution", "transitions")
+    candidates = [os.path.join(jd, "j0-0.jsonl"), os.path.join(jd, "j0.jsonl"),
+                  os.path.join(jd, "live.jsonl")]
+    return next((path for path in candidates if os.path.exists(path)), candidates[-1])
+
+
+def imported_hashes_now(home, expected_hashes):
+    """How many of the expected receipt hashes are not visible yet (one query).
+
+    record_hash is the table's primary key, so the IN query seeks instead of
+    scanning the whole ledger on every poll."""
+    expected = set(expected_hashes)
+    placeholders = ",".join("?" for _ in expected)
+    try:
+        connection = sqlite3.connect(
+            f"file:{home}/.config/kimchi/harness/pr-cost-reporting/ledger.db?mode=ro", uri=True)
+        try:
+            seen = {row[0] for row in connection.execute(
+                f"SELECT record_hash FROM work_records WHERE record_hash IN ({placeholders})",
+                tuple(expected))}
+        finally:
+            connection.close()
+    except sqlite3.OperationalError:
+        return len(expected)
+    return len(expected - seen)
 
 BIGTOOLS_TURNS = 10
 BIGTOOLS_READS = 8          # read calls per turn, each on a distinct file
@@ -889,8 +929,45 @@ def imported_hashes_status(home, expected_hashes, timeout_s=45):
         time.sleep(0.25)
 
 
+PASS_OUTCOMES = ("completed", "failed", "canceled")
+
+
+def reconciliation_status_path(home):
+    return os.path.join(home, ".config", "kimchi", "harness", "work-attribution", "worker-status.json")
+
+
+def reconcile_log_summary(home, limit=8):
+    """Distinct messages from the run's work-attribution diagnostics log, with counts.
+
+    The product writes one timestamped line per message (the opt-in NODE_DEBUG
+    log); continuation lines are stack traces and are skipped. Messages are
+    truncated so a record stays small."""
+    path = os.path.join(home, ".config", "kimchi", "harness", "logs", "work-attribution.log")
+    counts = {}
+    try:
+        with open(path, errors="replace") as handle:
+            for line in handle:
+                parts = line.split(" ", 2)
+                if len(parts) < 3 or not parts[0][:1].isdigit():
+                    continue
+                message = parts[2].strip()[:160]
+                counts[message] = counts.get(message, 0) + 1
+    except OSError:
+        return None
+    return dict(sorted(counts.items(), key=lambda item: -item[1])[:limit])
+
+
+def reset_reconcile_log(home):
+    """Start the measured run with an empty diagnostics log (the warm-up wrote there)."""
+    path = os.path.join(home, ".config", "kimchi", "harness", "logs", "work-attribution.log")
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 def observed_reconciliation_mode(home, pid):
-    path = os.path.join(home, ".config", "kimchi", "harness", "work-attribution", "worker-status.json")
+    path = reconciliation_status_path(home)
     try:
         with open(path) as handle:
             status = json.load(handle)
@@ -901,9 +978,31 @@ def observed_reconciliation_mode(home, pid):
     return {"reconcile_mode": status["mode"], "reconcile_mode_observation": "current-process-status"}
 
 
+def observed_pass_status(home, pid):
+    """This process's latest reconcile pass: (status write time, outcome), or None.
+
+    The supervisor rewrites worker-status.json after every pass, so a changed
+    updatedAt is one pass. A pass that overruns the 3 s budget fails its files
+    channel and is written as lastPassOutcome "failed"."""
+    try:
+        with open(reconciliation_status_path(home)) as handle:
+            status = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(status, dict) or status.get("pid") != pid:
+        return None
+    updated_at, outcome = status.get("updatedAt"), status.get("lastPassOutcome")
+    if not isinstance(updated_at, (int, float)) or outcome not in PASS_OUTCOMES:
+        return None
+    return updated_at, outcome
+
+
 def run_ledger(binary, env, cwd, srv_state, total_s=LEDGER_MEASUREMENT_S, bucket_s=10.0):
-    """Production-scale ledger, idle timeline. Gates: per-window work and
-    keystroke p95.
+    """Production-scale ledger, idle timeline. Gates: additive-index census,
+    keystroke p95, writes and peak memory. The window work sums and the pass
+    outcomes are advisory: at this record count a reconcile pass exceeds the
+    product's 3 s pass budget on the slower CI CPU, so the window counts
+    capped passes rather than fixed work (the fixed-work view is `ledger_work`).
 
     Same idle timeline over a heavy install: LEDGER_RECORDS work records in
     many journals, LEDGER_OUTBOX_EVENTS retained outbox events, and live
@@ -911,15 +1010,18 @@ def run_ledger(binary, env, cwd, srv_state, total_s=LEDGER_MEASUREMENT_S, bucket
     off, so passes pay status reads without draining a synthetic backlog.
     This exposes history re-reads, status aggregation, and journal-prefix
     verification as both per-window work and keystroke echo latency.
-    The post-run index census and ledger shape are advisory record data; store
-    invariants remain covered by the source tests, not this performance gate.
+    The post-run ledger shape is advisory record data; store invariants remain
+    covered by the source tests, not this performance gate.
     """
     argv = [binary, "--provider", "fake", "--model", "basic"]
     t0 = time.time()
     tp, sampler, cg = launch(env, cwd, argv, "ledger")
+    # The warm-up pass wrote to the diagnostics log; only this run's entries belong
+    # to the record.
+    reset_reconcile_log(env["HOME"])
     pid = tp.proc.pid
     res = {"ok": False, "buckets": [], "keylat_ms": [], "keylat_slow": [], "appended": 0,
-           "appended_hashes": set(),
+           "appended_hashes": set(), "passes": [],
            "warm_up": json.loads(env["KIMCHI_PERF_WARM"]),
            "projection_health_at_start": fixtures.ledger_projection_health(env["HOME"]),
            "fixture_generation": env.get("KIMCHI_PERF_FIXTURE_GENERATION"),
@@ -931,10 +1033,7 @@ def run_ledger(binary, env, cwd, srv_state, total_s=LEDGER_MEASUREMENT_S, bucket
     # must reconcile and verify a large active prefix as history keeps moving.
     stop_append = threading.Event()
     def append_live():
-        jd = os.path.join(env["HOME"], ".config", "kimchi", "harness", "work-attribution", "transitions")
-        candidates = [os.path.join(jd, "j0-0.jsonl"), os.path.join(jd, "j0.jsonl"),
-                      os.path.join(jd, "live.jsonl")]
-        live = next((path for path in candidates if os.path.exists(path)), candidates[-1])
+        live = ledger_live_journal(env["HOME"])
         n = 0
         while not stop_append.wait(25):
             try:
@@ -951,6 +1050,24 @@ def run_ledger(binary, env, cwd, srv_state, total_s=LEDGER_MEASUREMENT_S, bucket
                 return
     appender = threading.Thread(target=append_live, daemon=True)
     appender.start()
+    # One worker-status.json rewrite is one reconcile pass. Polled from launch
+    # so the first pass (5 s after subscribe) and the startup window are covered.
+    last_pass = {"updated_at": None}
+
+    def poll_pass_status():
+        observed = observed_pass_status(env["HOME"], pid)
+        if observed is None or observed[0] == last_pass["updated_at"]:
+            return
+        last_pass["updated_at"] = observed[0]
+        res["passes"].append({"t": round(time.time() - t0, 1), "outcome": observed[1]})
+
+    def poll_passes():
+        while not stop_append.wait(1.0):
+            poll_pass_status()
+        poll_pass_status()
+
+    pass_poller = threading.Thread(target=poll_passes, daemon=True)
+    pass_poller.start()
     try:
         # Full-scale first-open import and optional bundled-tool fetch can exceed
         # two minutes before the measured steady-state window begins.
@@ -1008,6 +1125,7 @@ def run_ledger(binary, env, cwd, srv_state, total_s=LEDGER_MEASUREMENT_S, bucket
             res["keylat_over_100ms"] = sum(1 for x in lat if x > 100)
         stop_append.set()
         appender.join(timeout=5)
+        pass_poller.join(timeout=5)
         res["ledger_indexes"] = fixtures.ledger_index_census(env["HOME"])
         res["ledger_shape"] = fixtures.ledger_shape(env["HOME"])
         if res["appended"] == 0:
@@ -1027,6 +1145,132 @@ def run_ledger(binary, env, cwd, srv_state, total_s=LEDGER_MEASUREMENT_S, bucket
     finally:
         stop_append.set()
         appender.join(timeout=5)
+        pass_poller.join(timeout=5)
+        res["appended_hashes"] = sorted(res["appended_hashes"])
+        exits = res["passes"] or None
+        res["passes"] = exits
+        for outcome in PASS_OUTCOMES:
+            res[f"passes_{outcome}"] = (sum(1 for p in exits if p["outcome"] == outcome)
+                                         if exits else None)
+        res["reconcile_log"] = reconcile_log_summary(env["HOME"])
+        cleanup(tp, pid, sampler, cg)
+    res.update(observed_reconciliation_mode(env["HOME"], pid))
+    res["home_bytes"] = home_footprint(env["HOME"])
+    return res
+
+
+def run_ledger_work(binary, env, cwd, srv_state, batches=LEDGER_WORK_BATCHES,
+                    batch_records=LEDGER_WORK_BATCH_RECORDS,
+                    batch_limit_s=LEDGER_WORK_BATCH_LIMIT_S):
+    """Fixed-work ledger: batches of appended receipts, each measured to the
+    completed reconcile pass that imports them.
+
+    The batch ends on a product signal -- a pass that completes after the
+    appended receipt hashes are visible -- not on a clock, so the same work is
+    measured on any runner. A failed pass or a batch that cannot finish fails
+    closed."""
+    argv = [binary, "--provider", "fake", "--model", "basic"]
+    t0 = time.time()
+    tp, sampler, cg = launch(env, cwd, argv, "ledger-work")
+    # The warm-up pass wrote to the diagnostics log; only this run's entries belong
+    # to the record.
+    reset_reconcile_log(env["HOME"])
+    pid = tp.proc.pid
+    res = {"ok": False, "batches": [], "passes": [], "appended": 0, "appended_hashes": set(),
+           "warm_up": json.loads(env["KIMCHI_PERF_WARM"]),
+           "projection_health_at_start": fixtures.ledger_projection_health(env["HOME"]),
+           "fixture_generation": env.get("KIMCHI_PERF_FIXTURE_GENERATION"),
+           "source_sha": env.get("KIMCHI_PERF_SOURCE_SHA"),
+           "harness_sha": env.get("KIMCHI_PERF_HARNESS_SHA"),
+           "reconcile_mode_requested": env.get("KIMCHI_PERF_RECONCILE_MODE"),
+           "fixture_shape_at_start": fixtures.ledger_shape(env["HOME"])}
+    last_pass = {"updated_at": None}
+
+    def poll_passes():
+        observed = observed_pass_status(env["HOME"], pid)
+        if observed is None or observed[0] == last_pass["updated_at"]:
+            return []
+        last_pass["updated_at"] = observed[0]
+        entry = {"t": round(time.time() - t0, 1), "outcome": observed[1]}
+        res["passes"].append(entry)
+        return [entry]
+
+    try:
+        if not wait_fixture_ready(tp, LEDGER_READY_LIMIT_S):
+            res["error"] = "ready marker not seen"
+            res["exit_code"] = tp.proc.poll()
+            res["screen_tail"] = tp.plain()[-1200:]
+            return res
+        res["ready_s"] = time.time() - t0
+        sampler.sample()
+        # Settle past the startup tail before the first batch (same 10 s as
+        # run_ledger): startup work must not be charged to a batch.
+        for _ in range(10):
+            time.sleep(1.0)
+            poll_passes()
+        # Flush the sampler before the baseline so the settle tail is not
+        # charged to the first batch.
+        sampler.sample()
+        prev = sampler.totals()
+        live = ledger_live_journal(env["HOME"])
+        seq = 0
+        for index in range(batches):
+            if res.get("error"):
+                break
+            now_ms = int(time.time() * 1000)
+            hashes = []
+            try:
+                with open(live, "a") as f:
+                    for _ in range(batch_records):
+                        seq += 1
+                        body = fixtures.js(fixtures._work_receipt_body(cwd, 20_000_000 + seq, now_ms))
+                        f.write(body + "\n")
+                        hashes.append(hashlib.sha256(body.encode()).hexdigest())
+            except OSError as error:
+                res["error"] = f"batch {index}: append failed: {error}"
+                break
+            res["appended"] += batch_records
+            res["appended_hashes"].update(hashes)
+            started = time.time()
+            deadline = started + batch_limit_s
+            outcome = None
+            visible = False
+            completed_seen = False
+            while time.time() < deadline:
+                new = poll_passes()
+                if any(p["outcome"] == "failed" for p in new):
+                    res["error"] = f"batch {index}: reconcile pass failed"
+                    outcome = "failed"
+                    break
+                if not visible:
+                    visible = imported_hashes_now(env["HOME"], hashes) == 0
+                if any(p["outcome"] == "completed" for p in new):
+                    completed_seen = True
+                if visible and completed_seen:
+                    outcome = "completed"
+                    break
+                time.sleep(0.5)
+            # totals() reads the last sample; flush so the completed pass lands
+            # in this batch and nothing leaks into the next one.
+            sampler.sample()
+            cur = sampler.totals()
+            d = delta(prev, cur)
+            prev = cur
+            d["t"] = round(time.time() - t0, 1)
+            d["elapsed_s"] = round(time.time() - started, 2)
+            d["outcome"] = outcome or "timeout"
+            res["batches"].append(d)
+            if outcome != "completed" and not res.get("error"):
+                res["error"] = f"batch {index}: no completed reconcile pass within {batch_limit_s}s"
+        res["counter"] = counter_tier(prev)
+        res["ok"] = res.get("error") is None
+    finally:
+        exits = res["passes"] or None
+        res["passes"] = exits
+        for outcome in PASS_OUTCOMES:
+            res[f"passes_{outcome}"] = (sum(1 for p in exits if p["outcome"] == outcome)
+                                         if exits else None)
+        res["reconcile_log"] = reconcile_log_summary(env["HOME"])
         res["appended_hashes"] = sorted(res["appended_hashes"])
         cleanup(tp, pid, sampler, cg)
     res.update(observed_reconciliation_mode(env["HOME"], pid))
@@ -1185,17 +1429,24 @@ def prepare(root, scenario, base_url, session_target_mb=8, binary=None):
         extra = {"filler_per_repo": COLD_FILLER_PER_REPO, "pending_translation": True} if scenario == "cold" else {}
         fixtures.aged_home(home, base_url, repos, **extra)
         wd = make_workdir(os.path.join(root, "wdroot"))
-    elif scenario == "ledger":
+    elif scenario in ("ledger", "ledger_work"):
         project_root = os.path.dirname(root)
         repos = [os.path.join(project_root, "repos", f"repo{i}") for i in range(LEDGER_REPOS)]
         for i, r in enumerate(repos):
             fixtures.make_repo(r, f"repo{i}", commits=4 + i % 3)
-        records = ledger_records_from_env() or LEDGER_RECORDS
+        if scenario == "ledger":
+            records = ledger_records_from_env() or LEDGER_RECORDS
+            outbox_events = round(LEDGER_OUTBOX_EVENTS * records / LEDGER_RECORDS)
+            journals = min(LEDGER_JOURNALS, max(1, records // LEDGER_JOURNALS))
+        else:
+            # The fixed-work view keeps the retained outbox history at full size;
+            # only records and journals shrink so a pass fits the pass budget.
+            records = ledger_records_from_env() or LEDGER_WORK_RECORDS
+            outbox_events = round(LEDGER_OUTBOX_EVENTS * records / LEDGER_WORK_RECORDS)
+            journals = min(LEDGER_WORK_JOURNALS, max(1, records // LEDGER_WORK_JOURNALS))
         # Scale the complete profile for selfcheck overrides, not just one
         # dimension: otherwise the quick lane would still build 600k events.
         filler = max(0, records // LEDGER_REPOS - 180)
-        outbox_events = round(LEDGER_OUTBOX_EVENTS * records / LEDGER_RECORDS)
-        journals = min(LEDGER_JOURNALS, max(1, records // LEDGER_JOURNALS))
         fixtures.aged_home(home, base_url, repos, filler_per_repo=filler,
                            journal_count=journals, outbox_event_count=outbox_events)
         expected_requests = (fixtures.ledger_shape(home) or {}).get("work_records", 0) // 10
@@ -1211,11 +1462,20 @@ def prepare(root, scenario, base_url, session_target_mb=8, binary=None):
         if scenario in BIGTOOLS_VARIANTS:
             write_bigtools_files(wd)
     env = child_env(home, base_url, tmpdir, binary)
-    if scenario == "ledger":
+    if scenario in ("ledger", "ledger_work"):
         env["KIMCHI_PERF_EXPECTED_REQUEST_COUNT"] = str(expected_requests)
-        env["KIMCHI_PERF_FIXTURE_GENERATION"] = (
-            fixtures.LEDGER_GENERATION if records == LEDGER_RECORDS
-            else f"ledger-heavy-scaled:{records}:{journals}:{outbox_events}" )
+        # Opt-in product diagnostics: one line per failed reconcile pass naming the
+        # channel error (a 3 s budget overrun says "time limit exceeded"). Debug
+        # writes only happen on error paths, so the cost is negligible.
+        env["NODE_DEBUG"] = "kimchi:work-attribution"
+        if scenario == "ledger":
+            env["KIMCHI_PERF_FIXTURE_GENERATION"] = (
+                fixtures.LEDGER_GENERATION if records == LEDGER_RECORDS
+                else f"ledger-heavy-scaled:{records}:{journals}:{outbox_events}" )
+        else:
+            env["KIMCHI_PERF_FIXTURE_GENERATION"] = (
+                fixtures.LEDGER_WORK_GENERATION if records == LEDGER_WORK_RECORDS
+                else f"ledger-work-scaled:{records}:{journals}:{outbox_events}")
         env["KIMCHI_PERF_WARM"] = json.dumps(warm_ledger(root, env, wd, binary))
     env.update(BIGTOOLS_VARIANTS.get(scenario, {}))
     return env, wd
@@ -1565,13 +1825,13 @@ def selfcheck(binary, session_mb=2, idle_s=20):
             if ack.get("batchId") != batch["id"] or len(ack.get("receipts", [])) != 1:
                 failures.append("event ACK lost the production batch envelope")
             state.accept_uploads, state.uploads_accepted = previous
-            for sc in ("cold", "session", "resume", "idle", "idle_healthy", "ledger"):
+            for sc in ("cold", "session", "resume", "idle", "idle_healthy", "ledger", "ledger_work"):
                 rep_root = os.path.join(root, f"smoke-{sc}")
                 os.makedirs(rep_root)
                 state_before = None
                 routes_before = None
                 seeded_ledger_shape = None
-                if sc == "ledger":
+                if sc in ("ledger", "ledger_work"):
                     # smoke scale: the seeding and one pass must run, the
                     # production record count would only slow the selfcheck
                     os.environ["KIMCHI_PERF_LEDGER_RECORDS"] = "2400"
@@ -1721,6 +1981,9 @@ def selfcheck(binary, session_mb=2, idle_s=20):
                 elif sc == "ledger":
                     os.environ.pop("KIMCHI_PERF_LEDGER_RECORDS", None)
                     r = run_ledger(binary, env, cwd, state, total_s=30)
+                elif sc == "ledger_work":
+                    os.environ.pop("KIMCHI_PERF_LEDGER_RECORDS", None)
+                    r = run_ledger_work(binary, env, cwd, state, batches=2, batch_limit_s=60)
                 else:
                     sp = os.path.join(rep_root, "home", ".config", "kimchi", "harness", "pr-cost-reporting", "state.json")
                     state_before = open(sp, "rb").read() if os.path.exists(sp) else None
@@ -1751,6 +2014,20 @@ def selfcheck(binary, session_mb=2, idle_s=20):
                             if field not in r:
                                 failures.append(f"cold: record lacks {field}")
 
+                if sc == "ledger_work":
+                    batches = r.get("batches") or []
+                    if len(batches) != 2:
+                        failures.append(f"ledger_work: expected 2 batches, got {len(batches)}")
+                    elif any(b.get("outcome") != "completed" for b in batches):
+                        failures.append("ledger_work: a batch did not end at a completed reconcile pass")
+                    elif any(not (b.get("instr") or b.get("cycles") or b.get("cpu_ms")
+                                  or b.get("desc_instr") or b.get("desc_cycles") or b.get("desc_cpu_ms"))
+                             for b in batches):
+                        failures.append("ledger_work: batch lacks the work counter")
+                    if not r.get("passes"):
+                        failures.append("ledger_work: pass outcomes were not observed")
+                    if not r.get("counter"):
+                        failures.append("ledger_work: record lacks a work-counter tier")
                 if sc == "ledger":
                     if "ledger_indexes" not in r:
                         failures.append("ledger: record lacks ledger_indexes")
@@ -1758,6 +2035,16 @@ def selfcheck(binary, session_mb=2, idle_s=20):
                         required = {"work_records_imported", "outbox_pending_cover", "outbox_batches_by_account"}
                         if not required.issubset(set(r["ledger_indexes"] or [])):
                             failures.append("ledger: additive indexes did not engage")
+                    if "passes" not in r:
+                        failures.append("ledger: record lacks passes")
+                    elif not r["passes"]:
+                        failures.append("ledger: pass outcomes were not observed")
+                    elif any(p.get("outcome") not in PASS_OUTCOMES for p in r["passes"]):
+                        failures.append("ledger: pass outcome outside {completed,failed,canceled}")
+                    elif sum(r.get(f"passes_{o}") or 0 for o in PASS_OUTCOMES) != len(r["passes"]):
+                        failures.append("ledger: pass summary counts do not match the observed passes")
+                    if "reconcile_log" not in r:
+                        failures.append("ledger: record lacks reconcile_log")
                     if "keylat_p95_ms" not in r:
                         failures.append("ledger: no keystroke samples parsed")
                     if not r.get("appended", 0):
@@ -1800,7 +2087,7 @@ def selfcheck(binary, session_mb=2, idle_s=20):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--binary", required=True, help="kimchi binary (dist/bin/kimchi or a release tree's bin/kimchi)")
-    ap.add_argument("--scenario", choices=["cold", "session", "resume", "idle", "ledger", *IDLE_VARIANTS, *BIGTOOLS_VARIANTS])
+    ap.add_argument("--scenario", choices=["cold", "session", "resume", "idle", "ledger", "ledger_work", *IDLE_VARIANTS, *BIGTOOLS_VARIANTS])
     ap.add_argument("--selfcheck", action="store_true",
                     help="verify the harness: fixture determinism, product validators, one smoke rep per scenario")
     ap.add_argument("--out", default=None)
@@ -1836,7 +2123,7 @@ def main():
     # Healthy idle: the platform acknowledges uploads, so the aged queue drains.
     # Every lane runs the default "forbidden" upload regime (key verifies,
     # uploads get 403); session/resume never reach the upload routes either way.
-    state.accept_uploads = args.scenario in ("idle_healthy", "ledger")
+    state.accept_uploads = args.scenario in ("idle_healthy", "ledger", "ledger_work")
     state.upload_failure = "forbidden"
     git_version = subprocess.run(["git", "--version"], capture_output=True, text=True).stdout.strip()
     root = os.path.realpath(args.workroot or tempfile.mkdtemp(prefix="kperf-"))
@@ -1871,6 +2158,8 @@ def main():
                     r = run_idle(args.binary, env, cwd, state, args.idle, stuck_s=0)
                 elif args.scenario == "ledger":
                     r = run_ledger(args.binary, env, cwd, state)
+                elif args.scenario == "ledger_work":
+                    r = run_ledger_work(args.binary, env, cwd, state)
                 else:
                     r = run_idle(args.binary, env, cwd, state, args.idle, stuck_s=args.stuck)
                 r.update({"scenario": args.scenario, "rep": rep, "version": version, "git": git_version,

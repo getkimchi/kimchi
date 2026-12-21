@@ -100,6 +100,24 @@ def _base_record(scenario: str, ok: bool, counter: str, arch: str, cpu: str) -> 
             "keylat_p95_ms": 5.0,
             "keylat_max_ms": 6.0,
             "peak_mem": 100_000_000,
+            "ledger_indexes": list(gate.LEDGER_REQUIRED_INDEXES),
+        }
+    if scenario == "ledger_work":
+        return {
+            "scenario": "ledger_work",
+            "ok": ok,
+            "counter": counter,
+            "host": host,
+            "fixture_generation": fixtures.LEDGER_WORK_GENERATION,
+            "batches": [
+                {"instr": 100, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
+                 "desc_cpu_ms": 0, "disk_r": 1_000_000, "desc_disk_r": 0, "disk_tree_r": 2_000_000,
+                 "disk_w": 1_000_000, "desc_disk_w": 0, "disk_tree_w": 1_000_000, "outcome": "completed"},
+                {"instr": 100, "cycles": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cycles": 0,
+                 "desc_cpu_ms": 0, "disk_r": 1_000_000, "desc_disk_r": 0, "disk_tree_r": 2_000_000,
+                 "disk_w": 1_000_000, "desc_disk_w": 0, "disk_tree_w": 1_000_000, "outcome": "completed"},
+            ],
+            "passes_failed": 0,
         }
     if scenario == "idle":
         return {
@@ -234,12 +252,12 @@ class StepTableChecks(unittest.TestCase):
             "session": {"instr": 0.03, "disk_w_mb": 0.02, "peak_mem_mb": 0.05},
             "resume": {"load_instr": 0.05, "turn_instr": 0.03, "peak_mem_mb": 0.05},
             "idle": {"instr": 0.05, "read_mb": 0.05, "stuck_instr": 0.03, "stuck_read_mb": 0.02},
-            "ledger": {"instr": 0.05, "read_mb": 0.05},
+            "ledger_work": {"instr": 0.05, "read_mb": 0.05},
         })
 
     def test_covers_every_gated_scenario(self):
         self.assertEqual(set(_ratchet.SCENARIOS), set(gate.EXTRACTORS))
-        self.assertIn("ledger", gate.RATCHET_STEP)
+        self.assertIn("ledger_work", gate.RATCHET_STEP)
 
     def test_keys_exist_and_are_ratio(self):
         """Test that all metrics in RATCHET_STEP exist in EXTRACTORS and are RATIO type."""
@@ -270,7 +288,8 @@ class NightChecks(unittest.TestCase):
 
     # Default budgets meta used by most tests.
     _META = {"counter": "cgroup-instructions", "arch": "aarch64",
-             "ledger_generation": fixtures.LEDGER_GENERATION}
+             "ledger_generation": fixtures.LEDGER_GENERATION,
+             "ledger_work_generation": fixtures.LEDGER_WORK_GENERATION}
 
     def test_loads_index_and_records(self):
         """load_nights returns 2 nights sorted by created_at with every scenario."""
@@ -774,14 +793,19 @@ class DecideChecks(unittest.TestCase):
     # individual tests only need to override the limits they care about.
     _BUDGETS = {
         "_meta": {"counter": "cgroup-instructions", "arch": "aarch64",
-                  "ledger_generation": fixtures.LEDGER_GENERATION},
+                  "ledger_generation": fixtures.LEDGER_GENERATION,
+                  "ledger_work_generation": fixtures.LEDGER_WORK_GENERATION},
         "cold": {"keylat_max_ms": {"limit": 1000.0}},
         "ledger": {
-            "instr": {"limit": 1000},
-            "read_mb": {"limit": 10.0},
+            "indexes_missing": {"limit": 0.0},
             "keylat_p95_ms": {"limit": 100.0},
             "disk_w_mb": {"limit": 93.0},
             "peak_mem_mb": {"limit": 6123.0},
+        },
+        "ledger_work": {
+            "instr": {"limit": 1000},
+            "read_mb": {"limit": 10.0},
+            "passes_failed": {"limit": 0.0},
         },
         "session": {
             "instr": {"limit": 2_000_000},
@@ -1085,7 +1109,8 @@ class DecideChecks(unittest.TestCase):
 _REAL_BUDGETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "budgets.json")
 _CALIBRATED = {
     "_meta": {"counter": "cgroup-instructions", "arch": "aarch64",
-              "ledger_generation": fixtures.LEDGER_GENERATION},
+              "ledger_generation": fixtures.LEDGER_GENERATION,
+              "ledger_work_generation": fixtures.LEDGER_WORK_GENERATION},
     "session": {
         "instr": {"limit": 2_000_000, "budget_note": "n"},
         "disk_w_mb": {"limit": 41, "budget_note": "n"},
@@ -1886,7 +1911,7 @@ class ReconcileModeChecks(unittest.TestCase):
 
     def _meta(self):
         return {"counter": "cgroup-instructions", "ledger_generation": fixtures.LEDGER_GENERATION,
-                "arch": "aarch64"}
+                "ledger_work_generation": fixtures.LEDGER_WORK_GENERATION, "arch": "aarch64"}
 
     def test_ratchet_rejects_a_night_with_a_mode_mismatch(self):
         # A night whose reps reconciled in a different implementation than the
