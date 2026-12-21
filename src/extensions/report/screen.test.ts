@@ -161,6 +161,13 @@ async function review(component: ReportScreenComponent): Promise<void> {
 	await flush()
 }
 
+/** After the note was checked at start-up, answer "No" on the question to reach the review. */
+async function reviewFromCheck(component: ReportScreenComponent): Promise<void> {
+	await flush()
+	component.handleInput(ENTER)
+	await flush()
+}
+
 async function chooseYes(component: ReportScreenComponent): Promise<void> {
 	component.handleInput(ARROW_DOWN)
 	component.handleInput(ENTER)
@@ -267,7 +274,7 @@ describe("ReportScreenComponent — review and choices", () => {
 		expect(writing.deps.prepareNote).not.toHaveBeenCalled()
 
 		const checking = make({ startAt: "check", now: () => now })
-		await flush()
+		await reviewFromCheck(checking.component)
 		now = 1_100
 		checking.component.handleInput(REPEAT_ENTER)
 		await flush()
@@ -277,7 +284,7 @@ describe("ReportScreenComponent — review and choices", () => {
 	it("allows a held Enter to send only after one full second without an Enter", async () => {
 		let now = 0
 		const { component, deps, done } = make({ startAt: "check", now: () => now })
-		await flush()
+		await reviewFromCheck(component)
 		for (now = 450; now <= 5_000; now += 30) {
 			component.handleInput(ENTER)
 			expect(deps.send).not.toHaveBeenCalled()
@@ -298,7 +305,7 @@ describe("ReportScreenComponent — review and choices", () => {
 			rows: 200,
 			now: () => now,
 		})
-		await flush()
+		await reviewFromCheck(component)
 		const shown = textOf(component, 140)
 		expect(shown).toContain("This is everything that will be sent")
 		expect(shown).toContain("→ Send")
@@ -306,6 +313,7 @@ describe("ReportScreenComponent — review and choices", () => {
 		component.handleInput(ENTER)
 		await flush()
 		expect(deps.send).not.toHaveBeenCalled()
+		expect(deps.buildConversation).not.toHaveBeenCalled()
 		now = 999
 		component.handleInput(ENTER)
 		expect(deps.send).not.toHaveBeenCalled()
@@ -324,7 +332,7 @@ describe("ReportScreenComponent — review and choices", () => {
 	it("restarts the Enter wait on every repeat and sends only after one second of quiet", async () => {
 		let now = 0
 		const { component, deps, done } = make({ startAt: "check", now: () => now })
-		await flush()
+		await reviewFromCheck(component)
 		for (; now <= 5_000; now += 30) {
 			component.handleInput(ENTER)
 			expect(deps.send).not.toHaveBeenCalled()
@@ -340,7 +348,7 @@ describe("ReportScreenComponent — review and choices", () => {
 	it("does not restart the Enter wait for other keys", async () => {
 		let now = 0
 		const { component, deps } = make({ startAt: "check", now: () => now })
-		await flush()
+		await reviewFromCheck(component)
 		now = 100
 		component.handleInput(PAGE_DOWN)
 		now = 999
@@ -371,7 +379,7 @@ describe("ReportScreenComponent — review and choices", () => {
 	it("does not activate Send with Space or bypass the Enter guard", async () => {
 		const now = 0
 		const { component, deps } = make({ startAt: "check", now: () => now })
-		await flush()
+		await reviewFromCheck(component)
 		component.handleInput(" ")
 		await flush()
 		expect(deps.send).not.toHaveBeenCalled()
@@ -470,6 +478,8 @@ describe("ReportScreenComponent — review and choices", () => {
 				now: () => now,
 				send: () => new Promise<SendResult>(() => {}),
 			})
+			await vi.advanceTimersByTimeAsync(0)
+			component.handleInput(ENTER)
 			await vi.advanceTimersByTimeAsync(0)
 			now = 1_000
 			component.handleInput(ENTER)
@@ -722,7 +732,7 @@ describe("ReportScreenComponent — included conversation", () => {
 		await review(command.component)
 		expect(textOf(command.component)).toContain("Conversation: not included")
 		const card = make({ source: "card", startAt: "check" })
-		await flush()
+		await reviewFromCheck(card.component)
 		expect(textOf(card.component)).toContain("Conversation: not included")
 		expect(card.deps.buildConversation).not.toHaveBeenCalled()
 	})
@@ -744,7 +754,7 @@ describe("ReportScreenComponent — included conversation", () => {
 
 	it("keeps the selected choice by name when Send appears after a resize", async () => {
 		const { component, tui, deps } = make({ rows: 5, startAt: "check" })
-		await flush()
+		await reviewFromCheck(component)
 		expect(textOf(component)).toContain("→ Save to a file")
 		;(tui.terminal as { rows: number }).rows = 60
 		expect(textOf(component)).toContain("Send")
@@ -898,6 +908,8 @@ describe("ReportScreenComponent — included conversation", () => {
 				now: () => now,
 				send: () => new Promise<SendResult>(() => {}),
 			})
+			await vi.advanceTimersByTimeAsync(0)
+			component.handleInput(ENTER)
 			await vi.advanceTimersByTimeAsync(0)
 			now = 1_000
 			component.handleInput(ARROW_LEFT)
@@ -1121,17 +1133,34 @@ describe("ReportScreenComponent — conversation question", () => {
 		expect(textOf(component)).toContain("→ Yes, include the conversation")
 	})
 
-	it("skips the question with startAt check but Left reaches it", async () => {
+	it("asks the question first with startAt check and reaches the review without a conversation after Enter", async () => {
 		const { component, deps } = make({ startAt: "check" })
+		await flush()
+		expect(textOf(component)).toContain("Include the conversation?")
+		expect(textOf(component)).toContain("→ No, only my note and the diagnostics")
+		expect(deps.buildConversation).not.toHaveBeenCalled()
+		component.handleInput(ENTER)
 		await flush()
 		expect(textOf(component)).toContain("This is everything that will be sent")
 		expect(textOf(component)).toContain("Conversation: not included")
-		expect(deps.buildConversation).not.toHaveBeenCalled()
 		component.handleInput(ARROW_LEFT)
 		expect(textOf(component)).toContain("Include the conversation?")
 	})
 
-	it("shows the question after a failed startAt check followed by a successful note check", async () => {
+	it("lets the user include the conversation after startAt check", async () => {
+		const { component, deps } = make({ startAt: "check" })
+		await flush()
+		component.handleInput(ARROW_DOWN)
+		component.handleInput(ENTER)
+		await flush()
+		expect(deps.buildConversation).toHaveBeenCalledOnce()
+		expect(textOf(component)).toContain("Conversation: included, 1 entry")
+		component.handleInput(ENTER)
+		await flush()
+		expect(vi.mocked(deps.send).mock.calls[0]?.[0].conversation?.text).toBe(PREPARED_TEXT)
+	})
+
+	it("shows the question after a failed note check at start-up is retried", async () => {
 		let attempts = 0
 		const { component, deps } = make({
 			startAt: "check",

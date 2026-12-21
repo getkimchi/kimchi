@@ -131,6 +131,64 @@ test("User reviews and sends a prepared failure report without sending conversat
 	)
 })
 
+test("User sends the card's draft as written and is asked about the conversation first", async ({ terminal }) => {
+	const sinkPath = join(tmpdir(), `kimchi-report-send-as-written-${process.pid}-${Date.now()}.ndjson`)
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "report-command-send-as-written",
+			providerId: "kimchi-dev",
+			builtinGateway: true,
+			models: [{ slug: "basic", displayName: "Fake Basic", provider: "ai-enabler" }],
+			policy: { modes: undefined, usageReporting: "USER_CHOICE" },
+			env: {
+				KIMCHI_TEST_HARNESS: "1",
+				KIMCHI_TELEMETRY_ENABLED: "true",
+				KIMCHI_ERROR_REPORTING: "1",
+				KIMCHI_E2E_REPORT_SINK: sinkPath,
+			},
+			responses: [
+				{
+					match: (request) =>
+						Array.isArray((request.body as { tools?: unknown[] } | null)?.tools) &&
+						JSON.stringify(request.body).includes(PROMPT_SEED),
+					status: 400,
+					body: { error: { message: `Bad request: ${PROVIDER_SEED}` } },
+				},
+			],
+		},
+		async (_fixture, trace) => {
+			terminal.submit(PROMPT_SEED)
+			await waitForText(terminal, "Something went wrong: A model call failed and Kimchi gave up", {
+				timeoutMs: STREAM_TIMEOUT_MS,
+			})
+			trace.step("model failure card shown after the turn settled")
+
+			terminal.write("\x0e")
+			await waitForText(terminal, "You see everything before it is sent.")
+			terminal.write("\x1b[B")
+			terminal.write("\r") // Send as written
+			await waitForText(terminal, "Include the conversation?")
+			expect(viewText(terminal)).not.toContain("What went wrong?")
+			trace.step("conversation question followed Send as written without the note step")
+
+			terminal.write("\r") // No
+			await waitForText(terminal, "This is everything that will be sent")
+			await new Promise((resolve) => setTimeout(resolve, 1_100))
+			terminal.write("\r") // Send
+			await waitForText(terminal, "Report sent. Reference:", { timeoutMs: STREAM_TIMEOUT_MS })
+			trace.step("confirmed written draft accepted by the local sink")
+
+			const items = await waitForSink(sinkPath)
+			const feedback = items.filter((item) => item.type === "feedback")
+			expect(feedback).toHaveLength(1)
+			expect(feedback[0].payload.tags).toMatchObject({ sessionLogsIncluded: "false" })
+			const raw = readFileSync(sinkPath, "utf8")
+			for (const seed of [PROMPT_SEED, PROVIDER_SEED]) expect(raw).not.toContain(seed)
+		},
+	)
+})
+
 test("User opts in, reads the redacted conversation, and sends exactly that attachment", async ({ terminal }) => {
 	const sinkPath = join(tmpdir(), `kimchi-report-conversation-${process.pid}-${Date.now()}.ndjson`)
 	const marker = "reportConversationMarker-e2e"

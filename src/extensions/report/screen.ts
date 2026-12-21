@@ -109,7 +109,6 @@ export class ReportScreenComponent extends Container {
 	private reviewShownAt = 0
 	private includeConversation = false
 	private includeSelection: IncludeChoice = "no"
-	private skipIncludeStep: boolean
 	private preparingConversation = false
 	private preparationController: AbortController | undefined
 	private preparationGeneration = 0
@@ -153,7 +152,6 @@ export class ReportScreenComponent extends Container {
 		this.editor = new InlineEditor(tui, editorTheme, keybindings, theme, "Describe what went wrong")
 		this.editor.setText(options.initialNote)
 		this.editor.focused = true
-		this.skipIncludeStep = options.startAt === "check"
 		if (options.startAt === "check") this.continueToReview()
 	}
 
@@ -330,18 +328,11 @@ export class ReportScreenComponent extends Container {
 				this.report = this.makeReport(preparedNoteText(prepared))
 				this.gate = this.readGate()
 				this.scrollOffset = 0
-				if (this.skipIncludeStep) {
-					this.skipIncludeStep = false
-					this.selectChoice(this.gate === "allowed" ? "send" : "save")
-					this.showReview()
-					return
-				}
 				this.phase = "include"
 				this.includeSelection = this.includeConversation ? "yes" : "no"
 			})
 			.catch(() => {
 				if (this.completed) return
-				this.skipIncludeStep = false
 				this.redactionFailed = true
 				this.error = "Kimchi could not check the note for secrets, so it can't be sent."
 			})
