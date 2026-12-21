@@ -61,6 +61,12 @@ describe("detectVersion", () => {
 	it("uses the reported version when there is no package.json (bundled binary)", () => {
 		expect(detectVersion(dir, "1.27.0")).toBe("1.27.0")
 	})
+
+	it("uses the reported version for a packaged binary with a source-shaped root", () => {
+		writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "@kimchi-dev/cli", version: "0.0.0" }))
+		expect(detectVersion(dir, "1.27.0", join(dir, "bin", "kimchi"))).toBe("1.27.0")
+		expect(detectVersion(dir, "1.27.0", join(dir, "bin", "bun"))).toBe("dev")
+	})
 })
 
 describe("getDetectedVersion", () => {

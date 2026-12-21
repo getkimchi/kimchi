@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { isPackagedBinaryExecPath } from "./update/packaged-binary.js"
 
 /** Root of the tree this module was loaded from: the repo root for source runs; inside the bundle for binaries. */
 export const SOURCE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..")
@@ -23,4 +24,9 @@ export function isSourceCheckout(dir: string): boolean {
 		// No readable package.json here: a bundled binary.
 		return false
 	}
+}
+
+/** True for a source run: the unpackaged interpreter loaded from a kimchi source checkout. */
+export function isSourceRun(sourceRoot: string, execPath: string = process.execPath): boolean {
+	return !isPackagedBinaryExecPath(execPath) && isSourceCheckout(sourceRoot)
 }

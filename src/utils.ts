@@ -3,9 +3,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
-import { isSourceCheckout, SOURCE_ROOT } from "./source-checkout.js"
-
-export { SOURCE_ROOT }
+import { isSourceRun, SOURCE_ROOT } from "./source-checkout.js"
 
 /** The working tree's answer, read from .git/HEAD without spawning Git. */
 interface HeadBranch {
@@ -132,9 +130,13 @@ export function getVersion(): string {
 	return cachedVersion ?? "unknown"
 }
 
-/** `dev` when `sourceRoot` is a kimchi source checkout (unreleased placeholder version), else the reported version. */
-export function detectVersion(sourceRoot: string, reportedVersion: string): string {
-	return isSourceCheckout(sourceRoot) ? "dev" : reportedVersion
+/** `dev` when the source-run predicate matches, else the reported version. */
+export function detectVersion(
+	sourceRoot: string,
+	reportedVersion: string,
+	execPath: string = process.execPath,
+): string {
+	return isSourceRun(sourceRoot, execPath) ? "dev" : reportedVersion
 }
 
 let cachedDetectedVersion: string | undefined

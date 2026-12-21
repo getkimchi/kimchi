@@ -28,9 +28,10 @@ back after a fix.
 A run counts as `dev` when the code is loaded from a kimchi source checkout: the
 checkout root (`SOURCE_ROOT` in `src/source-checkout.ts`, resolved from the
 module's own location) holds the `@kimchi-dev/cli` `package.json` with the
-unreleased `0.0.0` version. The same definition chooses the checkout as
-`PI_PACKAGE_DIR` for source runs, so entry assets and version detection classify
-a run the same way. That constant is load-bearing: real versions are stamped at
+unreleased `0.0.0` version and the executable is not the packaged `kimchi`
+binary (`isSourceRun` in the same module). That same predicate chooses the
+checkout as `PI_PACKAGE_DIR` for source runs, so entry assets and version
+detection classify a run the same way. That constant is load-bearing: real versions are stamped at
 build time in CI (canary as `0.0.0-canary.<date>.<sha>`, releases from the tag
 via `scripts/set-version.js`), so the in-tree version must stay `0.0.0` — a
 committed bump would misclassify every source run from that tree as a

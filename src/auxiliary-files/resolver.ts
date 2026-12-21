@@ -1,7 +1,6 @@
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import { isSourceCheckout } from "../source-checkout.js"
-import { isPackagedBinaryExecPath } from "../update/packaged-binary.js"
+import { isSourceRun } from "../source-checkout.js"
 import { validateAuxiliaryFiles } from "./validator.js"
 
 function readPackageVersion(dir: string): string | undefined {
@@ -112,7 +111,7 @@ export function resolveEntryPackageDir(
 	execPath: string,
 	sourceRoot: string,
 ): string {
-	if (!isPackagedBinaryExecPath(execPath) && isSourceCheckout(sourceRoot)) return sourceRoot
+	if (isSourceRun(sourceRoot, execPath)) return sourceRoot
 	const inheritedPackageDir = env.PI_PACKAGE_DIR
 	const auxiliaryDir = resolveValidatedAuxiliaryFilesDir(env, homeDir, execPath)
 	return inheritedPackageDir
