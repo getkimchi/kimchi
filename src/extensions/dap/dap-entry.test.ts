@@ -59,7 +59,7 @@ const clientState = vi.hoisted(() => ({
 	createSessionCalls: 0,
 	existingSession: undefined as { id: string } | undefined,
 	registeredTools: [] as string[],
-	toolObjects: new Map<string, { execute: (...args: unknown[]) => Promise<unknown> }>(),
+	toolObjects: new Map<string, { description?: string; execute: (...args: unknown[]) => Promise<unknown> }>(),
 	// sessionAfterCreate lets a test substitute the object sessionRegistry
 	// .create returns — e.g. a session whose launch rejects.
 	sessionAfterCreate: undefined as
@@ -308,7 +308,9 @@ describe("DAP extension entry point", () => {
 			})
 
 			expect(adapterMocks.detectAdapters).toHaveBeenCalledTimes(1)
-			expect(renderAllPromptBlocks()).toContain("## Debugger (DAP)")
+			// No always-on debugger block: the guidance rides on the debug_* tool
+			// descriptions.
+			expect(renderAllPromptBlocks()).toBeUndefined()
 			expect([...mock.activeTools]).toContain("debug_launch")
 		})
 
@@ -343,7 +345,7 @@ describe("DAP extension entry point", () => {
 			expect(adapterMocks.detectAdapters).toHaveBeenLastCalledWith("/tmp/test-b")
 			expect(adapterMocks.detectMissingAdapters).toHaveBeenLastCalledWith("/tmp/test-b")
 			expect(secondCtx.ui?.setStatus).toHaveBeenLastCalledWith("dap", "DAP: dlv")
-			expect(renderAllPromptBlocks()).toContain("## Debugger (DAP)")
+			expect(renderAllPromptBlocks()).toBeUndefined()
 
 			adapterMocks.detectAdapters.mockClear()
 			adapterMocks.detectMissingAdapters.mockClear()
@@ -365,7 +367,7 @@ describe("DAP extension entry point", () => {
 			expect(adapterMocks.detectAdapters).toHaveBeenCalledTimes(2)
 			expect(adapterMocks.detectMissingAdapters).toHaveBeenCalledTimes(2)
 			expect(ctx.ui?.setStatus).toHaveBeenLastCalledWith("dap", "DAP: dlv")
-			expect(renderAllPromptBlocks()).toContain("## Debugger (DAP)")
+			expect(renderAllPromptBlocks()).toBeUndefined()
 		})
 
 		it("detects on grant, clears state on revoke, and launches after regrant", async () => {
@@ -380,7 +382,7 @@ describe("DAP extension entry point", () => {
 
 			expect(adapterMocks.detectAdapters).toHaveBeenCalledTimes(1)
 			expect(adapterMocks.detectMissingAdapters).toHaveBeenCalledTimes(1)
-			expect(renderAllPromptBlocks()).toContain("## Debugger (DAP)")
+			expect(renderAllPromptBlocks()).toBeUndefined()
 			expect([...mock.activeTools]).not.toContain("debug_launch")
 			await mock.handlers.tool_call?.({ toolName: "debug_launch" }, ctx)
 			expect(renderAllPromptBlocks()).toContain("### Go Debugging")
@@ -409,8 +411,7 @@ describe("DAP extension entry point", () => {
 			await flushTrustChange()
 
 			expect(adapterMocks.detectAdapters).toHaveBeenCalledTimes(2)
-			expect(renderAllPromptBlocks()).toContain("## Debugger (DAP)")
-			expect(renderAllPromptBlocks()).not.toContain("### Go Debugging")
+			expect(renderAllPromptBlocks()).toBeUndefined()
 			expect(await executeRegisteredTool("debug_launch", { program: "/test/app.ts" }, ctx)).toContain(
 				"session_id: test-session",
 			)
@@ -583,16 +584,16 @@ describe("DAP extension entry point", () => {
 	})
 
 	describe("system prompt block", () => {
-		it("renders the ## Debugger (DAP) block when adapters are active", async () => {
+		it("registers no always-on debugger block when adapters are active", async () => {
+			// The debugger guidance moved into the debug_* tool descriptions, so
+			// a session with a debugger pays nothing for it.
 			adapterState.active = [JS_DEBUG]
 			const ctx = createCtx()
 			await mock.handlers.session_start?.({ type: "session_start" }, ctx)
 
-			expect(renderAllPromptBlocks()).toBeDefined()
-			const output = renderAllPromptBlocks()
-			expect(output).toBeDefined()
-			expect(output).toContain("## Debugger (DAP)")
-			expect(output).toContain("debug_launch")
+			expect(renderAllPromptBlocks()).toBeUndefined()
+			const tool = clientState.toolObjects.get("debug_state_at")
+			expect(tool?.description).toContain("Prefer this over tracing variable values by hand")
 		})
 
 		it("omits the block when no adapters are active", async () => {
@@ -609,11 +610,8 @@ describe("DAP extension entry point", () => {
 			const ctx = createCtx()
 			await mock.handlers.session_start?.({ type: "session_start" }, ctx)
 
-			const output = renderAllPromptBlocks()
-			expect(output).toBeDefined()
-			expect(output).toContain("## Debugger (DAP)")
-			expect(output).not.toContain("### Go Debugging")
-			expect(output).not.toContain("### Python Debugging")
+			// No skill yet, and no always-on debugger block: nothing renders.
+			expect(renderAllPromptBlocks()).toBeUndefined()
 		})
 
 		it("Go skill activates after a debug_ tool call when dlv is active", async () => {
@@ -622,7 +620,7 @@ describe("DAP extension entry point", () => {
 			await mock.handlers.session_start?.({ type: "session_start" }, ctx)
 
 			// Before debug call — no skill
-			expect(renderAllPromptBlocks()).not.toContain("### Go Debugging")
+			expect(renderAllPromptBlocks()).toBeUndefined()
 
 			// Fire a debug tool call
 			await mock.handlers.tool_call?.({ toolName: "debug_state_at" }, ctx)
@@ -639,7 +637,7 @@ describe("DAP extension entry point", () => {
 			await mock.handlers.tool_call?.({ toolName: "bash" }, ctx)
 			await mock.handlers.tool_call?.({ toolName: "read" }, ctx)
 
-			expect(renderAllPromptBlocks()).not.toContain("### Go Debugging")
+			expect(renderAllPromptBlocks()).toBeUndefined()
 		})
 
 		it("step_ tool calls also activate skills", async () => {
@@ -662,7 +660,7 @@ describe("DAP extension entry point", () => {
 
 			// Re-fire session_start — flags should reset
 			await mock.handlers.session_start?.({ type: "session_start" }, ctx)
-			expect(renderAllPromptBlocks()).not.toContain("### Go Debugging")
+			expect(renderAllPromptBlocks()).toBeUndefined()
 		})
 
 		it("Python skill does not activate when only dlv is active", async () => {
@@ -681,7 +679,7 @@ describe("DAP extension entry point", () => {
 			const ctx = createCtx()
 			await mock.handlers.session_start?.({ type: "session_start" }, ctx)
 
-			expect(renderAllPromptBlocks()).not.toContain("### TypeScript/JavaScript Debugging")
+			expect(renderAllPromptBlocks()).toBeUndefined()
 
 			await mock.handlers.tool_call?.({ toolName: "debug_state_at" }, ctx)
 
@@ -707,7 +705,7 @@ describe("DAP extension entry point", () => {
 			expect(renderAllPromptBlocks()).toContain("### TypeScript/JavaScript Debugging")
 
 			await mock.handlers.session_start?.({ type: "session_start" }, ctx)
-			expect(renderAllPromptBlocks()).not.toContain("### TypeScript/JavaScript Debugging")
+			expect(renderAllPromptBlocks()).toBeUndefined()
 		})
 	})
 

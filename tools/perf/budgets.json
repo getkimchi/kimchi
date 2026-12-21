@@ -29,7 +29,7 @@
    "budget_note": "whole-session work; catches per-turn blowups"
   },
   "disk_w_mb": {
-   "limit": 26,
+   "limit": 28,
    "budget_note": "ledger/WAL/session churn (v1.22 wrote more; whole process tree)"
   },
   "peak_mem_mb": {

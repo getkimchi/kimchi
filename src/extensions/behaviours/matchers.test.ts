@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest"
-import { bashCommand, bashInvokes, fetchesHost, webFetchUrl, webSearchQuery } from "./matchers.js"
+import { bashCommand, bashInvokes, fetchesHost, powershellInvokes, webFetchUrl, webSearchQuery } from "./matchers.js"
 import type { ToolCallEvent } from "./triggers.js"
 
 function bash(command: string): ToolCallEvent {
 	return { toolName: "bash", input: { command } }
+}
+
+function powershell(command: string): ToolCallEvent {
+	return { toolName: "powershell", input: { command } }
 }
 
 function webFetch(url: string): ToolCallEvent {
@@ -77,6 +81,21 @@ describe("bashInvokes", () => {
 
 	it("matches bare executable with no args", () => {
 		expect(bashInvokes("glab")(bash("glab"))).toBe(true)
+	})
+})
+
+describe("powershellInvokes", () => {
+	const m = powershellInvokes("gh")
+
+	it("matches a powershell invocation of the executable", () => {
+		expect(m(powershell("gh pr list"))).toBe(true)
+		expect(m(powershell("$env:GH_TOKEN='x'; gh pr list"))).toBe(true)
+		expect(m(powershell("echo gh"))).toBe(false)
+	})
+
+	it("does not match the bash tool or other tools", () => {
+		expect(m(bash("gh pr list"))).toBe(false)
+		expect(m(webFetch("https://github.com/owner/repo"))).toBe(false)
 	})
 })
 

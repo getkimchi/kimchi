@@ -1,6 +1,6 @@
 # Reply language
 
-By default Kimchi answers in the language the user writes in (the `## Language` section of the system prompt, see `src/extensions/prompt-construction/system-prompt.ts`). That adaptive rule is ambiguous once a conversation mixes languages: after English → French → English, the context is mostly French and a model with weak instruction-following (observed with DeepSeek) keeps answering in French, and a mid-conversation "switch back to English" is often ignored.
+By default Kimchi emits no language rule into the system prompt — models mirror the language the user writes in. That mirroring is ambiguous once a conversation mixes languages: after English → French → English, the context is mostly French and a model with weak instruction-following (observed with DeepSeek) keeps answering in French, and a mid-conversation "switch back to English" is often ignored.
 
 Pinning the language removes the ambiguity: the prompt then says "always respond in X, whatever language the user writes in", and a request to switch languages inside the conversation is explicitly *not* an override.
 

@@ -34,6 +34,11 @@ export function bashInvokes(executable: string): ToolMatcher {
 	return bashCommand((command) => bashInvokesCommand(command, executable))
 }
 
+/** Match a `powershell` tool call that invokes `executable` as a program. */
+export function powershellInvokes(executable: string): ToolMatcher {
+	return tool("powershell", (input) => bashInvokesCommand(String(input.command ?? ""), executable))
+}
+
 /** Match a `web_fetch` tool call whose `url` matches `condition`. */
 export function webFetchUrl(condition: StringCondition): ToolMatcher {
 	return tool("web_fetch", (input) => testString(condition, input.url))

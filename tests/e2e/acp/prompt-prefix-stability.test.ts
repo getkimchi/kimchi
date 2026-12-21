@@ -39,6 +39,17 @@ it(
 			const firstPrompt = systemPromptOf(requests[0])
 			for (const request of requests) expect(systemPromptOf(request)).toBe(firstPrompt)
 
+			// The ACP session carries the same minimal prompt as the TUI — the new
+			// task/done rules and the interactive user section, never the headless one.
+			for (const section of [
+				"## Doing the task",
+				"## Done means the task's criteria pass",
+				"## Working with the user",
+			]) {
+				expect(firstPrompt).toContain(section)
+			}
+			expect(firstPrompt).not.toContain("## Autonomous session")
+
 			const finalHistory = JSON.stringify(requests.at(-1)?.body)
 			expect(finalHistory).toContain("Environment update")
 			expect(finalHistory).toContain("prefix-change")

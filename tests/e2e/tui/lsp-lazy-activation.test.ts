@@ -6,8 +6,8 @@
 //   - the lsp_* tools join the advertised tools array of the request built
 //     after the materializing edit (request-level availability — what
 //     single-prompt benchmark runs see; no prompt rebuild required),
-//   - the lsp-tools guidance block renders on the next prompt rebuild
-//     (the multi-prompt surface benchmarks cannot show).
+//   - the lsp_* tool descriptions (which carry the LSP guidance) are
+//     advertised from the next request on.
 // pyright is made "installed" via KIMCHI_LSP_BINARIES so activation is
 // deterministic on any machine; no lsp_* tool is invoked here — the ACP
 // lazy-activation e2e covers the real invocation against a live server.
@@ -18,9 +18,9 @@ import { pinStatusLineElements, runKimchiSession, TUI_TEST_CONFIG } from "./supp
 
 test.use(TUI_TEST_CONFIG)
 
-/** Phrase from LSP_SYSTEM_PROMPT that appears in provider requests when the
- *  lsp-tools prompt block is active (i.e. at least one server activated). */
-const LSP_PROMPT_PHRASE = "Prefer them over text-based alternatives"
+/** Phrase from the lsp_* tool descriptions that appears in provider requests
+ *  when the lsp tools are advertised (i.e. at least one server activated). */
+const LSP_PROMPT_PHRASE = "more precise than running the compiler manually"
 
 /** Phrase from the one-time activation steer sent by maybeActivateForPath
  *  when a language server activates mid-session. */
@@ -123,8 +123,7 @@ test("LSP activates mid-session when the agent scaffolds a Python project in an 
 			trace.step("settled")
 
 			// The turn-2 request advertises the lsp_* tools (request-level
-			// availability) and carries the lsp-tools guidance block that
-			// rendered at the prompt rebuild.
+			// availability) whose descriptions carry the LSP guidance.
 			const secondChats = fixture.fake.requests.filter((r) => bodyText(r).includes(SECOND_PROMPT))
 			expect(secondChats.length).toBeGreaterThan(0)
 			for (const request of secondChats) {
