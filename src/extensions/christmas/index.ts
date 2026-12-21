@@ -1,8 +1,11 @@
 /**
- * Christmas extension — seasonal toasts.
+ * Christmas extension — seasonal toasts and the /christmas mode switch.
  *
  * Chimney messages: successful git commits, pushes, and PR creation during
  * the season get a festive delivery toast.
+ *
+ * `/christmas [on|off|auto]` — toggle the season (persisted to settings.json;
+ *   bare invocation opens a picker in the TUI).
  *
  * Everything here is gated on `isChristmasActive()` (Dec 1–26 by default,
  * forced via settings `christmas: on/off` or the `KIMCHI_XMAS` env var) and
@@ -12,7 +15,12 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
-import { isChristmasActive } from "../../config/christmas-config.js"
+import {
+	type ChristmasMode,
+	isChristmasActive,
+	isChristmasMode,
+	writeChristmasMode,
+} from "../../config/christmas-config.js"
 
 // ── Chimney delivery messages ───────────────────────────────────────────────
 
@@ -50,7 +58,38 @@ export function chimneyMessageForCommand(command: string): string | undefined {
 
 // ── Extension ────────────────────────────────────────────────────────────────
 
+const MODE_EFFECT: Record<ChristmasMode, string> = {
+	on: "on — every day is Christmas",
+	off: "off — packed away until you switch it back",
+	auto: "auto — on during December 1–26",
+}
+
 export default function christmasExtension(pi: ExtensionAPI): void {
+	pi.registerCommand("christmas", {
+		description: "Toggle Christmas mode (on | off | auto)",
+		handler: async (args, ctx) => {
+			const normalized = args.trim().toLowerCase()
+			let mode: ChristmasMode | undefined = isChristmasMode(normalized) ? normalized : undefined
+			if (!mode) {
+				if (ctx.hasUI) {
+					const choice = await ctx.ui.select("Christmas mode", ["auto", "on", "off"])
+					if (!choice || !isChristmasMode(choice)) return
+					mode = choice
+				} else {
+					ctx.ui.notify("Usage: /christmas [on|off|auto]", "warning")
+					return
+				}
+			}
+
+			writeChristmasMode(mode)
+			let message = `🎄 Christmas mode: ${MODE_EFFECT[mode]}. Toasts, spinner, status bar, and todos apply immediately; header art refreshes on the next relaunch.`
+			if (process.env.KIMCHI_XMAS) {
+				message += " (Note: the KIMCHI_XMAS env var is set and overrides this setting.)"
+			}
+			ctx.ui.notify(message, "info")
+		},
+	})
+
 	pi.on("tool_result", async (event, ctx) => {
 		if (!isChristmasActive()) return
 		if (event.isError) return

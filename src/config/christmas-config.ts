@@ -1,6 +1,6 @@
 import { join } from "node:path"
 import { getAgentDir } from "@earendil-works/pi-coding-agent"
-import { invalidateJsonCache, readJsonCached } from "./json.js"
+import { invalidateJsonCache, readJson, readJsonCached, writeJson } from "./json.js"
 
 /**
  * Christmas mode — the master gate for all seasonal effects.
@@ -30,6 +30,11 @@ export function _invalidateChristmasConfigCache(): void {
 
 function parseMode(value: unknown): ChristmasMode | undefined {
 	return value === "on" || value === "off" || value === "auto" ? value : undefined
+}
+
+/** Narrowing guard for a user-provided mode string. */
+export function isChristmasMode(value: unknown): value is ChristmasMode {
+	return parseMode(value) !== undefined
 }
 
 function readSettingsMode(): ChristmasMode {
@@ -66,4 +71,14 @@ export function isChristmasActive(now: Date = new Date()): boolean {
 	if (mode === "on") return true
 	if (mode === "off") return false
 	return isChristmasSeason(now)
+}
+
+/** Persist the christmas mode preference into settings.json
+ *  (read-modify-write of the shared settings file). */
+export function writeChristmasMode(mode: ChristmasMode): void {
+	const path = getSettingsPath()
+	const settings = readJson(path)
+	settings[CHRISTMAS_KEY] = mode
+	writeJson(path, settings)
+	invalidateJsonCache(path)
 }

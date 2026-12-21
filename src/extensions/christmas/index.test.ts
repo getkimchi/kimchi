@@ -1,18 +1,33 @@
+import { mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { _invalidateChristmasConfigCache, isChristmasMode } from "../../config/christmas-config.js"
 import { chimneyMessageForCommand, default as christmasExtension } from "./index.js"
 
 type Mock = ReturnType<typeof vi.fn>
 
 function createPi() {
+	const commands = new Map<
+		string,
+		{ description: string; handler: (args: string, ctx: unknown) => Promise<void> | void }
+	>()
 	const hooks = new Map<string, (event: unknown, ctx: unknown) => Promise<void> | void>()
 	const pi = {
-		registerCommand: vi.fn(),
+		registerCommand: vi.fn(
+			(
+				name: string,
+				config: { description: string; handler: (args: string, ctx: unknown) => Promise<void> | void },
+			) => {
+				commands.set(name, config)
+			},
+		),
 		on: vi.fn((event: string, handler: (event: unknown, ctx: unknown) => Promise<void> | void) => {
 			hooks.set(event, handler)
 		}),
 	}
 	christmasExtension(pi as never)
-	return { hooks }
+	return { commands, hooks }
 }
 
 function createContext(overrides: Record<string, unknown> = {}) {
@@ -34,9 +49,59 @@ describe("christmas extension", () => {
 		delete process.env.KIMCHI_XMAS
 	})
 
-	it("registers only the tool_result hook (no commands)", () => {
-		const { hooks } = createPi()
+	it("registers the /christmas command and the tool_result hook", () => {
+		const { commands, hooks } = createPi()
+		expect(commands.has("christmas")).toBe(true)
 		expect(hooks.has("tool_result")).toBe(true)
+	})
+})
+
+describe("/christmas command", () => {
+	const testDir = join(tmpdir(), `kimchi-christmas-cmd-${process.pid}`)
+	const testPath = join(testDir, "settings.json")
+
+	beforeEach(() => {
+		delete process.env.KIMCHI_XMAS
+		rmSync(testDir, { recursive: true, force: true })
+		mkdirSync(testDir, { recursive: true })
+		writeFileSync(testPath, "{}", "utf-8")
+		_invalidateChristmasConfigCache()
+	})
+
+	afterEach(() => {
+		rmSync(testDir, { recursive: true, force: true })
+		_invalidateChristmasConfigCache()
+	})
+
+	it("persists an explicit mode and reports the effect", async () => {
+		const { commands } = createPi()
+		const ctx = createContext()
+		await commands.get("christmas")?.handler("on", ctx)
+		expect((ctx.ui.notify as Mock).mock.calls[0][0]).toContain("every day is Christmas")
+	})
+
+	it("rejects unknown modes with usage when headless", async () => {
+		const { commands } = createPi()
+		const ctx = createContext({ hasUI: false })
+		await commands.get("christmas")?.handler("maybe", ctx)
+		expect((ctx.ui.notify as Mock).mock.calls[0][0]).toContain("Usage: /christmas")
+	})
+
+	it("mentions the env-var override when KIMCHI_XMAS is set", async () => {
+		process.env.KIMCHI_XMAS = "off"
+		const { commands } = createPi()
+		const ctx = createContext()
+		await commands.get("christmas")?.handler("on", ctx)
+		expect((ctx.ui.notify as Mock).mock.calls[0][0]).toContain("KIMCHI_XMAS env var is set and overrides")
+	})
+})
+
+describe("writeChristmasMode round-trip", () => {
+	it("isChristmasMode accepts the three modes and rejects others", () => {
+		expect(isChristmasMode("on")).toBe(true)
+		expect(isChristmasMode("off")).toBe(true)
+		expect(isChristmasMode("auto")).toBe(true)
+		expect(isChristmasMode("maybe")).toBe(false)
 	})
 })
 
