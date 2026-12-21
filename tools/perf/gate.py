@@ -356,7 +356,9 @@ def run_selfcheck():
                                 "desc_cpu_ms": 0, "disk_r": 1e6, "desc_disk_r": 0, "disk_w": 1e6, "desc_disk_w": 0, "p": 1}],
                    "fixture_generation": fixtures.LEDGER_GENERATION,
                    "keylat_p95_ms": 5.0, "keylat_max_ms": 6.0, "peak_mem": 300e6,
-                   "ledger_indexes": ["work_records_imported", "outbox_pending_cover", "outbox_batches_by_account"]},
+                   "ledger_indexes": ["work_records_imported", "outbox_pending_cover", "outbox_batches_by_account"],
+                   "passes": [{"t": 2.0, "outcome": "completed"}],
+                   "passes_completed": 1, "passes_failed": 0, "passes_canceled": 0},
     }
 
     def budgets_for(over=None):
@@ -404,6 +406,16 @@ def run_selfcheck():
     ledger_tree_metrics, _ = collect([ledger_tree])
     if ledger_tree_metrics.get("read_mb") != [5.0] or ledger_tree_metrics.get("disk_w_mb") != [6.0]:
         problems.append("ledger: whole-tree disk counters did not take precedence over root-only fields")
+    _, ledger_adv = collect([rec_tpl["ledger"]])
+    if (ledger_adv.get("passes_completed") != [1] or ledger_adv.get("passes_failed") != [0]
+            or ledger_adv.get("passes_canceled") != [0]):
+        problems.append("ledger: pass-count advisories were not collected")
+    ledger_no_passes = dict(rec_tpl["ledger"])
+    for field in ("passes_completed", "passes_failed", "passes_canceled"):
+        ledger_no_passes.pop(field)
+    _, ledger_no_adv = collect([ledger_no_passes])
+    if any(m in ledger_no_adv for m in ("passes_completed", "passes_failed", "passes_canceled")):
+        problems.append("ledger: absent pass counts must not be reported as zero")
     session_tree = dict(rec_tpl["session"], total={
         **rec_tpl["session"]["total"], "disk_w": 2_000_000, "disk_tree_w": 7_000_000})
     session_tree_metrics, _ = collect([session_tree])
@@ -616,7 +628,13 @@ ADVISORY = {  # reported, never gated: wall-clock is contention noise
               "keylat_over_100ms": lambda r: r.get("keylat_over_100ms"),
               "home_mb": lambda r: ((r.get("home_bytes") or {}).get("total") or 0) / 1e6,
               "state_json_mb": lambda r: (r.get("state_json_bytes") or 0) / 1e6},
-    "ledger": {"keylat_max_ms": lambda r: r.get("keylat_max_ms"),}
+    "ledger": {"keylat_max_ms": lambda r: r.get("keylat_max_ms"),
+               # Reconcile passes the scenario observed through worker-status.json
+               # rewrites; a 3 s budget overrun lands in passes_failed. Reported
+               # only: the pass count is diagnostic until the lane is redesigned.
+               "passes_completed": lambda r: r.get("passes_completed"),
+               "passes_failed": lambda r: r.get("passes_failed"),
+               "passes_canceled": lambda r: r.get("passes_canceled")}
 }
 
 

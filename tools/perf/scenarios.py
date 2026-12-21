@@ -889,8 +889,15 @@ def imported_hashes_status(home, expected_hashes, timeout_s=45):
         time.sleep(0.25)
 
 
+PASS_OUTCOMES = ("completed", "failed", "canceled")
+
+
+def reconciliation_status_path(home):
+    return os.path.join(home, ".config", "kimchi", "harness", "work-attribution", "worker-status.json")
+
+
 def observed_reconciliation_mode(home, pid):
-    path = os.path.join(home, ".config", "kimchi", "harness", "work-attribution", "worker-status.json")
+    path = reconciliation_status_path(home)
     try:
         with open(path) as handle:
             status = json.load(handle)
@@ -899,6 +906,25 @@ def observed_reconciliation_mode(home, pid):
     if not isinstance(status, dict) or status.get("pid") != pid or status.get("mode") not in ("inline", "worker"):
         return {"reconcile_mode": None, "reconcile_mode_observation": "no-status-for-current-process"}
     return {"reconcile_mode": status["mode"], "reconcile_mode_observation": "current-process-status"}
+
+
+def observed_pass_status(home, pid):
+    """This process's latest reconcile pass: (status write time, outcome), or None.
+
+    The supervisor rewrites worker-status.json after every pass, so a changed
+    updatedAt is one pass. A pass that overruns the 3 s budget fails its files
+    channel and is written as lastPassOutcome "failed"."""
+    try:
+        with open(reconciliation_status_path(home)) as handle:
+            status = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(status, dict) or status.get("pid") != pid:
+        return None
+    updated_at, outcome = status.get("updatedAt"), status.get("lastPassOutcome")
+    if not isinstance(updated_at, (int, float)) or outcome not in PASS_OUTCOMES:
+        return None
+    return updated_at, outcome
 
 
 def run_ledger(binary, env, cwd, srv_state, total_s=LEDGER_MEASUREMENT_S, bucket_s=10.0):
@@ -919,7 +945,7 @@ def run_ledger(binary, env, cwd, srv_state, total_s=LEDGER_MEASUREMENT_S, bucket
     tp, sampler, cg = launch(env, cwd, argv, "ledger")
     pid = tp.proc.pid
     res = {"ok": False, "buckets": [], "keylat_ms": [], "keylat_slow": [], "appended": 0,
-           "appended_hashes": set(),
+           "appended_hashes": set(), "passes": [],
            "warm_up": json.loads(env["KIMCHI_PERF_WARM"]),
            "projection_health_at_start": fixtures.ledger_projection_health(env["HOME"]),
            "fixture_generation": env.get("KIMCHI_PERF_FIXTURE_GENERATION"),
@@ -951,6 +977,24 @@ def run_ledger(binary, env, cwd, srv_state, total_s=LEDGER_MEASUREMENT_S, bucket
                 return
     appender = threading.Thread(target=append_live, daemon=True)
     appender.start()
+    # One worker-status.json rewrite is one reconcile pass. Polled from launch
+    # so the first pass (5 s after subscribe) and the startup window are covered.
+    last_pass = {"updated_at": None}
+
+    def poll_pass_status():
+        observed = observed_pass_status(env["HOME"], pid)
+        if observed is None or observed[0] == last_pass["updated_at"]:
+            return
+        last_pass["updated_at"] = observed[0]
+        res["passes"].append({"t": round(time.time() - t0, 1), "outcome": observed[1]})
+
+    def poll_passes():
+        while not stop_append.wait(1.0):
+            poll_pass_status()
+        poll_pass_status()
+
+    pass_poller = threading.Thread(target=poll_passes, daemon=True)
+    pass_poller.start()
     try:
         # Full-scale first-open import and optional bundled-tool fetch can exceed
         # two minutes before the measured steady-state window begins.
@@ -1008,6 +1052,7 @@ def run_ledger(binary, env, cwd, srv_state, total_s=LEDGER_MEASUREMENT_S, bucket
             res["keylat_over_100ms"] = sum(1 for x in lat if x > 100)
         stop_append.set()
         appender.join(timeout=5)
+        pass_poller.join(timeout=5)
         res["ledger_indexes"] = fixtures.ledger_index_census(env["HOME"])
         res["ledger_shape"] = fixtures.ledger_shape(env["HOME"])
         if res["appended"] == 0:
@@ -1027,7 +1072,13 @@ def run_ledger(binary, env, cwd, srv_state, total_s=LEDGER_MEASUREMENT_S, bucket
     finally:
         stop_append.set()
         appender.join(timeout=5)
+        pass_poller.join(timeout=5)
         res["appended_hashes"] = sorted(res["appended_hashes"])
+        exits = res["passes"] or None
+        res["passes"] = exits
+        for outcome in PASS_OUTCOMES:
+            res[f"passes_{outcome}"] = (sum(1 for p in exits if p["outcome"] == outcome)
+                                         if exits else None)
         cleanup(tp, pid, sampler, cg)
     res.update(observed_reconciliation_mode(env["HOME"], pid))
     res["home_bytes"] = home_footprint(env["HOME"])
@@ -1758,6 +1809,14 @@ def selfcheck(binary, session_mb=2, idle_s=20):
                         required = {"work_records_imported", "outbox_pending_cover", "outbox_batches_by_account"}
                         if not required.issubset(set(r["ledger_indexes"] or [])):
                             failures.append("ledger: additive indexes did not engage")
+                    if "passes" not in r:
+                        failures.append("ledger: record lacks passes")
+                    elif not r["passes"]:
+                        failures.append("ledger: pass outcomes were not observed")
+                    elif any(p.get("outcome") not in PASS_OUTCOMES for p in r["passes"]):
+                        failures.append("ledger: pass outcome outside {completed,failed,canceled}")
+                    elif sum(r.get(f"passes_{o}") or 0 for o in PASS_OUTCOMES) != len(r["passes"]):
+                        failures.append("ledger: pass summary counts do not match the observed passes")
                     if "keylat_p95_ms" not in r:
                         failures.append("ledger: no keystroke samples parsed")
                     if not r.get("appended", 0):
