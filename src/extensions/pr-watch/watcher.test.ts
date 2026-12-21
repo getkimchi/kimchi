@@ -15,7 +15,7 @@ import {
 import { readPRSnapshot, replyOnReviewThread, resolveReviewThread } from "./providers.js"
 import { readPRWatchPreference } from "./settings.js"
 import type { PRFeedback, PRSnapshot } from "./types.js"
-import { PLAN_MODE_MESSAGE, PRWatcher } from "./watcher.js"
+import { PLAN_MODE_MESSAGE, PRWatcher, SETTLE_GRACE_MS } from "./watcher.js"
 
 vi.mock("./providers.js", async (original) => ({
 	...(await original()),
@@ -68,6 +68,7 @@ describe("PR watcher", () => {
 	const release = vi.fn(async () => {})
 	beforeEach(() => {
 		vi.resetAllMocks()
+		vi.useFakeTimers({ toFake: ["Date"] })
 		vi.mocked(readPRSnapshot).mockImplementation(async (url) => pr(url === URL8 ? { url, number: 8 } : {}))
 		vi.mocked(checkoutProblem).mockResolvedValue(null)
 		vi.mocked(acquirePRLease).mockResolvedValue(release)
@@ -75,6 +76,7 @@ describe("PR watcher", () => {
 		vi.mocked(preparePRCheckout).mockImplementation(async (_ctx, url) => `/checkouts/${url.at(-1)}`)
 	})
 	afterEach(async () => {
+		vi.useRealTimers()
 		await Promise.all(watchers.splice(0).map((watcher) => watcher.dispose()))
 	})
 	function setup(entries: unknown[] = []) {
@@ -461,18 +463,33 @@ describe("PR watcher", () => {
 		vi.mocked(readPRSnapshot).mockResolvedValue(pr({ checks: [], feedback: [review(true)] }))
 		const { watcher, watchHere, repairs } = setup()
 		await watchHere(true, "reviews")
+		expect(repairs()).toHaveLength(1)
 		vi.mocked(readPRSnapshot).mockResolvedValue(pr({ headSha: "b".repeat(40), checks: [], feedback: [review(true)] }))
 		await watcher.settled(false)
+		// An empty check list only arms the green-settle grace on the first poll.
+		expect(replyOnReviewThread).not.toHaveBeenCalled()
+		expect(watcher.snapshot.targets[0].pending).toMatchObject([
+			{ thread: "thread-1", event: "review:thread-1:comment-1:1", url: URL7, sha: "b".repeat(40) },
+		])
+		vi.setSystemTime(Date.now() + SETTLE_GRACE_MS + 1000)
+		await watcher.refresh()
+		// The reply names the commit the repair pushed, not whatever head is current later.
 		expect(replyOnReviewThread).toHaveBeenCalledWith(
 			expect.objectContaining({ provider: "github" }),
 			7,
-			"review:1",
+			"review:thread-1:comment-1:1",
 			expect.stringContaining("b".repeat(40)),
 			HERE,
 			expect.any(AbortSignal),
 		)
 		expect(resolveReviewThread).toHaveBeenCalledOnce()
-		expect(watcher.snapshot.targets[0]).toMatchObject({ phase: "watching", message: null })
+		expect(watcher.snapshot.targets[0]).toMatchObject({
+			phase: "watching",
+			message: null,
+			pending: [],
+			quiet: ["thread-1"],
+		})
+		// The watcher's own reply must never start another repair turn.
 		await watcher.refresh()
 		expect(repairs()).toHaveLength(1)
 	})
@@ -490,7 +507,9 @@ describe("PR watcher", () => {
 		)
 		await watcher.settled(false)
 		expect(replyOnReviewThread).not.toHaveBeenCalled()
-		expect(watcher.snapshot.targets[0].pending).toEqual(["review:1"])
+		expect(watcher.snapshot.targets[0].pending).toEqual([
+			{ thread: "thread-1", event: "review:thread-1:comment-1:1", url: URL7, sha: "b".repeat(40) },
+		])
 		vi.mocked(readPRSnapshot).mockResolvedValue(
 			pr({
 				headSha: "b".repeat(40),
@@ -502,6 +521,25 @@ describe("PR watcher", () => {
 		expect(resolveReviewThread).toHaveBeenCalledOnce()
 	})
 
+	it("leaves review threads alone while checks are cancelled", async () => {
+		vi.mocked(readPRSnapshot).mockResolvedValue(pr({ checks: [], feedback: [review(true)] }))
+		const { watcher, watchHere } = setup()
+		await watchHere(true, "reviews")
+		vi.mocked(readPRSnapshot).mockResolvedValue(
+			pr({
+				headSha: "b".repeat(40),
+				checks: [{ id: "check:1", name: "Tests", state: "cancelled", url: null, summary: "Cancelled" }],
+				feedback: [review(true)],
+			}),
+		)
+		await watcher.settled(false)
+		vi.setSystemTime(Date.now() + SETTLE_GRACE_MS + 1000)
+		await watcher.refresh()
+		// A cancelled run is terminal, not green: the threads stay queued for the user.
+		expect(replyOnReviewThread).not.toHaveBeenCalled()
+		expect(resolveReviewThread).not.toHaveBeenCalled()
+	})
+
 	it("leaves the thread to the user when the reply write fails", async () => {
 		vi.mocked(readPRSnapshot).mockResolvedValue(pr({ checks: [], feedback: [review(true)] }))
 		vi.mocked(replyOnReviewThread).mockResolvedValue(false)
@@ -509,10 +547,64 @@ describe("PR watcher", () => {
 		await watchHere(true, "reviews")
 		vi.mocked(readPRSnapshot).mockResolvedValue(pr({ headSha: "b".repeat(40), checks: [], feedback: [review(true)] }))
 		await watcher.settled(false)
+		vi.setSystemTime(Date.now() + SETTLE_GRACE_MS + 1000)
+		await watcher.refresh()
 		expect(resolveReviewThread).not.toHaveBeenCalled()
 		expect(watcher.snapshot.targets[0]).toMatchObject({ message: expect.stringContaining("Could not resolve") })
+		// The failed thread is quiet, so neither its text nor a retry can trigger repairs again.
 		await watcher.refresh()
 		expect(repairs()).toHaveLength(1)
+	})
+
+	it("keeps a stopped watcher from resolving threads it already replied to", async () => {
+		vi.mocked(readPRSnapshot).mockResolvedValue(pr({ checks: [], feedback: [review(true)] }))
+		const { watcher, watchHere } = setup()
+		await watchHere(true, "reviews")
+		vi.mocked(readPRSnapshot).mockResolvedValue(pr({ headSha: "b".repeat(40), checks: [], feedback: [review(true)] }))
+		await watcher.settled(false)
+		vi.setSystemTime(Date.now() + SETTLE_GRACE_MS + 1000)
+		vi.mocked(replyOnReviewThread).mockImplementation(async () => {
+			watcher.stop()
+			return true
+		})
+		await watcher.refresh()
+		// The reply landed after the stop, so the thread is quiet but never resolved.
+		expect(resolveReviewThread).not.toHaveBeenCalled()
+		expect(watcher.snapshot.targets[0]).toMatchObject({ pending: [], quiet: ["thread-1"] })
+	})
+
+	it("answers a thread whose comment the new head made outdated", async () => {
+		vi.mocked(readPRSnapshot).mockResolvedValue(pr({ checks: [], feedback: [review(true)] }))
+		const { watcher, watchHere } = setup()
+		await watchHere(true, "reviews")
+		// Providers drop outdated threads from the snapshot, but the queued reply must still settle.
+		vi.mocked(readPRSnapshot).mockResolvedValue(pr({ headSha: "b".repeat(40), checks: [], feedback: [] }))
+		await watcher.settled(false)
+		vi.setSystemTime(Date.now() + SETTLE_GRACE_MS + 1000)
+		await watcher.refresh()
+		expect(replyOnReviewThread).toHaveBeenCalledOnce()
+		expect(resolveReviewThread).toHaveBeenCalledOnce()
+	})
+
+	it("replaces a queued thread reply when a follow-up comment lands", async () => {
+		vi.mocked(readPRSnapshot).mockResolvedValue(pr({ checks: [], feedback: [review(true)] }))
+		const { watcher, watchHere, repairs } = setup()
+		await watchHere(true, "reviews")
+		vi.mocked(readPRSnapshot).mockResolvedValue(
+			pr({ headSha: "b".repeat(40), checks: [], feedback: [review(true, "thread-1", "comment-1", "2")] }),
+		)
+		await watcher.settled(false)
+		// The fix landed and the follow-up comment started its own repair.
+		expect(repairs()).toHaveLength(2)
+		vi.mocked(readPRSnapshot).mockResolvedValue(
+			pr({ headSha: "c".repeat(40), checks: [], feedback: [review(true, "thread-1", "comment-1", "3")] }),
+		)
+		await watcher.settled(false)
+		// One reply per thread: the newer event replaced the queued one instead of stacking up.
+		// The superseded event is no longer in the snapshot, so the queued reply loses its URL.
+		expect(watcher.snapshot.targets[0].pending).toMatchObject([
+			{ thread: "thread-1", event: "review:thread-1:comment-1:2", url: undefined, sha: "c".repeat(40) },
+		])
 	})
 
 	it("keeps CI-mode repairs from touching review threads", async () => {
@@ -522,6 +614,38 @@ describe("PR watcher", () => {
 		vi.mocked(readPRSnapshot).mockResolvedValue(pr({ headSha: "b".repeat(40), checks: [], feedback: [review(true)] }))
 		await watcher.settled(false)
 		expect(replyOnReviewThread).not.toHaveBeenCalled()
+		expect(resolveReviewThread).not.toHaveBeenCalled()
+	})
+
+	it("restores queued replies and quiet threads with the target", async () => {
+		vi.mocked(readPRWatchPreference).mockReturnValue(true)
+		const target = {
+			url: URL7,
+			cwd: HERE,
+			enabled: true,
+			autoFix: true,
+			mode: "reviews",
+			attempts: 0,
+			handled: [],
+			pending: [{ thread: "thread-1", event: "review:thread-1:comment-1:1", sha: head }],
+			quiet: ["thread-2"],
+		}
+		const broken = {
+			url: URL8,
+			cwd: HERE,
+			enabled: true,
+			autoFix: false,
+			pending: ["review:1", { thread: "thread-3" }],
+			quiet: [42],
+		}
+		const entry = { type: "custom", customType: "pr_watch", data: { targets: [target, broken] } }
+		const { watcher } = setup([entry])
+		expect(watcher.snapshot.targets[0]).toMatchObject({
+			pending: [{ thread: "thread-1", event: "review:thread-1:comment-1:1", sha: head }],
+			quiet: ["thread-2"],
+		})
+		// Entries that no longer match the saved shape are dropped instead of restored.
+		expect(watcher.snapshot.targets[1]).toMatchObject({ pending: [], quiet: [] })
 	})
 
 	it("pausing cancels the running repair and keeps watching", async () => {

@@ -27,6 +27,7 @@ export function readPRWatchReplies(): boolean {
 		const value = readJsonCached(settingsPath()).replies
 		return typeof value === "boolean" ? value : true
 	} catch {
-		return true
+		// A corrupt settings file must not open the reply writes; only a readable file may allow them.
+		return false
 	}
 }

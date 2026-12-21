@@ -17,15 +17,25 @@ import {
 	preparePRCheckout,
 	syncManagedCheckout,
 } from "./checkout.js"
-import { parsePRUrl, readPRSnapshot, replyOnReviewThread, resolveReviewThread } from "./providers.js"
+import { parsePRUrl, readPRSnapshot, replyOnReviewThread, resolveReviewThread, reviewThreadId } from "./providers.js"
 import { readPRWatchPreference, readPRWatchReplies } from "./settings.js"
-import type { PRCheck, PRRepairMode, PRSnapshot, PRWatchState, TargetState, WatchTarget } from "./types.js"
+import type {
+	PendingReply,
+	PRCheck,
+	PRRepairMode,
+	PRSnapshot,
+	PRWatchState,
+	TargetState,
+	WatchTarget,
+} from "./types.js"
 
 const ENTRY = "pr_watch"
 const POLL_INTERVAL_MS = 30_000
 const MAX_ATTEMPTS = 3
 const PUSH_CHECKS = 3
 const PUSH_CHECK_DELAY_MS = 1000
+/** How long a settled thread waits for CI to even register before its green reply goes out. */
+export const SETTLE_GRACE_MS = 25_000
 export const PLAN_MODE_MESSAGE = "Switch out of Plan mode before auto-fixing this PR."
 
 interface Grant {
@@ -78,7 +88,16 @@ function restore(value: unknown, preference: boolean | undefined): TargetState[]
 			attempts,
 			handled: Array.isArray(value.handled) ? value.handled.filter((id): id is string => typeof id === "string") : [],
 			failure: typeof value.failure === "string" ? value.failure : undefined,
-			pending: Array.isArray(value.pending) ? value.pending.filter((id): id is string => typeof id === "string") : [],
+			pending: Array.isArray(value.pending)
+				? value.pending.filter(
+						(item): item is PendingReply =>
+							object(item) &&
+							typeof item.thread === "string" &&
+							typeof item.event === "string" &&
+							typeof item.sha === "string",
+					)
+				: [],
+			quiet: Array.isArray(value.quiet) ? value.quiet.filter((id): id is string => typeof id === "string") : [],
 			phase: revoked ? "attention" : "watching",
 			pullRequest: null,
 			checkedAt: null,
@@ -134,11 +153,16 @@ function giveUpMessage({ mode }: WatchTarget, pr: PRSnapshot): string {
 	return parts.join(" ")
 }
 
-function repairEvents({ mode, handled, pending }: WatchTarget, pr: PRSnapshot): string[] {
+function repairEvents({ mode, handled, pending, quiet }: WatchTarget, pr: PRSnapshot): string[] {
 	const failed = pr.checks.filter((check) => check.state === "failed")
 	const checks = mode === "reviews" ? [] : failed.map((check) => checkEvent(pr, check))
 	const reviews = mode === "ci" ? [] : pr.feedback.filter((item) => item.trusted).map(({ id }) => id)
-	return [...checks, ...reviews].filter((id) => !handled.includes(id) && !pending?.includes(id))
+	return [...checks, ...reviews].filter((id) => {
+		if (handled.includes(id)) return false
+		if (pending?.some((item) => item.event === id)) return false
+		const thread = reviewThreadId(id)
+		return !(thread && quiet?.includes(thread))
+	})
 }
 
 /** Watches the session's PRs without inference and starts one repair turn at a time. */
@@ -368,21 +392,21 @@ export class PRWatcher {
 				target.phase = "watching"
 				target.message = target.autoFix && this.planMode() ? PLAN_MODE_MESSAGE : null
 			}
-				// A head whose checks have all passed ends a check-driven failure episode: a later
-				// recurrence of the same check starts a fresh budget instead of inheriting old attempts.
-				if (
-					target.autoFix &&
-					pr.checks.length > 0 &&
-					!pr.checks.some((check) => check.state === "pending" || check.state === "failed") &&
-					checkDriven(target.failure)
-				) {
-					target.failure = undefined
-					target.attempts = 0
-				}
-				if (target.autoFix && !this.repair) {
-					await this.settleReviews(target, pr, signal)
-					await this.maybeRepair(target, pr, signal)
-				}
+			// A head whose checks have all passed ends a check-driven failure episode: a later
+			// recurrence of the same check starts a fresh budget instead of inheriting old attempts.
+			if (
+				target.autoFix &&
+				pr.checks.length > 0 &&
+				!pr.checks.some((check) => check.state === "pending" || check.state === "failed") &&
+				checkDriven(target.failure)
+			) {
+				target.failure = undefined
+				target.attempts = 0
+			}
+			if (target.autoFix && !this.repair) {
+				await this.settleReviews(target, pr, signal)
+				await this.maybeRepair(target, pr, signal)
+			}
 		} catch (error) {
 			if (signal.aborted || !target.enabled) return
 			target.phase = "error"
@@ -464,7 +488,22 @@ export class PRWatcher {
 				if (target.phase !== "error" && target.pullRequest && target.pullRequest.headSha !== repair.head) {
 					// Reviews wait for green checks here; the watcher answers them itself (settleReviews).
 					target.handled.push(...repair.events.filter((event) => !event.startsWith("review:")))
-					target.pending = [...(target.pending ?? []), ...repair.events.filter((event) => event.startsWith("review:"))]
+					// One pending entry per thread: a follow-up comment on the same thread supersedes the old one.
+					const threads = new Set(
+						repair.events.filter((event) => event.startsWith("review:")).map((event) => reviewThreadId(event) ?? event),
+					)
+					const snapshot = target.pullRequest
+					target.pending = [
+						...(target.pending ?? []).filter((item) => !threads.has(item.thread)),
+						...repair.events
+							.filter((event) => event.startsWith("review:"))
+							.map((event) => ({
+								thread: reviewThreadId(event) ?? event,
+								event,
+								url: snapshot.feedback.find((item) => item.id === event)?.url,
+								sha: snapshot.headSha,
+							})),
+					]
 					target.phase = "watching"
 					target.message = null
 					return
@@ -492,34 +531,63 @@ export class PRWatcher {
 
 	/** Replies on and resolves the threads of fixes that landed green; broken writes leave them to the user. */
 	private async settleReviews(target: TargetState, pr: PRSnapshot, signal: AbortSignal): Promise<void> {
-		if (target.mode === "ci") return
-		const ids = (target.pending ?? []).filter((id) => pr.feedback.some((item) => item.id === id))
-		if (!ids.length) return
-		if (!readPRWatchReplies()) return
-		if (pr.checks.some((check) => check.state === "pending" || check.state === "failed")) return
+		if (target.mode === "ci" || !target.pending?.length || !readPRWatchReplies()) return
+		const pending = target.pending
+		const now = Date.now()
+		// Cancelled runs are terminal, not green. An empty check list may mean CI has not registered
+		// the new head yet, so the green settle waits one poll (SETTLE_GRACE_MS) before writing.
+		if (
+			pr.checks.some((check) => check.state === "pending" || check.state === "failed" || check.state === "cancelled")
+		) {
+			if (pending.some((item) => item.emptySince)) {
+				target.pending = pending.map(({ emptySince: _grace, ...item }) => item)
+				this.persistAndPublish()
+			}
+			return
+		}
+		if (!pr.checks.length) {
+			const waited = pending.find((item) => item.emptySince !== undefined)
+			if (!waited?.emptySince) {
+				target.pending = pending.map((item) => ({ ...item, emptySince: new Date(now).toISOString() }))
+				this.persistAndPublish()
+				return
+			}
+			if (now - Date.parse(waited.emptySince) < SETTLE_GRACE_MS) return
+		}
 		const remote = parsePRUrl(pr.url).repository
-		const pending = new Set(target.pending)
-		for (const id of ids) {
-			const url = pr.feedback.find((item) => item.id === id)?.url ?? id
+		const settled: PendingReply[] = []
+		for (const item of pending) {
+			if (!target.enabled || signal.aborted) break
+			const url =
+				item.url ?? pr.feedback.find((feedback) => reviewThreadId(feedback.id) === item.thread)?.url ?? item.thread
 			try {
-				const body = `Fixed in ${pr.headSha}; the PR watcher confirmed the checks are green afterwards. Resolving this thread.`
-				if (
-					!(await replyOnReviewThread(remote, pr.number, id, body, target.cwd, signal)) ||
-					!(await resolveReviewThread(remote, pr.number, id, target.cwd, signal))
-				)
+				// The reply names the commit whose fix answered the thread, even if later heads have landed;
+				// green here means the current head, which the repair flow keeps an ancestor of.
+				const body = `Fixed in ${item.sha}; the PR watcher confirmed the checks are green afterwards. Resolving this thread.`
+				if (!(await replyOnReviewThread(remote, pr.number, item.event, body, target.cwd, signal)))
 					throw new Error("the provider CLI did not confirm the write")
-				pending.delete(id)
-				target.handled.push(id)
+				if (!target.enabled || signal.aborted) {
+					// Stopped between the two writes: the reply landed, so quiet the thread without resolving.
+					target.handled.push(item.event)
+					target.quiet = [...new Set([...(target.quiet ?? []), item.thread])]
+					settled.push(item)
+					this.persistAndPublish()
+					continue
+				}
+				if (!(await resolveReviewThread(remote, pr.number, item.event, target.cwd, signal)))
+					throw new Error("the provider CLI did not confirm the write")
 			} catch (error) {
 				if (signal.aborted) return
 				target.message = `Could not resolve ${url}: ${errorMessage(error)}`
-				pending.delete(id)
-				// Handled without a reply, so an unanswerable thread can never trigger repair turns again.
-				target.handled.push(id)
 			}
+			// One settlement attempt per thread: mark it handled and quiet either way, so neither its
+			// outcome nor the watcher's own reply can trigger another repair turn.
+			target.handled.push(item.event)
+			target.quiet = [...new Set([...(target.quiet ?? []), item.thread])]
+			settled.push(item)
 			this.persistAndPublish()
 		}
-		target.pending = [...pending]
+		target.pending = pending.filter((item) => !settled.includes(item))
 		this.persistAndPublish()
 	}
 
@@ -569,7 +637,7 @@ export class PRWatcher {
 	private persist(): void {
 		this.pi.appendEntry(ENTRY, {
 			targets: this.targets.map(
-				({ url, cwd, enabled, autoFix, mode, instructions, attempts, handled, failure, pending }): WatchTarget => ({
+				({
 					url,
 					cwd,
 					enabled,
@@ -580,6 +648,19 @@ export class PRWatcher {
 					handled,
 					failure,
 					pending,
+					quiet,
+				}): WatchTarget => ({
+					url,
+					cwd,
+					enabled,
+					autoFix,
+					mode,
+					instructions,
+					attempts,
+					handled,
+					failure,
+					pending,
+					quiet,
 				}),
 			),
 		})

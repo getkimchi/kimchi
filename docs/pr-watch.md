@@ -66,6 +66,13 @@ failure, not the PR: fully passing checks end a failure episode, so a later recu
 the same check starts fresh, while a different failure always does. A merged or closed PR
 stops being watched.
 
+When a repair lands green, the watcher itself — not the agent — answers the review
+threads it fixed: it replies naming the pushed commit and resolves each thread. Threads
+wait until the PR's checks are green, a cancelled check is never green, and a thread the
+watcher could not settle is left open for you. Set `"replies": false` in `pr-watch.json`
+in the Kimchi agent directory to keep answering threads to yourself; `ci` mode never
+answers threads.
+
 `ci` mode ignores review feedback and leaves its text out of repair requests. Trusted
 feedback comes from GitHub owners, members, collaborators and bot accounts, or GitLab
 authors with Developer access or higher; other feedback is shown for manual review.

@@ -39,9 +39,12 @@ const pendingStates = new Set([
 	"created",
 	"preparing",
 	"scheduled",
+	// A run whose cancellation is still under way is not terminal yet.
+	"canceling",
 ])
 const passedStates = new Set(["success", "passed"])
-const skippedStates = new Set(["neutral", "skipped", "cancelled", "canceled", "canceling", "manual", "stale"])
+const cancelledStates = new Set(["cancelled", "canceled"])
+const skippedStates = new Set(["neutral", "skipped", "manual", "stale"])
 
 export interface PRSource {
 	url: string
@@ -154,6 +157,8 @@ function checkState(value: unknown): PRCheck["state"] {
 	if (pendingStates.has(state)) return "pending"
 	if (passedStates.has(state)) return "passed"
 	if (skippedStates.has(state)) return "skipped"
+	// Terminal cancellations are their own state: the watcher must never mistake them for green.
+	if (cancelledStates.has(state)) return "cancelled"
 	throw new Error(`The Git provider returned an unknown CI state: ${JSON.stringify(state)}.`)
 }
 
@@ -440,7 +445,7 @@ export async function discoverMyOpenPRs(
 }
 
 /** The thread part of a review feedback id; everything after it is comment and timestamp. */
-function reviewThreadId(feedbackId: string): string | undefined {
+export function reviewThreadId(feedbackId: string): string | undefined {
 	const parts = feedbackId.split(":")
 	return parts[0] === "review" && parts.length >= 4 && parts[1] ? parts[1] : undefined
 }
