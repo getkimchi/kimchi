@@ -417,15 +417,6 @@ function restoreStructure(built: BuiltEntry): void {
 			if (typeof hash === "string" && HASH_RE.test(hash)) currentData[key] = hash
 		}
 		restoreValidTraceFields(originalData, currentData)
-		if (original.type === "custom" && original.customType === "subagents:record") {
-			const originalTranscript = originalData.transcript
-			const currentTranscript = currentData.transcript
-			if (Array.isArray(originalTranscript) && Array.isArray(currentTranscript)) {
-				for (let index = 0; index < Math.min(originalTranscript.length, currentTranscript.length); index++) {
-					restoreMessageRole(object(originalTranscript[index])?.message, object(currentTranscript[index])?.message)
-				}
-			}
-		}
 	}
 }
 
@@ -483,27 +474,73 @@ function removeInvalidTraceValues(value: unknown, depth = 0): unknown {
 	return result
 }
 
+async function cleanUnit(
+	value: unknown,
+	redact: <T>(input: T) => Promise<T>,
+	deps: PersonalIdentity,
+	keyCache: Map<string, Promise<string>>,
+	restore: (cleaned: unknown) => void,
+): Promise<unknown> {
+	const prepared = removeInvalidTraceValues(prepareStrings(value))
+	assertBuildable(prepared)
+	let cleaned = await redact(prepared)
+	restore(cleaned)
+	cleaned = transformStrings(cleaned, scrubSecretAssignments)
+	restore(cleaned)
+	cleaned = await redactObjectKeys(cleaned, redact, deps, keyCache)
+	restore(cleaned)
+	cleaned = transformStrings(cleaned, (text) => personalReplacement(text, deps))
+	restore(cleaned)
+	return cleaned
+}
+
+function restoreTranscriptLine(original: unknown, cleaned: unknown): void {
+	restoreMessageRole(object(original)?.message, object(cleaned)?.message)
+	restoreGeneratedToolCallIds(original, cleaned)
+}
+
 async function cleanEntry(
 	built: BuiltEntry,
 	redact: <T>(input: T) => Promise<T>,
 	deps: PersonalIdentity,
 	keyCache: Map<string, Promise<string>>,
+	checkpoint: () => Promise<void>,
 ): Promise<RecordValue> {
-	const prepared = removeInvalidTraceValues(prepareStrings(built.value)) as RecordValue
-	assertBuildable(prepared)
-	built.cleaned = prepared
-	let cleaned = await redact(prepared)
+	const originalData = object(built.value.data)
+	const transcript =
+		built.value.type === "custom" &&
+		built.value.customType === "subagents:record" &&
+		Array.isArray(originalData?.transcript)
+			? originalData.transcript
+			: undefined
+	if (!originalData || transcript === undefined) {
+		const cleaned = (await cleanUnit(built.value, redact, deps, keyCache, (current) => {
+			built.cleaned = current as RecordValue
+			restoreStructure(built)
+		})) as RecordValue
+		built.cleaned = cleaned
+		return cleaned
+	}
+
+	const valueWithoutTranscript = { ...built.value, data: { ...originalData } }
+	valueWithoutTranscript.data.transcript = undefined
+	const entryWithoutTranscript: BuiltEntry = { ...built, value: valueWithoutTranscript }
+	const cleaned = (await cleanUnit(valueWithoutTranscript, redact, deps, keyCache, (current) => {
+		entryWithoutTranscript.cleaned = current as RecordValue
+		restoreStructure(entryWithoutTranscript)
+	})) as RecordValue
+	const cleanedTranscript: unknown[] = []
+	for (const originalLine of transcript) {
+		await checkpoint()
+		cleanedTranscript.push(
+			await cleanUnit(originalLine, redact, deps, keyCache, (current) => {
+				restoreTranscriptLine(originalLine, current)
+			}),
+		)
+	}
+	const cleanedData = object(cleaned.data)
+	if (cleanedData) cleanedData.transcript = cleanedTranscript
 	built.cleaned = cleaned
-	restoreStructure(built)
-	cleaned = transformStrings(cleaned, scrubSecretAssignments) as RecordValue
-	built.cleaned = cleaned
-	restoreStructure(built)
-	cleaned = (await redactObjectKeys(cleaned, redact, deps, keyCache)) as RecordValue
-	built.cleaned = cleaned
-	restoreStructure(built)
-	cleaned = transformStrings(cleaned, (text) => personalReplacement(text, deps)) as RecordValue
-	built.cleaned = cleaned
-	restoreStructure(built)
 	return cleaned
 }
 
@@ -745,7 +782,7 @@ async function buildConversationUnchecked(
 			crash: true,
 		}
 		state.entries.push(crashEntry)
-		await cleanEntry(crashEntry, redact, names, keyCache)
+		await cleanEntry(crashEntry, redact, names, keyCache, checkpoint)
 	}
 	const headerBytes = Buffer.byteLength(JSON.stringify(header), "utf8") + 1
 	const crashBytes = crashEntry ? Buffer.byteLength(JSON.stringify(crashEntry.cleaned), "utf8") + 1 : 0
@@ -763,7 +800,7 @@ async function buildConversationUnchecked(
 			tooOld++
 			continue
 		}
-		await cleanEntry(built, redact, names, keyCache)
+		await cleanEntry(built, redact, names, keyCache, checkpoint)
 		const entryBytes = Buffer.byteLength(JSON.stringify(built.cleaned), "utf8") + 1
 		const cutBytes =
 			Buffer.byteLength(

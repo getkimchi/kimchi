@@ -266,6 +266,31 @@ function parityFixture(): { entries: SessionEntry[]; exportOptions: ExportPipeli
 	}
 }
 
+function transcriptEntry(lineTexts: readonly string[]): SessionEntry {
+	const directory = temporaryDirectory()
+	const outputFile = join(directory, "line-cleaning-agent.output")
+	const transcript = lineTexts.map((text, index) => ({
+		isSidechain: true,
+		agentId: "line-cleaning-agent",
+		type: "user",
+		message: { role: "user", content: text },
+		timestamp: new Date(Date.parse("2026-01-08T00:00:00.000Z") + index).toISOString(),
+	}))
+	writeFileSync(outputFile, `${transcript.map((line) => JSON.stringify(line)).join("\n")}\n`)
+	return entry("custom", "line-cleaning-subagent", {
+		customType: "subagents:record",
+		data: { id: "line-cleaning-agent", type: "Explore", status: "completed", outputFile },
+	})
+}
+
+function transcriptLineTexts(): string[] {
+	return Array.from({ length: 40 }, (_, index) => ["transcript", "line", String(index), "text"].join("-"))
+}
+
+function recordedValue(value: unknown): string {
+	return JSON.stringify(value) ?? String(value)
+}
+
 describe("buildConversation — export parity", () => {
 	it("matches every entry and field produced by the shared pre-redaction export assembly", async () => {
 		const { entries, exportOptions } = parityFixture()
@@ -299,6 +324,55 @@ describe("buildConversation — export parity", () => {
 		expect((subagent?.data as { outputFile?: unknown }).outputFile).toBeUndefined()
 		expect(result.hasSystemPrompt).toBe(true)
 		expect(result.subagentTranscripts).toBe(1)
+	})
+
+	it("does not span two transcript lines in any redaction call", async () => {
+		const lineTexts = transcriptLineTexts()
+		const recorded: string[] = []
+		const redact = async <T>(value: T): Promise<T> => {
+			recorded.push(recordedValue(value))
+			return value
+		}
+
+		await buildConversation(
+			{
+				sessionId: "report-session",
+				cwd: "/work",
+				entries: [transcriptEntry(lineTexts)],
+				crashes: [],
+				exportOptions: { configChanges: [] },
+			},
+			{ ...neutralIdentity, redact },
+		)
+
+		const spanningCall = recorded.find((value) => lineTexts.filter((text) => value.includes(text)).length > 1)
+		expect(spanningCall).toBeUndefined()
+	})
+
+	it("cancels in the middle of a transcript before cleaning its last line", async () => {
+		const lineTexts = transcriptLineTexts()
+		const controller = new AbortController()
+		const recorded: string[] = []
+		const redact = async <T>(value: T): Promise<T> => {
+			const serialized = recordedValue(value)
+			recorded.push(serialized)
+			if (serialized.includes(lineTexts[2] as string)) controller.abort()
+			return value
+		}
+
+		await expect(
+			buildConversation(
+				{
+					sessionId: "report-session",
+					cwd: "/work",
+					entries: [transcriptEntry(lineTexts)],
+					crashes: [],
+					exportOptions: { configChanges: [] },
+				},
+				{ ...neutralIdentity, redact, signal: controller.signal },
+			),
+		).rejects.toMatchObject({ name: "ConversationError", reason: "cancelled" })
+		expect(recorded.some((value) => value.includes(lineTexts[lineTexts.length - 1] as string))).toBe(false)
 	})
 
 	it("cleans secrets and personal data throughout the header, metadata, custom records, memory results, and transcripts", async () => {
@@ -652,6 +726,39 @@ describe("buildConversation — export parity", () => {
 		expect(unknown?.payload).toEqual({ traceID: valid })
 		const transcript = (subagent?.data as { transcript?: Array<{ message?: { traceId?: unknown } }> }).transcript
 		expect(transcript?.[0]?.message?.traceId).toBe(valid)
+	})
+
+	it("replaces invalid top-level transcript trace values and preserves valid ones", async () => {
+		const invalid = ["invalid", "trace"].join("-")
+		const valid = "a1".repeat(16)
+		const directory = temporaryDirectory()
+		const outputFile = join(directory, "top-level-trace-values.output")
+		const transcript = [invalid, valid].map((value, index) => ({
+			isSidechain: true,
+			agentId: "top-level-trace-values-agent",
+			type: "user",
+			message: { role: "user", content: `transcript ${index}` },
+			timestamp: `2026-01-08T00:00:0${index}.000Z`,
+			traceId: value,
+			traceIds: [value],
+		}))
+		writeFileSync(outputFile, `${transcript.map((line) => JSON.stringify(line)).join("\n")}\n`)
+		const entries = [
+			entry("custom", "top-level-trace-values-subagent", {
+				customType: "subagents:record",
+				data: { id: "top-level-trace-values-agent", type: "Explore", status: "completed", outputFile },
+			}),
+		]
+
+		const result = await buildConversation(
+			{ sessionId: "s", cwd: "/work", entries, crashes: [], exportOptions: { configChanges: [] } },
+			neutralIdentity,
+		)
+		const subagent = parsedLines(result.text).find((line) => line.customType === "subagents:record")
+		const cleanedTranscript = (subagent?.data as { transcript?: Array<Record<string, unknown>> }).transcript
+
+		expect(cleanedTranscript?.[0]).toMatchObject({ traceId: "[removed]", traceIds: ["[removed]"] })
+		expect(cleanedTranscript?.[1]).toMatchObject({ traceId: valid, traceIds: [valid] })
 	})
 
 	it("does not restore non-string compaction, branch, or context references after cleaning", async () => {
