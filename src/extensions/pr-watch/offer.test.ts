@@ -3,14 +3,19 @@ import { createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { BRANCH_PR_OBSERVED_EVENT, WORK_PR_OBSERVED_EVENT } from "../pull-request-status/events.js"
 import { followCheckoutPR } from "./offer.js"
+import { authoredBySignedInUser } from "./providers.js"
 import { readPRWatchPreference, writePRWatchPreference } from "./settings.js"
 import type { PRWatchState } from "./types.js"
 import type { PRWatcher } from "./watcher.js"
 
 vi.mock("./settings.js", () => ({ readPRWatchPreference: vi.fn(), writePRWatchPreference: vi.fn() }))
+vi.mock("./providers.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("./providers.js")>()),
+	authoredBySignedInUser: vi.fn(),
+}))
 
 const url = "https://github.com/example/repo/pull/7"
-const pr = { url, number: 7, state: "open", provider: "github" }
+const pr = { url, number: 7, state: "open", provider: "github", author: "me" }
 
 function fakeWatcher() {
 	const watched = new Set<string>()
@@ -31,6 +36,9 @@ function fakeWatcher() {
 describe("following the checkout's PR", () => {
 	const offers: ReturnType<typeof followCheckoutPR>[] = []
 	beforeEach(() => {
+		vi.mocked(authoredBySignedInUser)
+			.mockReset()
+			.mockImplementation(async (_url, author) => author === "me")
 		vi.mocked(readPRWatchPreference).mockReset()
 		vi.mocked(writePRWatchPreference)
 			.mockReset()
@@ -102,10 +110,11 @@ describe("following the checkout's PR", () => {
 		vi.mocked(readPRWatchPreference).mockReturnValue(preference)
 		const { ctx, watcher, detect } = setup({ readOnly })
 		detect()
-		await Promise.resolve()
-		expect(ctx.ui.confirm).not.toHaveBeenCalled()
-		if (autoFix === undefined) expect(watcher.add).not.toHaveBeenCalled()
-		else expect(watcher.add).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ autoFix }))
+		await vi.waitFor(() => {
+			expect(ctx.ui.confirm).not.toHaveBeenCalled()
+			if (autoFix === undefined) expect(watcher.add).not.toHaveBeenCalled()
+			else expect(watcher.add).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ autoFix }))
+		})
 	})
 
 	it("never restarts a PR this session already watched or stopped", () => {
@@ -127,6 +136,7 @@ describe("following the checkout's PR", () => {
 		const { ctx, watcher, commit } = setup()
 		vi.mocked(ctx.ui.confirm).mockResolvedValue(true)
 		commit([{ ...pr, state: "merged" }])
+		await new Promise((resolve) => setTimeout(resolve, 0))
 		expect(ctx.ui.confirm).not.toHaveBeenCalled()
 		commit()
 		await vi.waitFor(() =>
@@ -153,6 +163,7 @@ describe("following the checkout's PR", () => {
 		const { ctx, watcher, offer, commit } = setup()
 		vi.mocked(ctx.isIdle).mockReturnValue(false)
 		commit()
+		await new Promise((resolve) => setTimeout(resolve, 0))
 		expect(watcher.add).not.toHaveBeenCalled()
 		vi.mocked(ctx.isIdle).mockReturnValue(true)
 		offer.show()
@@ -178,7 +189,7 @@ describe("following the checkout's PR", () => {
 		expect(ctx.ui.confirm).not.toHaveBeenCalled()
 		vi.mocked(ctx.hasPendingMessages).mockReturnValue(false)
 		offer.show()
-		expect(ctx.ui.confirm).toHaveBeenCalledOnce()
+		await vi.waitFor(() => expect(ctx.ui.confirm).toHaveBeenCalledOnce())
 	})
 
 	it.each([
@@ -189,6 +200,7 @@ describe("following the checkout's PR", () => {
 		let answer!: (accepted: boolean) => void
 		vi.mocked(ctx.ui.confirm).mockReturnValue(new Promise((resolve) => (answer = resolve)))
 		detect()
+		await vi.waitFor(() => expect(ctx.ui.confirm).toHaveBeenCalledOnce())
 		change(watcher, detect)
 		answer(true)
 		await new Promise((resolve) => setTimeout(resolve, 0))
@@ -203,6 +215,7 @@ describe("following the checkout's PR", () => {
 		vi.mocked(first.ctx.ui.confirm).mockReturnValue(new Promise((resolve) => (answer = resolve)))
 		first.detect()
 		second.detect()
+		await vi.waitFor(() => expect(first.ctx.ui.confirm).toHaveBeenCalledOnce())
 		vi.mocked(readPRWatchPreference).mockReturnValue(false)
 		answer(true)
 		await new Promise((resolve) => setTimeout(resolve, 0))
@@ -230,6 +243,56 @@ describe("following the checkout's PR", () => {
 		})
 		detect()
 		await vi.waitFor(() => expect(ctx.ui.notify).toHaveBeenCalledWith("pr-watch.json is corrupt", "error"))
+		expect(watcher.add).not.toHaveBeenCalled()
+	})
+
+	it("does not ask about or watch a PR authored by someone else", async () => {
+		const { ctx, watcher, detect } = setup()
+		vi.mocked(ctx.ui.confirm).mockResolvedValue(true)
+		detect({ ...pr, author: "someone-else" })
+		await vi.waitFor(() =>
+			expect(authoredBySignedInUser).toHaveBeenCalledWith(url, "someone-else", expect.any(AbortSignal)),
+		)
+		await new Promise((resolve) => setTimeout(resolve, 0))
+		expect(ctx.ui.confirm).not.toHaveBeenCalled()
+		expect(watcher.add).not.toHaveBeenCalled()
+		detect({ ...pr, author: "someone-else" })
+		await new Promise((resolve) => setTimeout(resolve, 0))
+		expect(authoredBySignedInUser).toHaveBeenCalledOnce()
+	})
+
+	it("does not auto-fix a saved yes for a PR authored by someone else", async () => {
+		vi.mocked(readPRWatchPreference).mockReturnValue(true)
+		const { ctx, watcher, detect } = setup()
+		detect({ ...pr, author: "someone-else" })
+		await new Promise((resolve) => setTimeout(resolve, 0))
+		expect(watcher.add).not.toHaveBeenCalled()
+		expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("auto-fix"), "info")
+	})
+
+	it("ignores a PR without an author", async () => {
+		const { ctx, watcher, detect } = setup()
+		detect({ ...pr, author: undefined })
+		await new Promise((resolve) => setTimeout(resolve, 0))
+		expect(ctx.ui.confirm).not.toHaveBeenCalled()
+		expect(watcher.add).not.toHaveBeenCalled()
+	})
+
+	it("still watches someone else's PR read-only with --pr-watch", async () => {
+		const { watcher, detect } = setup({ readOnly: true })
+		detect({ ...pr, author: "someone-else" })
+		await vi.waitFor(() =>
+			expect(watcher.add).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ autoFix: false })),
+		)
+		expect(authoredBySignedInUser).not.toHaveBeenCalled()
+	})
+
+	it("reports an authorship check failure and starts nothing", async () => {
+		const { ctx, watcher, detect } = setup()
+		vi.mocked(authoredBySignedInUser).mockRejectedValue(new Error("GitHub authentication failed"))
+		detect()
+		await vi.waitFor(() => expect(ctx.ui.notify).toHaveBeenCalledWith("GitHub authentication failed", "error"))
+		expect(ctx.ui.confirm).not.toHaveBeenCalled()
 		expect(watcher.add).not.toHaveBeenCalled()
 	})
 })

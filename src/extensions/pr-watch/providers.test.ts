@@ -2,6 +2,7 @@ import type * as ProviderAPI from "@getkimchi/kimchi-bridge/reconcile"
 import { credential, LookupError, pages, requestJSON } from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
+	authoredBySignedInUser,
 	discoverMyOpenPRs,
 	githubChecks,
 	githubFeedback,
@@ -338,5 +339,41 @@ describe("discovering my open PRs", () => {
 		])
 		vi.mocked(pages).mockResolvedValue([mine(9, 99)])
 		await expect(discoverMyOpenPRs("gitlab", host, signal)).rejects.toThrow("outside the requested author")
+	})
+})
+
+describe("PR authorship", () => {
+	it("matches a GitHub PR author against the signed-in login, ignoring case", async () => {
+		vi.mocked(requestJSON).mockImplementation(async (_remote, endpoint) => {
+			expect(endpoint.pathname).toBe("/user")
+			return response({ login: "Alice" })
+		})
+		expect(await authoredBySignedInUser(url, "alice", signal)).toBe(true)
+		expect(await authoredBySignedInUser(url, "bob", signal)).toBe(false)
+	})
+
+	it("matches a GitLab MR author against the signed-in username", async () => {
+		const mr = "https://gitlab.com/group/subgroup/repo/-/merge_requests/4"
+		vi.mocked(requestJSON).mockImplementation(async (_remote, endpoint) => {
+			expect(endpoint.pathname).toBe("/api/v4/user")
+			return response({ username: "jose" })
+		})
+		expect(await authoredBySignedInUser(mr, "jose", signal)).toBe(true)
+		expect(await authoredBySignedInUser(mr, "other", signal)).toBe(false)
+	})
+
+	it("never matches a missing author without calling the provider", async () => {
+		expect(await authoredBySignedInUser(url, undefined, signal)).toBe(false)
+		expect(await authoredBySignedInUser(url, "", signal)).toBe(false)
+		expect(credential).not.toHaveBeenCalled()
+		expect(requestJSON).not.toHaveBeenCalled()
+	})
+
+	it("requires a signed-in account and a valid identity response", async () => {
+		vi.mocked(credential).mockResolvedValue(undefined)
+		await expect(authoredBySignedInUser(url, "me", signal)).rejects.toThrow("Sign in to GitHub")
+		vi.mocked(credential).mockResolvedValue("fixture-token")
+		vi.mocked(requestJSON).mockResolvedValue(response({}))
+		await expect(authoredBySignedInUser(url, "me", signal)).rejects.toThrow("did not return the signed-in user")
 	})
 })

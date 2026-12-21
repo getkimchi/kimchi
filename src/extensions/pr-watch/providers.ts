@@ -5,6 +5,7 @@ import {
 	defaultHost,
 	githubAPI,
 	githubGraphQL,
+	label,
 	pages,
 	pullRequest,
 	type Repository,
@@ -416,6 +417,36 @@ async function githubAuthoredPRs(remote: Repository, signal: AbortSignal, deadli
 		if (page * SEARCH_PAGE_SIZE >= value.total_count) return [...urls]
 		if (!value.items.length) throw new Error("GitHub returned an incomplete PR search. Supply PR URLs instead.")
 	}
+}
+
+async function signedInLogin(url: string, signal: AbortSignal): Promise<string> {
+	const { repository } = parsePRUrl(url)
+	const deadline = Date.now() + REQUEST_BUDGET_MS
+	const remote: Repository = {
+		...repository,
+		name: "_/_",
+		token: await credential(repository, signal, deadline, new Map()),
+	}
+	if (!remote.token)
+		throw new Error(`Sign in to ${label(repository)} for ${repository.host} before watching your PRs automatically.`)
+	const endpoint =
+		repository.provider === "gitlab"
+			? new URL("/api/v4/user", `https://${repository.host}`)
+			: new URL(`${githubAPI(repository.host)}/user`)
+	const { value } = await requestJSON(remote, endpoint, signal, deadline)
+	const login = object(value) ? (repository.provider === "gitlab" ? value.username : value.login) : undefined
+	if (typeof login !== "string" || !login) throw new Error(`${label(repository)} did not return the signed-in user.`)
+	return login
+}
+
+/** Whether the PR's author matches the account signed in to its provider. Missing authors never match. */
+export async function authoredBySignedInUser(
+	url: string,
+	author: string | undefined,
+	signal: AbortSignal,
+): Promise<boolean> {
+	if (!author) return false
+	return (await signedInLogin(url, signal)).toLowerCase() === author.toLowerCase()
 }
 
 /** Open PRs or MRs authored by the signed-in user, found only on explicit request. */

@@ -8,6 +8,7 @@ export default function mrMonitorApiFixture() {
 		if (url.hostname !== "gitlab.fixture.test") return original(input, options)
 		if (new Headers(options?.headers).get("authorization") !== "Bearer pr-watch-fixture-token")
 			throw new Error("Unexpected GitLab fixture credential")
+		if (url.pathname === "/api/v4/user") return Response.json({ id: 1, username: "fixture-user" })
 		const data = JSON.parse(readFileSync(process.env.KIMCHI_TEST_PR_WATCH, "utf8"))
 		const number = Number(/\/(?:merge_requests|pipelines)\/(\d+)/.exec(url.pathname)?.[1])
 		const seed = data.targets.find((target) => !number || target.number === number)
@@ -23,6 +24,7 @@ export default function mrMonitorApiFixture() {
 				state: "opened",
 				title: "Fix parser",
 				web_url: prURL,
+				author: { id: 1, username: "fixture-user" },
 				sha: head,
 				source_branch: seed.branch,
 				source_project_id: 42,
