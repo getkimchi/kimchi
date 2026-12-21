@@ -21,6 +21,7 @@ export interface PRSnapshot {
 	repository: string
 	number: number
 	title: string
+	author?: string
 	url: string
 	branch: string
 	headSha: string
@@ -29,6 +30,8 @@ export interface PRSnapshot {
 	feedback: PRFeedback[]
 }
 
+export type WatchGrantOrigin = "automatic" | "explicit"
+
 /** One watched PR and what the user granted for it; saved with the session. */
 export interface WatchTarget {
 	url: string
@@ -36,6 +39,8 @@ export interface WatchTarget {
 	/** False once stopped. Stopped targets stay listed so the saved general choice never restarts them. */
 	enabled: boolean
 	autoFix: boolean
+	/** Automatic grants revalidate authorship on restore; explicit grants always stay allowed. Missing on legacy entries. */
+	grantOrigin?: WatchGrantOrigin
 	mode: PRRepairMode
 	instructions: string
 	attempts: number

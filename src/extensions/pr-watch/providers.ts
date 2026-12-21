@@ -353,6 +353,7 @@ export async function readPRSnapshot(url: string, signal: AbortSignal): Promise<
 		repository: remote.name,
 		number: pr.number,
 		title: pr.title ?? "",
+		...(pr.author ? { author: pr.author } : {}),
 		url: pr.url,
 		branch,
 		headSha: pr.headSha,

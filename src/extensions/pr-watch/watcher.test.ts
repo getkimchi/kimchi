@@ -12,12 +12,16 @@ import {
 	preparePRCheckout,
 	syncManagedCheckout,
 } from "./checkout.js"
-import { readPRSnapshot } from "./providers.js"
+import { authoredBySignedInUser, readPRSnapshot } from "./providers.js"
 import { readPRWatchPreference } from "./settings.js"
 import type { PRFeedback, PRSnapshot } from "./types.js"
 import { PLAN_MODE_MESSAGE, PRWatcher } from "./watcher.js"
 
-vi.mock("./providers.js", async (original) => ({ ...(await original()), readPRSnapshot: vi.fn() }))
+vi.mock("./providers.js", async (original) => ({
+	...(await original()),
+	authoredBySignedInUser: vi.fn(),
+	readPRSnapshot: vi.fn(),
+}))
 vi.mock("./checkout.js", () => ({
 	checkoutProblem: vi.fn(),
 	acquirePRLease: vi.fn(),
@@ -40,6 +44,7 @@ const pr = (overrides: Partial<PRSnapshot> = {}): PRSnapshot => ({
 	repository: "owner/repo",
 	number: 7,
 	title: "Parser fix",
+	author: "owner",
 	url: URL7,
 	branch: "fix/parser",
 	headSha: head,
@@ -63,6 +68,7 @@ describe("PR watcher", () => {
 	const release = vi.fn(async () => {})
 	beforeEach(() => {
 		vi.resetAllMocks()
+		vi.mocked(authoredBySignedInUser).mockResolvedValue(true)
 		vi.mocked(readPRSnapshot).mockImplementation(async (url) => pr(url === URL8 ? { url, number: 8 } : {}))
 		vi.mocked(checkoutProblem).mockResolvedValue(null)
 		vi.mocked(acquirePRLease).mockResolvedValue(release)
@@ -403,6 +409,43 @@ describe("PR watcher", () => {
 		])
 		await watcher.refresh()
 		expect(repairs()).toHaveLength(saved.expected ? 1 : 0)
+	})
+
+	it.each([
+		"automatic",
+		undefined,
+	] as const)("pauses restored auto-fix for another author's PR (%s)", async (grantOrigin) => {
+		vi.mocked(readPRWatchPreference).mockReturnValue(true)
+		vi.mocked(authoredBySignedInUser).mockResolvedValue(false)
+		const target = {
+			url: URL7,
+			cwd: HERE,
+			enabled: true,
+			autoFix: true,
+			attempts: 0,
+			...(grantOrigin ? { grantOrigin } : {}),
+		}
+		const entry = { type: "custom", customType: "pr_watch", data: { targets: [target] } }
+		const { watcher, repairs } = setup([entry])
+		await watcher.refresh()
+		expect(repairs()).toHaveLength(0)
+		expect(authoredBySignedInUser).toHaveBeenCalledWith(URL7, "owner", expect.any(AbortSignal))
+		expect(watcher.snapshot.targets[0]).toMatchObject({
+			autoFix: false,
+			phase: "attention",
+			message: expect.stringContaining("Only the PR's author"),
+		})
+	})
+
+	it("keeps a restored explicit auto-fix grant on another author's PR", async () => {
+		vi.mocked(readPRWatchPreference).mockReturnValue(true)
+		vi.mocked(authoredBySignedInUser).mockResolvedValue(false)
+		const target = { url: URL7, cwd: HERE, enabled: true, autoFix: true, attempts: 0, grantOrigin: "explicit" }
+		const entry = { type: "custom", customType: "pr_watch", data: { targets: [target] } }
+		const { watcher, repairs } = setup([entry])
+		await watcher.refresh()
+		expect(repairs()).toHaveLength(1)
+		expect(authoredBySignedInUser).not.toHaveBeenCalled()
 	})
 
 	it("keeps a display failure from blocking a repair", async () => {

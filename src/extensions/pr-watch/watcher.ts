@@ -17,9 +17,17 @@ import {
 	preparePRCheckout,
 	syncManagedCheckout,
 } from "./checkout.js"
-import { parsePRUrl, readPRSnapshot } from "./providers.js"
+import { authoredBySignedInUser, parsePRUrl, readPRSnapshot } from "./providers.js"
 import { readPRWatchPreference } from "./settings.js"
-import type { PRCheck, PRRepairMode, PRSnapshot, PRWatchState, TargetState, WatchTarget } from "./types.js"
+import type {
+	PRCheck,
+	PRRepairMode,
+	PRSnapshot,
+	PRWatchState,
+	TargetState,
+	WatchGrantOrigin,
+	WatchTarget,
+} from "./types.js"
 
 const ENTRY = "pr_watch"
 const POLL_INTERVAL_MS = 30_000
@@ -32,6 +40,7 @@ interface Grant {
 	autoFix: boolean
 	mode?: PRRepairMode
 	instructions?: string
+	origin?: WatchGrantOrigin
 }
 
 interface Repair {
@@ -67,12 +76,15 @@ function restore(value: unknown, preference: boolean | undefined): TargetState[]
 	const attempts = typeof value.attempts === "number" ? value.attempts : 0
 	const autoFix = enabled && value.autoFix === true && attempts < MAX_ATTEMPTS && preference === true
 	const revoked = enabled && value.autoFix === true && !autoFix
+	const grantOrigin =
+		value.grantOrigin === "automatic" || value.grantOrigin === "explicit" ? value.grantOrigin : undefined
 	return [
 		{
 			url,
 			cwd: value.cwd,
 			enabled,
 			autoFix,
+			...(grantOrigin ? { grantOrigin } : {}),
 			mode: value.mode === "reviews" || value.mode === "all" ? value.mode : "ci",
 			instructions: typeof value.instructions === "string" ? value.instructions : "",
 			attempts,
@@ -108,6 +120,8 @@ export class PRWatcher {
 	private controller = new AbortController()
 	private rotation = 0
 	private disposed = false
+	/** Targets whose authorship is verified for automatic fixes in this session. */
+	private readonly ownershipVerified = new Set<string>()
 	/** Counts the user's changes, so an answer to an older question cannot undo a newer choice. */
 	revision = 0
 
@@ -271,12 +285,15 @@ export class PRWatcher {
 		return { ...(await this.refresh()), message: errors.length ? errors.join("\n") : null }
 	}
 
-	private grant(target: TargetState, { autoFix, mode, instructions }: Grant): void {
+	private grant(target: TargetState, { autoFix, mode, instructions, origin }: Grant): void {
 		if (autoFix && !this.trusted(target.cwd)) throw new Error(`Trust ${target.cwd} before enabling auto-fix.`)
 		if (!autoFix || (mode !== undefined && mode !== target.mode)) this.cancelRepair(target)
 		if (autoFix && !target.autoFix) target.attempts = 0
 		target.enabled = true
 		target.autoFix = autoFix
+		if (origin) target.grantOrigin = origin
+		else if (autoFix) target.grantOrigin = "explicit"
+		if (origin === "automatic") this.ownershipVerified.add(target.url)
 		target.mode = mode ?? target.mode
 		target.instructions = instructions ?? target.instructions
 		target.message = autoFix && this.planMode() ? PLAN_MODE_MESSAGE : null
@@ -323,6 +340,13 @@ export class PRWatcher {
 			if (this.repair?.target !== target && !pausedBySystem) {
 				target.phase = "watching"
 				target.message = target.autoFix && this.planMode() ? PLAN_MODE_MESSAGE : null
+			}
+			if (target.autoFix && target.grantOrigin !== "explicit" && !this.ownershipVerified.has(target.url)) {
+				if (!(await authoredBySignedInUser(target.url, pr.author, signal))) {
+					this.pauseFixes(target, "Only the PR's author can enable automatic fixes. Enable auto-fix again to continue.")
+					return
+				}
+				this.ownershipVerified.add(target.url)
 			}
 			if (target.autoFix && !this.repair) await this.maybeRepair(target, pr, signal)
 		} catch (error) {
@@ -473,11 +497,12 @@ export class PRWatcher {
 	private persist(): void {
 		this.pi.appendEntry(ENTRY, {
 			targets: this.targets.map(
-				({ url, cwd, enabled, autoFix, mode, instructions, attempts, handled }): WatchTarget => ({
+				({ url, cwd, enabled, autoFix, grantOrigin, mode, instructions, attempts, handled }): WatchTarget => ({
 					url,
 					cwd,
 					enabled,
 					autoFix,
+					...(grantOrigin ? { grantOrigin } : {}),
 					mode,
 					instructions,
 					attempts,

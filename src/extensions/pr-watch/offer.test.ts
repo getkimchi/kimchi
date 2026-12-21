@@ -1,3 +1,4 @@
+import { LookupError } from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
@@ -93,6 +94,7 @@ describe("following the checkout's PR", () => {
 				autoFix: true,
 				mode: "ci",
 				instructions: "",
+				origin: "automatic",
 			}),
 		)
 		expect(writePRWatchPreference).toHaveBeenCalledWith(true)
@@ -144,6 +146,7 @@ describe("following the checkout's PR", () => {
 				autoFix: true,
 				mode: "ci",
 				instructions: "",
+				origin: "automatic",
 			}),
 		)
 		commit()
@@ -265,6 +268,9 @@ describe("following the checkout's PR", () => {
 		vi.mocked(readPRWatchPreference).mockReturnValue(true)
 		const { ctx, watcher, detect } = setup()
 		detect({ ...pr, author: "someone-else" })
+		await vi.waitFor(() =>
+			expect(authoredBySignedInUser).toHaveBeenCalledWith(url, "someone-else", expect.any(AbortSignal)),
+		)
 		await new Promise((resolve) => setTimeout(resolve, 0))
 		expect(watcher.add).not.toHaveBeenCalled()
 		expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("auto-fix"), "info")
@@ -273,9 +279,26 @@ describe("following the checkout's PR", () => {
 	it("ignores a PR without an author", async () => {
 		const { ctx, watcher, detect } = setup()
 		detect({ ...pr, author: undefined })
+		await vi.waitFor(() => expect(authoredBySignedInUser).toHaveBeenCalledWith(url, undefined, expect.any(AbortSignal)))
 		await new Promise((resolve) => setTimeout(resolve, 0))
 		expect(ctx.ui.confirm).not.toHaveBeenCalled()
 		expect(watcher.add).not.toHaveBeenCalled()
+	})
+
+	it("retries a retryable authorship failure without notifying", async () => {
+		vi.mocked(readPRWatchPreference).mockReturnValue(true)
+		vi.mocked(authoredBySignedInUser)
+			.mockRejectedValueOnce(new LookupError("GitHub lookup timed out. Kimchi will retry.", "retry"))
+			.mockResolvedValueOnce(true)
+		const { ctx, watcher, detect } = setup()
+		detect()
+		await vi.waitFor(() => expect(authoredBySignedInUser).toHaveBeenCalledTimes(1))
+		await new Promise((resolve) => setTimeout(resolve, 0))
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+		detect()
+		await vi.waitFor(() =>
+			expect(watcher.add).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ autoFix: true })),
+		)
 	})
 
 	it("still watches someone else's PR read-only with --pr-watch", async () => {

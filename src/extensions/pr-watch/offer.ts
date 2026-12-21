@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
+import { lookupFailureReason } from "@getkimchi/kimchi-bridge/reconcile"
 import { BRANCH_PR_OBSERVED_EVENT, WORK_PR_OBSERVED_EVENT } from "../pull-request-status/events.js"
 import { isRawInputCaptureActive } from "../shared-input.js"
 import { object } from "../work-attribution/summary.js"
@@ -69,6 +70,7 @@ export function followCheckoutPR(pi: ExtensionAPI, ctx: ExtensionContext, watche
 			autoFix,
 			mode: "ci",
 			instructions: "",
+			origin: "automatic",
 		})
 		const target = state.targets.find((item) => item.url === pr.url && item.enabled)
 		if (!target) report(new Error(state.message ?? `Could not watch ${pr.label}.`))
@@ -156,8 +158,11 @@ export function followCheckoutPR(pi: ExtensionAPI, ctx: ExtensionContext, watche
 			.catch((error) => {
 				pendingAuthorship.delete(pr.url)
 				if (disposed) return
+				// A retryable lookup outage keeps the PR eligible: the next poll or settle retries it silently.
+				if (lookupFailureReason(error) === "retry") return
 				handled.add(pr.url)
 				report(error)
+				show()
 			})
 	}
 
