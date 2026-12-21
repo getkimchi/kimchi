@@ -36,6 +36,11 @@ function validRecord(): ProblemRecord {
 			runMode: "acp",
 			clientName: "Editor/1.0",
 		},
+		session: { model: "kimi-k3.1-pro", thirdPartyProvider: false, turnCount: 3, contextPercent: 42 },
+		trail: [
+			{ at, kind: "turn_started", values: {} },
+			{ at, kind: "model_response", values: { status: 400 } },
+		],
 	}
 }
 
@@ -149,6 +154,16 @@ describe("ProblemRecord", () => {
 		const record = parseRecord({ ...validRecord(), sessionId: "user-chosen", traceId: "0".repeat(32) })
 		expect(record?.sessionId).toBeUndefined()
 		expect(record?.traceId).toBeUndefined()
+	})
+
+	it("drops only an invalid stored session or trail", () => {
+		const invalidSession = parseRecord({ ...validRecord(), session: { turnCount: -1 } })
+		expect(invalidSession?.session).toBeUndefined()
+		expect(invalidSession?.trail).toHaveLength(2)
+
+		const invalidTrail = parseRecord({ ...validRecord(), trail: "not-a-trail" })
+		expect(invalidTrail?.trail).toBeUndefined()
+		expect(invalidTrail?.session?.turnCount).toBe(3)
 	})
 
 	it("ignores old messages and rechecks codes and frames", () => {

@@ -1,5 +1,6 @@
 import { type ErrorFacts, parseErrorFacts } from "./error-facts.js"
 import { scrubText } from "./scrub.js"
+import { cleanSessionFacts, cleanTrail, type SessionFacts, type TrailStep } from "./session-trail.js"
 import { isReason, isSite, type ReportClass, type SiteId, sanitizeValues } from "./sites.js"
 
 export type RunMode = "tui" | "print" | "json" | "rpc" | "acp"
@@ -44,6 +45,8 @@ export interface ProblemRecord {
 	error?: ErrorFacts
 	repeatCount?: number
 	facts?: ProcessFacts
+	session?: SessionFacts
+	trail?: TrailStep[]
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -147,6 +150,8 @@ export function parseRecord(x: unknown): ProblemRecord | undefined {
 		const traceId = cleanTraceId(x.traceId)
 		const error = parseErrorFacts(x.error)
 		const facts = parseFacts(x.facts)
+		const session = cleanSessionFacts(x.session)
+		const trail = cleanTrail(x.trail)
 		const record: ProblemRecord = {
 			v: 1,
 			at: x.at,
@@ -161,6 +166,8 @@ export function parseRecord(x: unknown): ProblemRecord | undefined {
 				? { repeatCount: x.repeatCount }
 				: {}),
 			...(facts !== undefined ? { facts } : {}),
+			...(session !== undefined ? { session } : {}),
+			...(trail !== undefined ? { trail } : {}),
 		}
 		return record
 	} catch {

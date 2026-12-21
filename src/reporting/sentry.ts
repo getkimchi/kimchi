@@ -22,6 +22,7 @@ import {
 } from "./record.js"
 import type { ReportDestination } from "./report.js"
 import { scrubText } from "./scrub.js"
+import { cleanSessionFacts, cleanTrail, type SessionFacts } from "./session-trail.js"
 import { isCatalogId, isReason, isSite, SITES } from "./sites.js"
 
 export interface SentryDestinationOptions {
@@ -29,8 +30,13 @@ export interface SentryDestinationOptions {
 	release: string
 	environment: string
 	canSend: () => boolean
+	organizationId?: () => string | undefined
 	/** Writes every request body to this file instead of sending it. Tests and replays only. */
 	sinkPath?: string
+}
+
+export function cleanOrganizationId(value: unknown): string | undefined {
+	return typeof value === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(value) ? value : undefined
 }
 
 const CATALOG_VALUE_KEYS = new Set(
@@ -62,8 +68,48 @@ function isSystemAttributeName(name: string): name is SystemAttributeName {
 	return SYSTEM_ATTRIBUTE_NAME_SET.has(name)
 }
 
+const SESSION_ATTRIBUTE_FACTS = {
+	sessionModel: "model",
+	sessionThirdPartyProvider: "thirdPartyProvider",
+	sessionThinkingLevel: "thinkingLevel",
+	sessionSubagent: "subagent",
+	sessionTurnCount: "turnCount",
+	sessionToolCount: "toolCount",
+	sessionToolFailures: "toolFailures",
+	sessionCompactions: "compactions",
+	sessionContextPercent: "contextPercent",
+} as const satisfies Record<string, keyof SessionFacts>
+
+const HARNESS_SESSION_FACTS = {
+	model: "model",
+	third_party_provider: "thirdPartyProvider",
+	thinking_level: "thinkingLevel",
+	subagent: "subagent",
+	turn_count: "turnCount",
+	tool_count: "toolCount",
+	tool_failures: "toolFailures",
+	compactions: "compactions",
+	context_percent: "contextPercent",
+} as const satisfies Record<string, keyof SessionFacts>
+
+function cleanSessionAttribute(name: string, value: unknown): string | number | boolean | undefined {
+	if (!Object.hasOwn(SESSION_ATTRIBUTE_FACTS, name)) return undefined
+	const fact = SESSION_ATTRIBUTE_FACTS[name as keyof typeof SESSION_ATTRIBUTE_FACTS]
+	return cleanSessionFacts({ [fact]: value })?.[fact]
+}
+
+function sessionContext(session: SessionFacts): Record<string, string | number | boolean> {
+	const values: Record<string, string | number | boolean> = {}
+	for (const [key, fact] of Object.entries(HARNESS_SESSION_FACTS)) {
+		const value = session[fact]
+		if (value !== undefined) values[key] = value
+	}
+	return values
+}
+
 const KNOWN_ATTRIBUTES = new Set([
 	"scope",
+	"organizationId",
 	"errorCode",
 	"sessionId",
 	"traceId",
@@ -80,6 +126,7 @@ const KNOWN_ATTRIBUTES = new Set([
 	"release",
 	"occurredAt",
 	...SYSTEM_ATTRIBUTE_NAMES,
+	...Object.keys(SESSION_ATTRIBUTE_FACTS),
 	...Object.values(SITES).flatMap((site) => Object.keys(site.values)),
 ])
 
@@ -109,45 +156,52 @@ function sentryOsName(os: string): string {
 }
 
 function eventContexts(record: ProblemRecord): NonNullable<Event["contexts"]> | undefined {
-	if (record.facts === undefined) return undefined
-	const system = record.facts.system
+	if (record.facts === undefined && record.session === undefined) return undefined
+	const system = record.facts?.system
 	const contexts: NonNullable<Event["contexts"]> = {}
-	contexts.os = {
-		name: sentryOsName(record.facts.os),
-		...(system?.osRelease !== undefined ? { kernel_version: system.osRelease } : {}),
-	}
-	contexts.device = {
-		arch: record.facts.arch,
-		...(system?.cpuCount !== undefined ? { processor_count: system.cpuCount } : {}),
-		...(system?.memoryGb !== undefined ? { memory_size: system.memoryGb * 2 ** 30 } : {}),
-	}
-	if (system?.runtime !== undefined || system?.runtimeVersion !== undefined) {
-		contexts.runtime = {
-			...(system.runtime !== undefined ? { name: system.runtime } : {}),
-			...(system.runtimeVersion !== undefined ? { version: system.runtimeVersion } : {}),
+	if (record.facts !== undefined) {
+		contexts.os = {
+			name: sentryOsName(record.facts.os),
+			...(system?.osRelease !== undefined ? { kernel_version: system.osRelease } : {}),
+		}
+		contexts.device = {
+			arch: record.facts.arch,
+			...(system?.cpuCount !== undefined ? { processor_count: system.cpuCount } : {}),
+			...(system?.memoryGb !== undefined ? { memory_size: system.memoryGb * 2 ** 30 } : {}),
+		}
+		if (system?.runtime !== undefined || system?.runtimeVersion !== undefined) {
+			contexts.runtime = {
+				...(system.runtime !== undefined ? { name: system.runtime } : {}),
+				...(system.runtimeVersion !== undefined ? { version: system.runtimeVersion } : {}),
+			}
+		}
+		contexts.app = {
+			app_version: record.facts.version,
+			...(system?.rssMb !== undefined ? { app_memory: system.rssMb * 2 ** 20 } : {}),
+			...(system?.uptimeSeconds !== undefined
+				? { app_start_time: new Date(Date.parse(record.at) - system.uptimeSeconds * 1000).toISOString() }
+				: {}),
+		}
+		contexts.harness = {
+			channel: record.facts.channel,
+			run_mode: record.facts.runMode,
+			...(record.facts.clientName !== undefined ? { client_name: record.facts.clientName } : {}),
+			...(system?.uptimeSeconds !== undefined ? { uptime_seconds: system.uptimeSeconds } : {}),
+			...(system?.heapUsedMb !== undefined ? { heap_used_mb: system.heapUsedMb } : {}),
+			...(system?.terminalColumns !== undefined ? { terminal_columns: system.terminalColumns } : {}),
+			...(system?.terminalRows !== undefined ? { terminal_rows: system.terminalRows } : {}),
 		}
 	}
-	contexts.app = {
-		app_version: record.facts.version,
-		...(system?.rssMb !== undefined ? { app_memory: system.rssMb * 2 ** 20 } : {}),
-		...(system?.uptimeSeconds !== undefined
-			? { app_start_time: new Date(Date.parse(record.at) - system.uptimeSeconds * 1000).toISOString() }
-			: {}),
-	}
-	contexts.harness = {
-		channel: record.facts.channel,
-		run_mode: record.facts.runMode,
-		...(record.facts.clientName !== undefined ? { client_name: record.facts.clientName } : {}),
-		...(system?.uptimeSeconds !== undefined ? { uptime_seconds: system.uptimeSeconds } : {}),
-		...(system?.heapUsedMb !== undefined ? { heap_used_mb: system.heapUsedMb } : {}),
-		...(system?.terminalColumns !== undefined ? { terminal_columns: system.terminalColumns } : {}),
-		...(system?.terminalRows !== undefined ? { terminal_rows: system.terminalRows } : {}),
+	if (record.session !== undefined) {
+		contexts.harness = { ...contexts.harness, ...sessionContext(record.session) }
 	}
 	return contexts
 }
 
-export function toEvent(record: ProblemRecord): Event {
+export function toEvent(record: ProblemRecord, extras: { organizationId?: string } = {}): Event {
 	const tags = Object.fromEntries(Object.entries(recordAttributes(record)).map(([key, value]) => [key, String(value)]))
+	const organizationId = cleanOrganizationId(extras.organizationId)
+	if (organizationId !== undefined) tags.organizationId = organizationId
 	const error = record.error
 	const errorClass = error?.code !== undefined ? `${error.type} ${error.code}` : error?.type
 	const contexts = eventContexts(record)
@@ -157,6 +211,18 @@ export function toEvent(record: ProblemRecord): Event {
 		timestamp: Date.parse(record.at) / 1000,
 		...(record.facts?.version !== undefined ? { release: record.facts.version } : {}),
 		...(contexts !== undefined ? { contexts } : {}),
+		...(organizationId !== undefined ? { user: { id: organizationId } } : {}),
+		...(record.trail !== undefined && record.trail.length > 0
+			? {
+					breadcrumbs: record.trail.map((step) => ({
+						timestamp: Date.parse(step.at) / 1000,
+						category: step.kind,
+						type: "default",
+						level: "info" as const,
+						data: { ...step.values },
+					})),
+				}
+			: {}),
 		...(error === undefined
 			? { message: recordMessage(record) }
 			: {
@@ -186,13 +252,24 @@ export function toEvent(record: ProblemRecord): Event {
 	}
 }
 
-export function toLog(record: ProblemRecord): {
+export function toLog(
+	record: ProblemRecord,
+	extras: { organizationId?: string } = {},
+): {
 	level: "warn" | "error"
 	message: string
 	attributes: Record<string, string | number | boolean>
 } {
 	const status = record.values.httpStatusCode
 	const attributes = recordAttributes(record)
+	const organizationId = cleanOrganizationId(extras.organizationId)
+	if (organizationId !== undefined) attributes.organizationId = organizationId
+	if (record.session !== undefined) {
+		for (const [name, fact] of Object.entries(SESSION_ATTRIBUTE_FACTS)) {
+			const value = record.session[fact]
+			if (value !== undefined) attributes[name] = value
+		}
+	}
 	for (const name of SYSTEM_ATTRIBUTE_NAMES) {
 		const value = record.facts?.system?.[name]
 		if (value !== undefined) attributes[name] = value
@@ -211,6 +288,8 @@ export function toLog(record: ProblemRecord): {
 }
 
 function cleanAttribute(name: string, value: unknown): string | number | boolean | undefined {
+	if (name === "organizationId") return cleanOrganizationId(value)
+	if (Object.hasOwn(SESSION_ATTRIBUTE_FACTS, name)) return cleanSessionAttribute(name, value)
 	if (name === "sessionId") return cleanSessionId(value)
 	if (name === "traceId") return cleanTraceId(value)
 	if (name === "release") return typeof value === "string" ? value : undefined
@@ -224,6 +303,11 @@ function cleanAttribute(name: string, value: unknown): string | number | boolean
 }
 
 function cleanTag(name: string, value: unknown): string | undefined {
+	if (name === "organizationId") return cleanOrganizationId(value)
+	if (Object.hasOwn(SESSION_ATTRIBUTE_FACTS, name)) {
+		const sessionAttribute = cleanSessionAttribute(name, value)
+		return sessionAttribute === undefined ? undefined : String(sessionAttribute)
+	}
 	if (name === "sessionId") return cleanSessionId(value)
 	if (name === "traceId") return cleanTraceId(value)
 	if (name === "release") return typeof value === "string" ? value : undefined
@@ -252,8 +336,8 @@ function cleanAttributes(
 const VERSION = /^[\w.+-]{1,64}$/
 const CONTEXT_NAME = /^[a-z0-9_]{1,20}$/
 
-type ContextValues = Record<string, string | number>
-type ContextAllowList = Record<string, (value: unknown) => string | number | undefined>
+type ContextValues = Record<string, string | number | boolean>
+type ContextAllowList = Record<string, (value: unknown) => string | number | boolean | undefined>
 
 function isObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -330,6 +414,12 @@ const HARNESS_CONTEXT: ContextAllowList = {
 	heap_used_mb: cleanSystemContextFact("heapUsedMb"),
 	terminal_columns: cleanSystemContextFact("terminalColumns"),
 	terminal_rows: cleanSystemContextFact("terminalRows"),
+	...Object.fromEntries(
+		Object.entries(HARNESS_SESSION_FACTS).map(([key, fact]) => [
+			key,
+			(value: unknown) => cleanSessionFacts({ [fact]: value })?.[fact],
+		]),
+	),
 }
 
 function cleanTraceContext(context: {
@@ -347,6 +437,37 @@ function cleanTraceContext(context: {
 		...(typeof context.parent_span_id === "string" && /^[0-9a-f]{16}$/i.test(context.parent_span_id)
 			? { parent_span_id: context.parent_span_id }
 			: {}),
+	}
+}
+
+function cleanEventBreadcrumbs(value: unknown): NonNullable<Event["breadcrumbs"]> | undefined {
+	try {
+		if (!Array.isArray(value)) return undefined
+		const steps = []
+		for (const breadcrumb of value.slice(-50)) {
+			try {
+				if (!isObject(breadcrumb) || typeof breadcrumb.timestamp !== "number") continue
+				if (!Number.isFinite(breadcrumb.timestamp)) continue
+				steps.push({
+					at: new Date(breadcrumb.timestamp * 1000).toISOString(),
+					kind: breadcrumb.category,
+					values: breadcrumb.data,
+				})
+			} catch {
+				// One malformed breadcrumb does not affect the others.
+			}
+		}
+		const trail = cleanTrail(steps)
+		if (trail === undefined || trail.length === 0) return undefined
+		return trail.map((step) => ({
+			timestamp: Date.parse(step.at) / 1000,
+			category: step.kind,
+			type: "default",
+			level: "info",
+			data: { ...step.values },
+		}))
+	} catch {
+		return undefined
 	}
 }
 
@@ -426,6 +547,14 @@ export function scrubEvent(event: Event): Event | null {
 				if (trace !== undefined) contexts.trace = trace as NonNullable<Event["contexts"]>["trace"]
 			}
 			cleaned.contexts = contexts
+		}
+		if (event.breadcrumbs !== undefined) {
+			const breadcrumbs = cleanEventBreadcrumbs(event.breadcrumbs)
+			if (breadcrumbs !== undefined) cleaned.breadcrumbs = breadcrumbs
+		}
+		if (event.user !== undefined) {
+			const id = cleanOrganizationId(event.user.id)
+			if (id !== undefined) cleaned.user = { id }
 		}
 		if (event.tags !== undefined) {
 			const tags: NonNullable<Event["tags"]> = {}
@@ -569,11 +698,17 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 		return {
 			send(record) {
 				try {
+					let organizationId: string | undefined
+					try {
+						organizationId = cleanOrganizationId(options.organizationId?.())
+					} catch {
+						organizationId = undefined
+					}
 					if (record.class === "issue") {
-						client.captureEvent(toEvent(record), {}, scope)
+						client.captureEvent(toEvent(record, { organizationId }), {}, scope)
 						return
 					}
-					const log = toLog(record)
+					const log = toLog(record, { organizationId })
 					if (log.level === "error") logger.error(log.message, log.attributes, { scope })
 					else logger.warn(log.message, log.attributes, { scope })
 				} catch {

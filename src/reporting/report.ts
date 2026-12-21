@@ -2,6 +2,7 @@ import { describeError } from "./error-facts.js"
 import type { ReportingGate } from "./gate.js"
 import { appendPending, takePending } from "./pending.js"
 import { cleanSessionId, cleanTraceId, type ProblemRecord, type ProcessFacts } from "./record.js"
+import { endSessionTrail, recordStep, sessionSnapshot } from "./session-trail.js"
 import {
 	isReason,
 	isSite,
@@ -317,7 +318,8 @@ export function reportProblem<S extends SiteId>(problem: Problem<S>): void {
 
 		const sanitized = sanitizeValues(problem.site, problem.values)
 		dropped.undeclaredValues += sanitized.dropped
-		route({
+		const snapshot = sessionSnapshot(sessionId)
+		const record: ProblemRecord = {
 			v: 1,
 			at: new Date(clock()).toISOString(),
 			site: problem.site,
@@ -327,7 +329,13 @@ export function reportProblem<S extends SiteId>(problem: Problem<S>): void {
 			...(traceId !== undefined ? { traceId } : {}),
 			values: sanitized.values,
 			...(problem.error !== undefined ? { error: describeError(problem.error) } : {}),
-		})
+			...(snapshot.session !== undefined ? { session: snapshot.session } : {}),
+			...(problem.class === "issue" && snapshot.trail !== undefined && snapshot.trail.length > 0
+				? { trail: snapshot.trail }
+				: {}),
+		}
+		route(record)
+		recordStep(sessionId, "report", { scope: problem.site, errorCode: problem.reason })
 	} catch {
 		// Reporting must never change the run it observes.
 	}
@@ -360,6 +368,8 @@ export function endReportingSession(sessionId: string): void {
 		}
 	} catch {
 		// Reporting must never delay or break session shutdown.
+	} finally {
+		endSessionTrail(sessionId)
 	}
 }
 

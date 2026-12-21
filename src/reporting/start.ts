@@ -3,6 +3,7 @@ import { join } from "node:path"
 import { defaultAgentDir } from "../agent-dir.js"
 import { classifyVersion } from "../extensions/build-info.js"
 import { readE2eSeam } from "../extensions/e2e-seam.js"
+import { getOrgPolicyStatus } from "../org-policy.js"
 import { SENTRY_DSN } from "./dsn.js"
 import { createReportingGate } from "./gate.js"
 import { cleanClientName, cleanSystemFacts, type RunMode, type SystemFacts } from "./record.js"
@@ -70,6 +71,14 @@ export function startReporting(options: {
 					release: options.version,
 					environment: channel,
 					canSend,
+					organizationId: () => {
+						try {
+							const policy = getOrgPolicyStatus()
+							return policy.kind === "fresh" || policy.kind === "cached" ? policy.orgId : undefined
+						} catch {
+							return undefined
+						}
+					},
 					...(sinkPath !== undefined ? { sinkPath } : {}),
 				})
 			},

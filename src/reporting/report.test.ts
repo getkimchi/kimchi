@@ -17,6 +17,7 @@ import {
 	resetReportingForTests,
 	sendWaitingReports,
 } from "./report.js"
+import { recordStep, resetSessionTrailForTests, sessionSnapshot, updateSessionFacts } from "./session-trail.js"
 
 const NOW = Date.parse("2026-01-08T00:00:00.000Z")
 const NOW_ISO = new Date(NOW).toISOString()
@@ -126,6 +127,7 @@ function fixture(initial: GateState = "allowed", existingPendingDir?: string, in
 
 afterEach(() => {
 	resetReportingForTests()
+	resetSessionTrailForTests()
 	for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
 })
 
@@ -436,6 +438,57 @@ describe("report routing", () => {
 		reportProblem({ sessionId: session(2), site: "model_request", reason: "rate_limit", class: "handled" })
 		await flushReporting()
 		expect(subject.sent).toEqual([])
+	})
+})
+
+describe("session facts and trails", () => {
+	it("attaches facts and issue trails, records earlier reports, skips repeats, and clears on shutdown", async () => {
+		const subject = fixture()
+		updateSessionFacts(session(1), { model: "kimi-k3.1-pro", turnCount: 1 })
+		recordStep(session(1), "turn_started", {}, NOW)
+
+		reportProblem({ sessionId: session(1), site: "model_request", reason: "bad_request", class: "issue" })
+		await flushReporting()
+		expect(subject.sent).toHaveLength(1)
+		expect(subject.sent[0]).toMatchObject({
+			session: { model: "kimi-k3.1-pro", turnCount: 1 },
+			trail: [{ kind: "turn_started", values: {} }],
+		})
+
+		reportProblem({ sessionId: session(1), site: "model_request", reason: "provider_5xx", class: "handled" })
+		await flushReporting()
+		expect(subject.sent).toHaveLength(2)
+		expect(subject.sent[1]).toMatchObject({ session: { model: "kimi-k3.1-pro", turnCount: 1 } })
+		expect(subject.sent[1].trail).toBeUndefined()
+
+		reportProblem({
+			sessionId: session(1),
+			site: "model_request",
+			reason: "invalid_request_payload",
+			class: "issue",
+		})
+		await flushReporting()
+		expect(subject.sent).toHaveLength(3)
+		expect(subject.sent[2].trail).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ kind: "report", values: { scope: "model_request", errorCode: "bad_request" } }),
+			]),
+		)
+		expect(subject.sent[2].trail?.some((step) => step.values.errorCode === "invalid_request_payload")).toBe(false)
+
+		const beforeRepeat = sessionSnapshot(session(1))
+		reportProblem({
+			sessionId: session(1),
+			site: "model_request",
+			reason: "invalid_request_payload",
+			class: "issue",
+		})
+		await flushReporting()
+		expect(subject.sent).toHaveLength(3)
+		expect(sessionSnapshot(session(1))).toEqual(beforeRepeat)
+
+		endReportingSession(session(1))
+		expect(sessionSnapshot(session(1))).toEqual({})
 	})
 })
 

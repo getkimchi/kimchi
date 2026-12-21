@@ -7,6 +7,7 @@ import { setFixedErrorMessagesForTests } from "./fixed-messages.js"
 import type { ProblemRecord, ProcessFacts } from "./record.js"
 import { flushReporting, initReporting, reportProblem, resetReportingForTests } from "./report.js"
 import { createSentryDestination, scrubEvent, scrubLog, toEvent, toLog } from "./sentry.js"
+import { resetSessionTrailForTests } from "./session-trail.js"
 import { setSourceFilesForTests } from "./source-files.js"
 
 const NOW = "2026-01-08T00:00:00.000Z"
@@ -75,19 +76,78 @@ function record(overrides: Partial<ProblemRecord> = {}): ProblemRecord {
 	}
 }
 
+function sessionFacts(): NonNullable<ProblemRecord["session"]> {
+	return {
+		model: "kimi-k3.1-pro",
+		thirdPartyProvider: false,
+		thinkingLevel: "high",
+		subagent: false,
+		turnCount: 3,
+		toolCount: 4,
+		toolFailures: 1,
+		compactions: 1,
+		contextPercent: 42,
+	}
+}
+
+function trail(): NonNullable<ProblemRecord["trail"]> {
+	return [
+		{ at: NOW, kind: "turn_started", values: {} },
+		{ at: new Date(Date.parse(NOW) + 1000).toISOString(), kind: "model_response", values: { status: 400 } },
+		{
+			at: new Date(Date.parse(NOW) + 2000).toISOString(),
+			kind: "tool",
+			values: { name: "bash", ok: false, durationMs: 12 },
+		},
+	]
+}
+
+function expectedSessionContext() {
+	return {
+		model: "kimi-k3.1-pro",
+		third_party_provider: false,
+		thinking_level: "high",
+		subagent: false,
+		turn_count: 3,
+		tool_count: 4,
+		tool_failures: 1,
+		compactions: 1,
+		context_percent: 42,
+	}
+}
+
+function expectedSessionAttributes() {
+	return {
+		sessionModel: "kimi-k3.1-pro",
+		sessionThirdPartyProvider: false,
+		sessionThinkingLevel: "high",
+		sessionSubagent: false,
+		sessionTurnCount: 3,
+		sessionToolCount: 4,
+		sessionToolFailures: 1,
+		sessionCompactions: 1,
+		sessionContextPercent: 42,
+	}
+}
+
 function temporaryDirectory(): string {
 	const directory = mkdtempSync(join(tmpdir(), "reporting-sentry-"))
 	directories.push(directory)
 	return directory
 }
 
-function fixture(canSend: () => boolean = () => true, withSink = true) {
+function fixture(
+	canSend: () => boolean = () => true,
+	withSink = true,
+	organizationId: () => string | undefined = () => undefined,
+) {
 	const sinkPath = withSink ? join(temporaryDirectory(), "reports.ndjson") : undefined
 	const destination = createSentryDestination({
 		dsn: "http://public@localhost/1",
 		release: "1.2.3",
 		environment: "test",
 		canSend,
+		organizationId,
 		...(sinkPath !== undefined ? { sinkPath } : {}),
 	})
 	return { destination, sinkPath }
@@ -136,6 +196,7 @@ afterEach(() => {
 	setFixedErrorMessagesForTests(undefined)
 	setSourceFilesForTests(undefined)
 	resetReportingForTests()
+	resetSessionTrailForTests()
 	vi.useRealTimers()
 	vi.unstubAllGlobals()
 	vi.restoreAllMocks()
@@ -488,6 +549,111 @@ describe("Sentry report enrichment", () => {
 		expect(toLog(record({ class: "handled" })).attributes).toMatchObject(facts().system ?? {})
 	})
 
+	it("adds ordered breadcrumbs and all nine session context keys", () => {
+		const event = toEvent(record({ session: sessionFacts(), trail: trail() }))
+		expect(event.breadcrumbs).toEqual([
+			{ timestamp: Date.parse(NOW) / 1000, category: "turn_started", type: "default", level: "info", data: {} },
+			{
+				timestamp: (Date.parse(NOW) + 1000) / 1000,
+				category: "model_response",
+				type: "default",
+				level: "info",
+				data: { status: 400 },
+			},
+			{
+				timestamp: (Date.parse(NOW) + 2000) / 1000,
+				category: "tool",
+				type: "default",
+				level: "info",
+				data: { name: "bash", ok: false, durationMs: 12 },
+			},
+		])
+		expect(event.contexts?.harness).toMatchObject(expectedSessionContext())
+	})
+
+	it("adds all nine session attributes and no trail to handled logs", () => {
+		const log = toLog(record({ class: "handled", session: sessionFacts(), trail: trail() }))
+		expect(log.attributes).toMatchObject(expectedSessionAttributes())
+		expect(log).not.toHaveProperty("trail")
+		expect(JSON.stringify(log)).not.toContain("turn_started")
+	})
+
+	it("drops invalid session attributes instead of scrubbing them as text", () => {
+		const attributes = {
+			sessionModel: ["/Users", "privateSessionAttributeSeed"].join("/"),
+			sessionThinkingLevel: "extreme",
+			sessionTurnCount: -1,
+		}
+		expect(scrubLog({ level: "warn", message: "model_request: bad_request", attributes })?.attributes).toEqual({})
+		expect(scrubEvent({ tags: attributes } as Parameters<typeof scrubEvent>[0])?.tags).toEqual({})
+	})
+
+	it("scrubs unknown breadcrumb kinds, messages, and data keys and caps the trail", () => {
+		const timestamp = Date.parse(NOW) / 1000
+		const cleaned = scrubEvent({
+			breadcrumbs: [
+				{ timestamp, category: "unknown", message: "private" },
+				{
+					timestamp,
+					category: "tool",
+					message: "private",
+					type: "navigation",
+					level: "error",
+					data: { name: "bash", ok: true, private: "discard" },
+				},
+			],
+		} as Parameters<typeof scrubEvent>[0])
+		expect(cleaned?.breadcrumbs).toEqual([
+			{ timestamp, category: "tool", type: "default", level: "info", data: { name: "bash", ok: true } },
+		])
+
+		const capped = scrubEvent({
+			breadcrumbs: Array.from({ length: 60 }, () => ({ timestamp, category: "turn_started" })),
+		} as Parameters<typeof scrubEvent>[0])
+		expect(capped?.breadcrumbs).toHaveLength(50)
+	})
+
+	it("adds only a valid organization id to events and logs", () => {
+		expect(toEvent(record(), { organizationId: "org_123" })).toMatchObject({
+			user: { id: "org_123" },
+			tags: { organizationId: "org_123" },
+		})
+		expect(toLog(record({ class: "handled" }), { organizationId: "org_123" }).attributes.organizationId).toBe("org_123")
+		expect(
+			scrubEvent({
+				user: {
+					id: "org_123",
+					email: ["private", "example.com"].join("@"),
+					username: "private",
+					ip_address: ["192.0.2", "1"].join("."),
+				},
+			} as Parameters<typeof scrubEvent>[0])?.user,
+		).toEqual({ id: "org_123" })
+		for (const id of [["/Users", "privateOrganizationSeed"].join("/"), "org with space"]) {
+			expect(scrubEvent({ user: { id } } as Parameters<typeof scrubEvent>[0])?.user).toBeUndefined()
+			expect(scrubEvent({ tags: { organizationId: id } } as Parameters<typeof scrubEvent>[0])?.tags).toEqual({})
+		}
+	})
+
+	it("captures event-provided breadcrumbs, session facts, and organization identity", async () => {
+		const subject = fixture(
+			() => true,
+			true,
+			() => "org-e2e",
+		)
+		subject.destination.send(record({ session: sessionFacts(), trail: trail() }))
+		await subject.destination.flush(1000)
+		if (!subject.sinkPath) throw new Error("missing sink fixture")
+		const events = itemPayloads(subject.sinkPath, "event")
+		expect(events).toHaveLength(1)
+		expect(events[0]).toMatchObject({
+			user: { id: "org-e2e" },
+			contexts: { harness: expectedSessionContext() },
+		})
+		expect(events[0].breadcrumbs).toHaveLength(3)
+		expect(events[0].breadcrumbs).toEqual(toEvent(record({ trail: trail() })).breadcrumbs)
+	})
+
 	it("drops unknown contexts and keys and hostile context values", () => {
 		const event = {
 			contexts: {
@@ -729,7 +895,7 @@ describe("Sentry content boundaries", () => {
 				release: "1.2.3",
 				unknown: "private",
 			},
-			user: { id: "private" },
+			user: { id: "private user" },
 			request: { url: "https://privateSeed.example" },
 			server_name: "private",
 			extra: { private: true },
