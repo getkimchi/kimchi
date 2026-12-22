@@ -273,6 +273,8 @@ export const IGNORED_ENV_VARS: string[] = [
 	// CI/benchmark plumbing: provider retry-storm circuit breaker
 	// (src/upstream-retry-patch.ts), read via INFRA_BREAKER_THRESHOLD_ENV
 	"KIMCHI_INFRA_BREAKER_THRESHOLD",
+	// set by internal benchmark adapters to request deterministic router assignments
+	"KIMCHI_BENCHMARK_ROUTER_ASSIGNMENT",
 	// MCP keyring recovery helper pair (src/extensions/mcp/keyring-recovery.ts),
 	// read via named constants; set by kimchi itself or overridden together
 	"PI_MCP_ADAPTER_KEYRING_RECOVERY_NODE",
