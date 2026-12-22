@@ -30,8 +30,8 @@ overrides:
   image-size: ^2.0.3
   ip-address: ^10.7.4
   mem0ai>zod: ^4.6.6
-  # GHSA-g3hv-75wg-m249 (ReDoS). Pi pins the vulnerable 10.x line.
-  "@earendil-works/pi-coding-agent>minimatch": ^11.0.1
+  # GHSA-cf2h-pxjq-68xw (quadratic compile time).
+  minimatch@11: ^11.0.7
   # GHSA-3g3m-2fjr-6pw4 (glob) and GHSA-g3hv-75wg-m249 (its minimatch).
   # glob 10 with minimatch 11 breaks wildcard matching; glob 14 declares 11.
   "@microsoft/tui-test>glob": ^14.0.2
@@ -41,6 +41,8 @@ overrides:
   # GHSA-q8mj-m7cp-5q26, GHSA-4mjr-xmp4-gh2g, GHSA-x5fp-wj9c-mxmx, GHSA-6pq8-jhm2-2vcw
   qs: ^6.16.1
   source-map-js: ^1.2.2
+  # node-tar symlink, traversal, and denial-of-service advisories.
+  tar: ^8.0.2
   brace-expansion@2: ^2.1.7
   undici@6: ^6.29.1
   undici@7: ^7.29.1
@@ -48,7 +50,8 @@ overrides:
   vite: ^7.3.7
   # GHSA-82fw-gwwq-j7x9 + @vitest/mocker GHSA-qxg6-89mg-rqv8 (no 3.x backport exists)
   vitest: ^4.1.12
-  ws: ^8.21.0
+  # GHSA-37g9-w4hg-h9qr (automatic-pong memory exhaustion).
+  ws: ^8.23.0
   # GHSA-frvp-7c67-39w9 + GHSA-rmxm-3fg6-px4f (both fixed in
   # @hono/node-server >=2.1.3, within @modelcontextprotocol/sdk's declared range)
   "@hono/node-server": ^2.1.3

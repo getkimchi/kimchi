@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { createReadStream, mkdtempSync } from "node:fs"
+import { createReadStream, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pipeline } from "node:stream/promises"
@@ -43,14 +43,26 @@ export async function extractArchive(archivePath: string): Promise<string> {
 
 export async function extractTarGz(archivePath: string): Promise<string> {
 	const root = mkdtempSync(join(tmpdir(), "kimchi-update-"))
-	await tarExtract({
-		file: archivePath,
-		cwd: root,
-		// tar's filter accepts (path, entry) — we don't filter, just want the
-		// default behavior, but we set strict to false so we don't blow up on
-		// minor format quirks. Block path traversal explicitly.
-		filter: (path) => !path.startsWith(".."),
-	})
+	try {
+		await tarExtract({
+			file: archivePath,
+			cwd: root,
+			// Reject traversal instead of silently producing an incomplete install.
+			filter: (path) => {
+				if (path.split(/[\\/]/).includes("..")) {
+					throw new Error(`archive entry contains path traversal: ${path}`)
+				}
+				return true
+			},
+		})
+	} catch (error) {
+		try {
+			rmSync(root, { recursive: true, force: true })
+		} catch {
+			// Preserve the extraction error if cleanup also fails.
+		}
+		throw error
+	}
 	return root
 }
 
