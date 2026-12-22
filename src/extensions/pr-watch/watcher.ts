@@ -65,7 +65,7 @@ function restore(value: unknown, preference: boolean | undefined): TargetState[]
 	}
 	const enabled = value.enabled === true
 	const attempts = typeof value.attempts === "number" ? value.attempts : 0
-	const autoFix = enabled && value.autoFix === true && attempts < MAX_ATTEMPTS && preference === true
+	const autoFix = enabled && value.autoFix === true && preference === true
 	const revoked = enabled && value.autoFix === true && !autoFix
 	return [
 		{
@@ -91,12 +91,22 @@ function checkEvent(pr: PRSnapshot, check: PRCheck): string {
 	return `${pr.headSha}:${check.id}`
 }
 
-/** The failure's identity without head-dependent parts, so repeat fixes of one problem stay one budget. */
-function failureSignature(pr: PRSnapshot, events: string[]): string {
-	const checks = pr.checks.filter((check) => events.includes(checkEvent(pr, check))).map((check) => check.name)
-	const reviews = events
-		.filter((event) => event.startsWith("review:"))
-		.map((event) => event.split(":").slice(1, 3).join(":"))
+/** The stable thread id of a review event, so a follow-up comment cannot pass for a new failure. */
+function reviewThread(event: string): string {
+	const parts = event.split(":")
+	return parts[0] === "review" && parts.length >= 4 ? parts[1] : event
+}
+
+/**
+ * The failure's identity without head-dependent parts, so repeat fixes of one problem stay one
+ * budget. It reads the current failure surface rather than the unhandled events: a repair marks
+ * its inputs handled, and the follow-up event on a still-failing surface must not pass for
+ * progress. Reviews count by thread for the same reason.
+ */
+function failureSurface({ mode }: WatchTarget, pr: PRSnapshot): string {
+	const checks =
+		mode === "reviews" ? [] : pr.checks.filter((check) => check.state === "failed").map((check) => check.name)
+	const reviews = mode === "ci" ? [] : pr.feedback.filter((item) => item.trusted).map((item) => reviewThread(item.id))
 	return JSON.stringify([[...new Set(checks)].sort(), [...new Set(reviews)].sort()])
 }
 
@@ -111,17 +121,13 @@ function checkDriven(failure: string | undefined): boolean {
 	}
 }
 
-function giveUpMessage(pr: PRSnapshot, events: string[]): string {
+function giveUpMessage({ mode }: WatchTarget, pr: PRSnapshot): string {
 	const parts = [`Auto-fix stopped after ${MAX_ATTEMPTS} attempts.`]
 	const names = [
-		...new Set(
-			pr.checks
-				.filter((check) => check.state === "failed" && events.includes(checkEvent(pr, check)))
-				.map((check) => check.name),
-		),
+		...new Set(pr.checks.filter((check) => check.state === "failed" && mode !== "reviews").map((check) => check.name)),
 	]
 	if (names.length) parts.push(`Still failing: ${names.slice(0, 5).join(", ")}.`)
-	const reviews = [...new Set(pr.feedback.filter((item) => events.includes(item.id)).map((item) => item.author))]
+	const reviews = [...new Set(pr.feedback.filter((item) => item.trusted && mode !== "ci").map((item) => item.author))]
 	if (reviews.length) parts.push(`Unaddressed review feedback from ${reviews.join(", ")}.`)
 	parts.push("Review the result before enabling it again.")
 	return parts.join(" ")
@@ -387,10 +393,10 @@ export class PRWatcher {
 		if (!events.length || !this.idle()) return
 		if (this.planMode()) return this.markAttention(target, PLAN_MODE_MESSAGE)
 		// Progress resets the budget: a different failure is new work, not a repeat of the same fix.
-		const signature = failureSignature(pr, events)
+		const signature = failureSurface(target, pr)
 		if (target.failure !== undefined && signature !== target.failure) target.attempts = 0
 		target.failure = signature
-		if (target.attempts >= MAX_ATTEMPTS) return this.pauseFixes(target, giveUpMessage(pr, events))
+		if (target.attempts >= MAX_ATTEMPTS) return this.pauseFixes(target, giveUpMessage(target, pr))
 		await syncManagedCheckout(target.cwd, pr, signal)
 		const problem = await checkoutProblem(target.cwd, pr, signal)
 		if (!this.ready(target, signal)) return
