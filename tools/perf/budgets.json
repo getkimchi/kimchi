@@ -78,6 +78,20 @@
    "budget_note": "cgroup memory.peak usage high-water across the process tree"
   }
  },
+ "ledger_work": {
+  "instr": {
+   "limit": 4680851056,
+   "budget_note": "work to reconcile one batch of appended ledger receipts (per-pass re-reads)"
+  },
+  "read_mb": {
+   "limit": 218,
+   "budget_note": "whole-tree bytes read while reconciling one batch of appended receipts"
+  },
+  "passes_failed": {
+   "limit": 0.0,
+   "budget_note": "reconcile passes that failed in the measured batches (budget or channel failure)"
+  }
+ },
  "idle": {
   "instr": {
    "limit": 21237302171,
