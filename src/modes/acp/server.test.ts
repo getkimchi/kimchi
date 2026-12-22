@@ -18499,13 +18499,17 @@ setImmediate(() => {
 		expect(store.getEntry(childDir)?.path).toBe(realpathSync(parentDir))
 	})
 
-	it("trust_parent response matches the notification for a symlinked cwd", async () => {
+	it("trust_parent uses the canonical parent and matches the notification for a symlinked cwd", async () => {
 		const lexicalDir = join(parentDir, "lexical")
-		const actualDir = join(parentDir, "actual")
+		const actualParent = join(parentDir, "actual")
+		const actualDir = join(actualParent, "project")
 		const link = join(lexicalDir, "project-link")
 		mkdirSync(lexicalDir)
-		mkdirSync(actualDir)
+		mkdirSync(join(actualDir, ".kimchi", "skills"), { recursive: true })
 		symlinkSync(actualDir, link, "dir")
+		// A lexical-parent grant leaves this canonical ancestor denial governing
+		// the session, making the pre-repin RPC response contradict the notification.
+		new ProjectTrustStore(agentDir).set(parentDir, false)
 		const linkFake = new FakeAgentSession("session-link", link)
 		agent = new KimchiAcpAgent(makeConn(), {
 			extensionFactories: [],
@@ -18519,26 +18523,27 @@ setImmediate(() => {
 			sessionId: res.sessionId,
 			decision: "trust_parent",
 		})
-		// The store keys on the canonical cwd, so the grant written on the
-		// lexical parent does not govern the symlink target. Both surfaces
-		// must report that canonical nearest-entry state, not the requested
-		// decision.
-		expect(new ProjectTrustStore(agentDir).getEntry(link)).toBeNull()
+
+		const store = new ProjectTrustStore(agentDir)
+		expect(store.getEntry(link)).toEqual({ path: realpathSync(actualParent), decision: true })
+		expect(store.getEntry(lexicalDir)?.decision).toBe(false)
+		expect(JSON.parse(readFileSync(join(agentDir, "trust.json"), "utf8"))).toEqual({
+			[realpathSync(parentDir)]: false,
+			[realpathSync(actualParent)]: true,
+		})
 		expect(result).toEqual({
 			trusted: true,
-			hasPersistedDecision: false,
+			hasPersistedDecision: true,
 			hasSessionDecision: true,
 			blocked: [],
 		})
-		expect(notify).toHaveBeenCalledWith(
-			expect.anything(),
-			expect.objectContaining({
-				sessionId: res.sessionId,
-				trusted: true,
-				hasPersistedDecision: false,
-				hasSessionDecision: true,
-			}),
-		)
+		expect(notify).toHaveBeenCalledWith(expect.anything(), {
+			sessionId: res.sessionId,
+			trusted: true,
+			hasPersistedDecision: true,
+			hasSessionDecision: true,
+			blocked: [],
+		})
 	})
 
 	it("trust_session keeps the requester's in-memory pin and store-mirrors siblings", async () => {

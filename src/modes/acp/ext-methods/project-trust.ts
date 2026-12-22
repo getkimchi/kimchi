@@ -5,7 +5,11 @@
 
 import { RequestError } from "@agentclientprotocol/sdk/unstable"
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent"
-import { setProjectScopeTrusted, setProjectWorkspaceCodeAllowed } from "../../../project-scope-trust.js"
+import {
+	isProjectScopeAllowed,
+	setProjectScopeTrusted,
+	setProjectWorkspaceCodeAllowed,
+} from "../../../project-scope-trust.js"
 import type { SessionRecord } from "../session-record.js"
 import {
 	computeBlockedTrustCategories,
@@ -143,22 +147,7 @@ export async function handleSetProjectTrust(
 	// of a store lookup. Sessions AT affectedRoot are included: without
 	// them a session pinned untrusted at the parent would keep shadowing a
 	// trust_parent grant.
-	const response = {
-		sessionId,
-		trusted,
-		// hasPersistedDecision: persisted writes report the canonical nearest
-		// entry, exactly like the notification below. A write can land on a
-		// lexical path that does not govern the session's canonical cwd
-		// (trust_parent on a final-component symlink), so the requested decision
-		// is not proof of persistence. Session-only decisions keep the pre-write
-		// snapshot.
-		hasPersistedDecision:
-			decision === "trust_session" || decision === "deny" ? persistedEntry !== null : store.getEntry(cwd) !== null,
-		hasSessionDecision: true,
-		blocked: trusted ? [] : computeBlockedTrustCategories(cwd),
-	}
-
-	await host.refreshAffectedSessions(
+	const refresh = host.refreshAffectedSessions(
 		store,
 		affectedRoot,
 		trusted,
@@ -166,5 +155,21 @@ export async function handleSetProjectTrust(
 		record,
 	)
 
+	// refreshAffectedSessions repins synchronously before its first teardown
+	// await. Snapshot the requester's actual post-repin state now, rather than
+	// deriving trusted/blocked from the requested decision or letting a later
+	// concurrent write change the response. Session-only persisted state keeps
+	// the pre-write snapshot; persisted writes use the canonical nearest entry.
+	const responseTrusted = isProjectScopeAllowed(cwd)
+	const response = {
+		sessionId,
+		trusted: responseTrusted,
+		hasPersistedDecision:
+			decision === "trust_session" || decision === "deny" ? persistedEntry !== null : store.getEntry(cwd) !== null,
+		hasSessionDecision: true,
+		blocked: responseTrusted ? [] : computeBlockedTrustCategories(cwd),
+	}
+
+	await refresh
 	return projectTrustResponse(response)
 }

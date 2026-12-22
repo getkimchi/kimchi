@@ -19,7 +19,7 @@
 // Only the pure payload logic lives here; the KimchiAcpAgent server owns the
 // session lookup, persistence, and the palette/prompt refresh sweep.
 
-import { existsSync } from "node:fs"
+import { existsSync, realpathSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { type AgentContext, RequestError } from "@agentclientprotocol/sdk/unstable"
 import type { ProjectTrustStore } from "@earendil-works/pi-coding-agent"
@@ -281,13 +281,24 @@ export function pathTrustResponse(info: PathTrustInfo): Record<string, unknown> 
  * root, where no parent exists.
  */
 export function parentTrustPath(cwd: string): string | undefined {
-	const parent = dirname(resolve(cwd))
-	return parent === resolve(cwd) ? undefined : parent
+	const canonicalCwd = canonicalTrustPath(cwd)
+	const parent = dirname(canonicalCwd)
+	return parent === canonicalCwd ? undefined : parent
+}
+
+/** Match ProjectTrustStore's realpath-with-fallback path normalization. */
+function canonicalTrustPath(path: string): string {
+	const resolved = resolve(path)
+	try {
+		return realpathSync(resolved)
+	} catch {
+		return resolved
+	}
 }
 
 /** True when `child` is `ancestor` itself or lives somewhere beneath it. */
 export function isPathWithin(child: string, ancestor: string): boolean {
-	const rel = relative(resolve(ancestor), resolve(child))
+	const rel = relative(canonicalTrustPath(ancestor), canonicalTrustPath(child))
 	if (rel === "") return true
 	// Windows cross-drive relatives come back absolute (e.g. `D:\x`) — a
 	// different drive is by definition outside the ancestor.

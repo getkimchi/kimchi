@@ -2,7 +2,7 @@
 // coarse blocked-category computation, push payload shape, and the
 // set_project_trust decision parsing contract.
 
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { RequestError } from "@agentclientprotocol/sdk/unstable"
@@ -239,6 +239,22 @@ describe("parentTrustPath", () => {
 
 	it("returns undefined at the filesystem root", () => {
 		expect(parentTrustPath("/")).toBeUndefined()
+	})
+
+	it("returns the parent of the canonical cwd for a symlink", () => {
+		const root = mkdtempSync(join(tmpdir(), "trust-parent-symlink-"))
+		try {
+			const realParent = join(root, "real")
+			mkdirSync(realParent)
+			mkdirSync(join(realParent, "project"))
+			mkdirSync(join(root, "links"))
+			const link = join(root, "links", "alias")
+			symlinkSync(join(realParent, "project"), link, "dir")
+
+			expect(parentTrustPath(link)).toBe(realpathSync(realParent))
+		} finally {
+			rmSync(root, { recursive: true, force: true })
+		}
 	})
 })
 
