@@ -287,7 +287,7 @@ describe("buildPathTrustInfo", () => {
 			mkdirSync(join(dir, ".kimchi", "skills"), { recursive: true })
 			const store = new ProjectTrustStore(agentDir)
 			expect(buildPathTrustInfo(store, dir)).toEqual({
-				decided: false,
+				hasPersistedDecision: false,
 				trusted: false,
 				blocked: ["skills"],
 				decisionSource: null,
@@ -303,7 +303,7 @@ describe("buildPathTrustInfo", () => {
 			const store = new ProjectTrustStore(agentDir)
 			store.set(dir, true)
 			expect(buildPathTrustInfo(store, dir)).toEqual({
-				decided: true,
+				hasPersistedDecision: true,
 				trusted: true,
 				blocked: [],
 				decisionSource: realpathSync(dir),
@@ -321,7 +321,7 @@ describe("buildPathTrustInfo", () => {
 			const nested = join(dir, "a", "b")
 			mkdirSync(nested, { recursive: true })
 			expect(buildPathTrustInfo(store, nested)).toEqual({
-				decided: true,
+				hasPersistedDecision: true,
 				trusted: false,
 				blocked: [],
 				decisionSource: realpathSync(dir),

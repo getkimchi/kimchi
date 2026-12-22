@@ -222,13 +222,11 @@ export function parsePathTrustDecision(raw: unknown): "trust" | "deny" {
 /** Resolved trust state of a path — the response of get/set_path_trust. */
 export interface PathTrustInfo {
 	/**
-	 * Whether any store entry (this path or an ancestor) decides the state.
-	 *
-	 * Kept as `decided` for compatibility with the pre-existing sessionless
-	 * path-trust API; the project-trust update surface calls the equivalent
-	 * concept `hasPersistedDecision`.
+	 * Whether `ProjectTrustStore` has any governing entry for this path — a
+	 * grant or denial, direct or inherited. This does NOT mean the current
+	 * `trusted` value is the one persisted.
 	 */
-	readonly decided: boolean
+	readonly hasPersistedDecision: boolean
 	/** The resolved decision; undecided paths are fail-closed (false). */
 	readonly trusted: boolean
 	/** Coarse categories gated while untrusted (empty when trusted). */
@@ -247,7 +245,7 @@ export function buildPathTrustInfo(store: ProjectTrustStore, path: string): Path
 	const entry = store.getEntry(path)
 	const trusted = entry?.decision === true
 	return {
-		decided: entry !== null,
+		hasPersistedDecision: entry !== null,
 		trusted,
 		blocked: trusted ? [] : computeBlockedTrustCategories(path),
 		decisionSource: entry?.path ?? null,

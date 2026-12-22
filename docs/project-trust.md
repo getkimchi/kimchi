@@ -143,8 +143,9 @@ each session's own `hasSessionDecision` value. The
 `sessionId`.
 
 The sessionless `_kimchi.dev/get_path_trust` / `_kimchi.dev/set_path_trust`
-methods predate this payload and keep their original `decided` field name for
-wire compatibility; it has the same meaning as `hasPersistedDecision`.
+responses use the same `hasPersistedDecision` field name and meaning. The
+older `decided` field name has been removed from the wire contract; there is
+no compatibility alias.
 
 Every decision requires a readable, lockable trust store, including
 session-only decisions. A damaged store must be repaired before trust state
