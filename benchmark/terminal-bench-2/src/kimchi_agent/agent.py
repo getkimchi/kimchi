@@ -82,6 +82,8 @@ KIMCHI_EXIT_OUTPUT_TAIL_LINES = 20
 FERMENT_V2_RESOURCE_ID = "extensions.ferment-v2"
 FERMENT_V2_SLASH_COMMAND = "/ferment-v2"
 KIMCHI_ERROR_CLASSIFICATION_TYPE = "kimchi_error_classification"
+KIMCHI_BENCHMARK_ROUTER_ASSIGNMENT_ENV = "KIMCHI_BENCHMARK_ROUTER_ASSIGNMENT"
+KIMCHI_BENCHMARK_ROUTER_ASSIGNMENT_TYPE = "kimchi_benchmark_router_assignment"
 KIMCHI_INFRA_ERROR_EXIT_CODE = 74
 RETRYABLE_API_ERROR_MESSAGE_LIMIT = 2_000
 
@@ -168,6 +170,11 @@ _ANTHROPIC_MODEL_METADATA: dict[str, dict[str, Any]] = {
 def is_anthropic_model(model_name: str | None) -> bool:
     """Whether ``model_name`` is routed via native Anthropic API (``anthropic/<id>``)."""
     return bool(model_name) and model_name.startswith(f"{ANTHROPIC_PROVIDER}/")
+
+
+def _is_auto_routed_model(model_name: str | None) -> bool:
+    provider, separator, model_id = (model_name or "").partition("/")
+    return bool(separator) and provider == "kimchi-dev" and model_id.startswith("auto")
 
 
 def _decode_agent_kwarg(value: object) -> dict[str, Any]:
@@ -580,6 +587,10 @@ class Kimchi(HarborCompatMixin, BaseInstalledAgent):
             "KIMCHI_TAGS": kimchi_tags,
             "PI_PACKAGE_DIR": PI_PACKAGE_DIR,
         }
+        if _is_auto_routed_model(self.model_name):
+            # The harness turns this client opt-in into a request-scoped header.
+            # It is deliberately not a proxy process setting.
+            env[KIMCHI_BENCHMARK_ROUTER_ASSIGNMENT_ENV] = "1"
         # anthropic/* and moonshotai/* models use the native provider APIs;
         # forward the provider key and do NOT set KIMCHI_API_KEY (the gateway
         # is not involved).
@@ -1014,9 +1025,48 @@ class Kimchi(HarborCompatMixin, BaseInstalledAgent):
             merged.append(user_raw)
         return ",".join(merged)
 
+    def _record_router_bypass_metadata(
+        self,
+        context: AgentContext,
+        *,
+        model_assignments: list[dict[str, str]],
+        audits: list[dict[str, Any]],
+        evidence_error: str | None = None,
+    ) -> None:
+        """Fail closed unless every recorded Auto response proves router routing."""
+        reasons: list[str] = []
+        if evidence_error:
+            reasons.append(evidence_error)
+        if not audits:
+            reasons.append("no router assignment acknowledgements were recorded")
+        random_count = sum(audit.get("source") == "random" for audit in audits)
+        if random_count:
+            reasons.append(f"{random_count} provider response(s) reported random assignment")
+        if any(audit.get("source") != "router" for audit in audits):
+            reasons.append("one or more provider responses had a missing or unknown assignment source")
+        if any(audit.get("bypassApplied") is not True for audit in audits):
+            reasons.append("one or more provider responses did not acknowledge the bypass as applied")
+
+        context.metadata = {
+            **(context.metadata or {}),
+            "bypass_verified": not reasons,
+            "random_assignment_count": random_count,
+            "invalid_reason": "; ".join(reasons) or None,
+            "model_assignments": model_assignments,
+            "router_assignment_audits": audits,
+        }
+
     def populate_context_post_run(self, context: AgentContext) -> None:
         sessions_dir = self.logs_dir / "sessions"
+        auto_benchmark = _is_auto_routed_model(self.model_name)
         if not sessions_dir.is_dir():
+            if auto_benchmark:
+                self._record_router_bypass_metadata(
+                    context,
+                    model_assignments=[],
+                    audits=[],
+                    evidence_error="no Kimchi session directory was recorded",
+                )
             return
 
         total_input_tokens = 0
@@ -1024,6 +1074,9 @@ class Kimchi(HarborCompatMixin, BaseInstalledAgent):
         total_cache_read_tokens = 0
         total_cache_write_tokens = 0
         total_cost = 0.0
+        model_assignments: list[dict[str, str]] = []
+        router_audits: list[dict[str, Any]] = []
+        incomplete_session_evidence = False
         # rglob, not glob: an extension may nest per-step sessions under
         # sessions/<subdir>/, and a flat glob silently under-reports those
         # as zero tokens for work that really happened.
@@ -1031,6 +1084,7 @@ class Kimchi(HarborCompatMixin, BaseInstalledAgent):
             try:
                 lines = session_file.read_text().splitlines()
             except OSError as exc:
+                incomplete_session_evidence = True
                 self.logger.warning(
                     "Skipping unreadable kimchi session file during token aggregation",
                     extra={"path": str(session_file), "error": str(exc)},
@@ -1043,7 +1097,22 @@ class Kimchi(HarborCompatMixin, BaseInstalledAgent):
                 try:
                     entry = SessionEntry.model_validate_json(line)
                 except ValidationError:
+                    incomplete_session_evidence = True
                     continue
+                if entry.type == "custom" and entry.custom_type == KIMCHI_BENCHMARK_ROUTER_ASSIGNMENT_TYPE:
+                    if isinstance(entry.data, dict):
+                        router_audits.append(dict(entry.data))
+                    else:
+                        incomplete_session_evidence = True
+                if entry.type == "message" and entry.message.role == "assistant" and auto_benchmark:
+                    message = entry.message
+                    if message.provider == "kimchi-dev" and message.model.startswith("auto"):
+                        model_assignments.append(
+                            {
+                                "requested_model": message.model,
+                                "served_model": message.response_model or message.model,
+                            }
+                        )
                 if entry.type != "message" or entry.message.role != "assistant":
                     continue
                 usage = entry.message.usage
@@ -1052,6 +1121,16 @@ class Kimchi(HarborCompatMixin, BaseInstalledAgent):
                 total_cache_read_tokens += usage.cache_read
                 total_cache_write_tokens += usage.cache_write
                 total_cost += usage.cost.total
+
+        if auto_benchmark:
+            self._record_router_bypass_metadata(
+                context,
+                model_assignments=model_assignments,
+                audits=router_audits,
+                evidence_error="one or more session files could not be read completely"
+                if incomplete_session_evidence
+                else None,
+            )
 
         # pi-ai treats input, cacheRead, cacheWrite as disjoint summing to totalTokens
         # (see node_modules/.../pi-ai/dist/providers/anthropic.js). Sum all three for

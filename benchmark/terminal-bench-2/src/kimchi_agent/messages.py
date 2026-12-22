@@ -21,6 +21,9 @@ class Usage(BaseMessage):
 
 class Message(BaseMessage):
     role: str = ""
+    provider: str = ""
+    model: str = ""
+    response_model: str = Field("", alias="responseModel")
     usage: Usage = Field(default_factory=Usage)
 
 
