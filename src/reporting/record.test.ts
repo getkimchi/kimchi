@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it } from "vitest"
+import { setLogTextsForTests } from "./log-texts.js"
 import {
 	cleanClientName,
 	cleanSessionId,
@@ -12,6 +13,10 @@ import {
 const at = "2026-01-02T03:04:05.006Z"
 const sessionId = "123e4567-e89b-42d3-a456-426614174000"
 const traceId = "0123456789abcdef0123456789ABCDEF"
+
+afterEach(() => {
+	setLogTextsForTests(undefined)
+})
 
 function validRecord(): ProblemRecord {
 	return {
@@ -210,6 +215,40 @@ describe("ProblemRecord", () => {
 			facts: { ...validRecord().facts, system: { cpuCount: 0, unknown: "discard" } },
 		})
 		expect(record?.facts).toEqual(validRecord().facts)
+	})
+
+	it("revalidates stored log renderings and their fixed enums and counts", () => {
+		setLogTextsForTests([["[memory] ", " timed out after ", "ms"]])
+		const valid = {
+			at,
+			level: "warn",
+			text: "[memory] <…> timed out after 30ms",
+			count: 140,
+		}
+		const parsed = parseRecord({
+			...validRecord(),
+			logLines: [
+				valid,
+				{ ...valid, text: "[memory] privateStoredLogSeed timed out after 30ms" },
+				{ ...valid, level: "critical" },
+				{ ...valid, count: -1 },
+				{ ...valid, at: "not-a-time" },
+			],
+			unmatchedLogLines: 3,
+		})
+		expect(parsed?.logLines).toEqual([valid])
+		expect(parsed?.unmatchedLogLines).toBe(3)
+		expect(JSON.stringify(parsed)).not.toContain("privateStoredLogSeed")
+
+		const handled = parseRecord({ ...validRecord(), class: "handled", logLines: [valid], unmatchedLogLines: 3 })
+		expect(handled).not.toHaveProperty("logLines")
+		expect(handled).not.toHaveProperty("unmatchedLogLines")
+
+		setLogTextsForTests([])
+		expect(parseRecord({ ...validRecord(), logLines: [valid], unmatchedLogLines: 3 })).toMatchObject({
+			unmatchedLogLines: 3,
+		})
+		expect(parseRecord({ ...validRecord(), logLines: [valid] })?.logLines).toBeUndefined()
 	})
 
 	it("returns undefined for hostile objects instead of throwing", () => {

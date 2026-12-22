@@ -39,7 +39,7 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent"
 import { afterAll, describe, expect, it } from "vitest"
-import { AcpSessionResourceLoader } from "./session-resource-loader.js"
+import { AcpSessionResourceLoader, composeAcpExtensionFactories } from "./session-resource-loader.js"
 import { invalidateSkillListBlock } from "./skill-commands.js"
 import { waitFor as sharedWaitFor } from "./test-utils.js"
 
@@ -208,6 +208,20 @@ async function dispose(h: Harness): Promise<void> {
 	await h.session.extensionRunner?.emit({ type: "session_shutdown", reason: "quit" })
 	h.session.dispose()
 }
+
+describe("composeAcpExtensionFactories", () => {
+	it("names every ACP addition without changing composition order", () => {
+		function baseExtension() {}
+		const mcpExtension = () => {}
+		const subagentExtension = () => {}
+
+		const factories = composeAcpExtensionFactories([baseExtension], mcpExtension, subagentExtension)
+		const names = factories.map((extension) => (typeof extension === "function" ? undefined : extension.name))
+
+		expect(names).toEqual(["base", "mcp-adapter", "acp-subagents", "perf-submit-confirmer"])
+		expect(names.every((name) => name && !name.startsWith("unnamed-"))).toBe(true)
+	})
+})
 
 describe("AcpSessionResourceLoader — real-loader skill refresh", () => {
 	it("refreshes skills without re-running extension factories or duplicating bus delivery", async () => {

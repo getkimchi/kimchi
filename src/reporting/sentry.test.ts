@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest"
 import { setFixedErrorMessagesForTests } from "./fixed-messages.js"
 import type { ProblemRecord, ProcessFacts } from "./record.js"
 import { flushReporting, initReporting, reportProblem, resetReportingForTests } from "./report.js"
@@ -343,6 +343,19 @@ describe("Sentry destination", () => {
 		})
 	})
 
+	it("marks crash exceptions as unhandled and fatal, and other exceptions as handled", () => {
+		expect(
+			toEvent(record({ site: "crash", reason: "uncaught_exception", values: {}, error: { type: "Error" } })),
+		).toMatchObject({
+			level: "fatal",
+			exception: { values: [{ mechanism: { type: "generic", handled: false } }] },
+		})
+		expect(toEvent(record({ error: { type: "Error" } }))).toMatchObject({
+			level: "error",
+			exception: { values: [{ mechanism: { type: "generic", handled: true } }] },
+		})
+	})
+
 	it("writes nothing while canSend is false", async () => {
 		const subject = fixture(() => false)
 		subject.destination.send(record())
@@ -454,6 +467,131 @@ describe("Sentry destination", () => {
 		await expect(subject.destination.flush(1000)).resolves.toBe(false)
 		subject.destination.send(record())
 		await expect(subject.destination.flush(1000)).resolves.toBe(true)
+	})
+
+	it("resolves flush for settled reports while a run-count request remains unanswered", async () => {
+		const responses: Array<(response: Response) => void> = []
+		const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+			return new Promise<Response>((resolve, reject) => {
+				responses.push(resolve)
+				init?.signal?.addEventListener("abort", () => reject(new Error("request aborted")), { once: true })
+			})
+		})
+		vi.stubGlobal("fetch", fetchMock)
+		const subject = fixture(() => true, false)
+		subject.destination.send(record())
+		await vi.waitFor(() => expect(responses).toHaveLength(1))
+		responses[0](new Response(null, { status: 200 }))
+		await vi.waitFor(() => expect(subject.destination.inFlightRequests()).toBe(0))
+
+		const sendRunCounts = subject.destination.sendRunCounts
+		if (!sendRunCounts) throw new Error("missing run-count destination")
+		let runCountsSettled = false
+		const runCounts = sendRunCounts([
+			{
+				hour: "2026-01-07T23:00:00.000Z",
+				release: "1.2.3",
+				channel: "release",
+				exited: 1,
+				errored: 0,
+				crashed: 0,
+			},
+		]).finally(() => {
+			runCountsSettled = true
+		})
+		await vi.waitFor(() => expect(responses).toHaveLength(2))
+		try {
+			await expect(subject.destination.flush(2000)).resolves.toBe(true)
+			expect(runCountsSettled).toBe(false)
+		} finally {
+			responses[1](new Response(null, { status: 200 }))
+			await runCounts
+		}
+	})
+
+	it("waits for an unanswered report request until its response arrives", async () => {
+		let answerReport!: (response: Response) => void
+		const fetchMock = vi.fn(() => {
+			return new Promise<Response>((resolve) => {
+				answerReport = resolve
+			})
+		})
+		vi.stubGlobal("fetch", fetchMock)
+		const subject = fixture(() => true, false)
+		subject.destination.send(record())
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
+
+		let flushSettled = false
+		const flushing = subject.destination.flush(2000).finally(() => {
+			flushSettled = true
+		})
+		await Promise.resolve()
+		await Promise.resolve()
+		expect(flushSettled).toBe(false)
+		answerReport(new Response(null, { status: 200 }))
+		await expect(flushing).resolves.toBe(true)
+	})
+
+	it("waits for a report request that starts after flush is called", async () => {
+		let answerReport!: (response: Response) => void
+		const fetchMock = vi.fn(() => {
+			return new Promise<Response>((resolve) => {
+				answerReport = resolve
+			})
+		})
+		vi.stubGlobal("fetch", fetchMock)
+		const subject = fixture(() => true, false)
+		subject.destination.send(record())
+
+		let flushSettled = false
+		const flushing = subject.destination.flush(2000).finally(() => {
+			flushSettled = true
+		})
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
+		expect(flushSettled).toBe(false)
+		answerReport(new Response(null, { status: 200 }))
+		await expect(flushing).resolves.toBe(true)
+	})
+
+	it("treats a sessions-shaped attachment line as report content at the flush deadline", async () => {
+		vi.useFakeTimers()
+		const { ServerRuntimeClient } = await import(["@", "sentry/core/server"].join(""))
+		type TestClient = InstanceType<typeof ServerRuntimeClient>
+		type TestEnvelope = [unknown, Array<[{ type: "attachment"; length: number }, string]>]
+		const clientPrototype = ServerRuntimeClient.prototype
+		const originalSendEnvelope = clientPrototype.sendEnvelope
+		onTestFinished(() => {
+			clientPrototype.sendEnvelope = originalSendEnvelope
+		})
+		let attachmentAdded = false
+		clientPrototype.sendEnvelope = function (this: TestClient, envelope: TestEnvelope) {
+			if (!attachmentAdded) {
+				attachmentAdded = true
+				envelope[1].push([{ type: "attachment", length: 19 }, '{"type":"sessions"}'])
+			}
+			return originalSendEnvelope.call(this, envelope)
+		}
+		let requestSignal: AbortSignal | null | undefined
+		let requestBody = ""
+		const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+			requestSignal = init?.signal
+			requestBody = String(init?.body)
+			return new Promise<Response>((_resolve, reject) => {
+				requestSignal?.addEventListener("abort", () => reject(new Error("request aborted")), { once: true })
+			})
+		})
+		vi.stubGlobal("fetch", fetchMock)
+		const subject = fixture(() => true, false)
+		subject.destination.send(record())
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
+		expect(requestBody.split("\n")).toContain('{"type":"sessions"}')
+
+		const flushing = subject.destination.flush(25)
+		await vi.advanceTimersByTimeAsync(24)
+		expect(requestSignal?.aborted).toBe(false)
+		await vi.advanceTimersByTimeAsync(1)
+		await expect(flushing).resolves.toBe(false)
+		expect(requestSignal?.aborted).toBe(true)
 	})
 
 	it("aborts a request after 30 seconds without a flush", async () => {
@@ -1238,6 +1376,35 @@ describe("Sentry content boundaries", () => {
 		})
 	})
 
+	it("keeps only a generic mechanism with a boolean handled field", () => {
+		const cases: Array<{ mechanism: unknown; kept?: { type: "generic"; handled: boolean } }> = [
+			{ mechanism: { type: "onunhandledrejection", handled: false } },
+			{
+				mechanism: { type: "generic", handled: true, data: { private: "discard" } },
+				kept: { type: "generic", handled: true },
+			},
+			{ mechanism: { type: "generic", handled: "no" } },
+		]
+		for (const { mechanism, kept } of cases) {
+			expect(
+				scrubEvent({
+					exception: { values: [{ type: "model_request: bad_request", value: "Error", mechanism }] },
+				} as Parameters<typeof scrubEvent>[0]),
+			).toEqual({
+				sdk: SENTRY_SDK,
+				exception: {
+					values: [
+						{
+							type: "model_request: bad_request",
+							value: "Error",
+							...(kept !== undefined ? { mechanism: kept } : {}),
+						},
+					],
+				},
+			})
+		}
+	})
+
 	it("drops an exception title that is not a registered site and reason", () => {
 		const invalidTitles = [
 			"Error",
@@ -1297,6 +1464,25 @@ describe("Sentry content boundaries", () => {
 				contexts: { trace: { trace_id: "not-a-trace", span_id: "0123456789abcdef", op: "private" } },
 			} as Parameters<typeof scrubEvent>[0]),
 		).toEqual({ sdk: SENTRY_SDK, contexts: {} })
+	})
+
+	it("rechecks extension and event names in event tags and log attributes", () => {
+		expect(
+			scrubEvent({ tags: { extension: "third_party", event: "message_end" } } as Parameters<typeof scrubEvent>[0]),
+		).toEqual({ sdk: SENTRY_SDK, tags: { extension: "third_party", event: "message_end" } })
+		for (const tags of [
+			{ extension: "/Users/private/extension" },
+			{ extension: "PrivateExtension" },
+			{ event: "handler failed" },
+			{ event: "message-end" },
+		]) {
+			expect(scrubEvent({ tags } as Parameters<typeof scrubEvent>[0])).toEqual({ sdk: SENTRY_SDK, tags: {} })
+			expect(scrubLog({ level: "warn", message: "extension_error: handler_failed", attributes: tags })).toEqual({
+				level: "warn",
+				message: "extension_error: handler_failed",
+				attributes: {},
+			})
+		}
 	})
 
 	it("allowlists log attributes and fails closed on hostile inputs", () => {

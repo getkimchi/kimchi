@@ -54,6 +54,13 @@ function writeEntries(path: string, entries: readonly PendingEntry[]): void {
 	)
 }
 
+function readEntriesForTest(path: string): PendingEntry[] {
+	const stored = JSON.parse(readFileSync(path, "utf8")) as {
+		reports: Array<{ account: string; report: ProblemRecord }>
+	}
+	return stored.reports.map((item) => ({ account: item.account, record: item.report }))
+}
+
 afterEach(() => {
 	for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
 })
@@ -76,10 +83,51 @@ describe("pending reports", () => {
 
 		const taken = takePending(dir, "AccountA", NOW)
 		expect(taken.entries).toEqual([entry(1), entry(2)])
-		expect(readdirSync(dir)).toEqual([`${files[0]}.claim`])
+		expect(readdirSync(dir)).toEqual([`${files[0]}.${NOW}.claim`])
 		taken.done(true)
 		expect(readdirSync(dir)).toEqual([])
 		expect(existsSync(join(root, "pending-reports.json"))).toBe(false)
+	})
+
+	it("uses the claim time rather than the waiting file time for its lease", () => {
+		const { dir } = fixture()
+		const twoHoursAgo = NOW - 2 * 60 * 60 * 1000
+		const original = reportFile(dir, `${twoHoursAgo}-1-${FILE_UUID}.json`)
+		writeEntries(original, [entry(1)])
+		utimesSync(original, new Date(twoHoursAgo), new Date(twoHoursAgo))
+
+		const first = takePending(dir, "AccountA", NOW)
+		const second = takePending(dir, "AccountA", NOW)
+		expect(first.entries).toEqual([entry(1)])
+		expect(second.entries).toEqual([])
+
+		const abandoned = takePending(dir, "AccountA", NOW + 11 * 60 * 1000)
+		expect(abandoned.entries).toEqual([entry(1)])
+		first.done(false)
+		second.done(false)
+		abandoned.done(true)
+	})
+
+	it("does not delete reports beyond the delivery batch limit", () => {
+		const { dir } = fixture()
+		for (let batch = 0; batch < 3; batch++) {
+			const path = reportFile(dir, `${NOW + batch}-1-${FILE_UUID}.json`)
+			writeEntries(
+				path,
+				Array.from({ length: MAX_PENDING }, (_, index) => entry(batch * MAX_PENDING + index + 1)),
+			)
+		}
+
+		const first = takePending(dir, "AccountA", NOW + 3)
+		expect(first.entries).toHaveLength(MAX_PENDING)
+		first.done(true)
+		const remaining = readdirSync(dir)
+		expect(remaining).toHaveLength(2)
+		expect(remaining.flatMap((name) => readEntriesForTest(join(dir, name)))).toHaveLength(40)
+
+		const second = takePending(dir, "AccountA", NOW + 3)
+		expect(second.entries).toHaveLength(MAX_PENDING)
+		second.done(true)
 	})
 
 	it("restores claims after an unconfirmed delivery", () => {
@@ -204,7 +252,7 @@ describe("pending reports", () => {
 	it("includes claims in the report-file limit", () => {
 		const { dir } = fixture()
 		for (let index = 0; index < MAX_PENDING; index++) appendPending(dir, [entry(index + 1)], NOW + index)
-		writeEntries(reportFile(dir, `${NOW - 1}-1-${FILE_UUID}.json.claim`), [entry(99, "AccountB")])
+		writeEntries(reportFile(dir, `${NOW - 1}-1-${FILE_UUID}.json.${NOW + MAX_PENDING}.claim`), [entry(99, "AccountB")])
 		const taken = takePending(dir, "AccountA", NOW + MAX_PENDING)
 		expect(readdirSync(dir)).toHaveLength(MAX_PENDING)
 		expect(taken.entries).toHaveLength(MAX_PENDING)
@@ -228,7 +276,8 @@ describe("pending reports", () => {
 
 	it("restores a claim abandoned for over ten minutes instead of deleting it", () => {
 		const { dir } = fixture()
-		const claim = reportFile(dir, `${NOW - 10 * 60 * 1000 - 1}-1-${FILE_UUID}.json.claim`)
+		const abandonedAt = NOW - 10 * 60 * 1000 - 1
+		const claim = reportFile(dir, `${abandonedAt}-1-${FILE_UUID}.json.${abandonedAt}.claim`)
 		writeEntries(claim, [entry(1)])
 		const taken = takePending(dir, "AccountA", NOW)
 		expect(taken.entries).toEqual([entry(1)])
@@ -238,7 +287,7 @@ describe("pending reports", () => {
 
 	it("leaves a recent claim owned by another process alone", () => {
 		const { dir } = fixture()
-		const claim = reportFile(dir, `${NOW}-1-${FILE_UUID}.json.claim`)
+		const claim = reportFile(dir, `${NOW}-1-${FILE_UUID}.json.${NOW}.claim`)
 		writeEntries(claim, [entry(1)])
 		const recent = takePending(dir, "AccountA", NOW)
 		expect(recent.entries).toEqual([])

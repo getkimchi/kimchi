@@ -10,6 +10,7 @@ const PROMPT_SEED = "privateE2ePromptSeed-7f3a91"
 const PROVIDER_SEED = "privateE2eProviderBodySeed-58bc20"
 const API_KEY_SEED = "privateE2eApiKeySeed-64df7912"
 const CLIENT_NAME = "error-reporting-acp-client"
+const CONSOLE_MODEL_SEED = ["privateE2eConsole", "ModelSeed-62bf19"].join("")
 const responses = [0, 1, 2].map(() => ({
 	// Auxiliary caption calls must not consume the three terminal model failures.
 	match: (request: { body: unknown }) =>
@@ -47,11 +48,13 @@ async function startReportingFixture(
 	artifactName: string,
 	policy?: "USER_CHOICE" | "FORCE_OFF",
 	extensionPath?: string,
+	modelName?: string,
 ) {
 	const sinkPath = join(temporaryDirectory(), "reports.ndjson")
 	fixture = await startAcpFixture({
 		artifactName,
 		responses,
+		...(modelName === undefined ? {} : { models: [{ slug: modelName, displayName: "Reporting console line" }] }),
 		extensionPath,
 		telemetry: true,
 		...(policy === undefined ? {} : { policy: { modes: undefined, usageReporting: policy } }),
@@ -177,6 +180,32 @@ export default (pi) => {
 		expect(contexts?.harness?.turn_count as number).toBeGreaterThanOrEqual(1)
 		const raw = readFileSync(sinkPath, "utf8")
 		for (const seed of [PROMPT_SEED, PROVIDER_SEED, API_KEY_SEED, current.homeDir]) expect(raw).not.toContain(seed)
+	})
+
+	it("sends an own-source console rendering without its printed model name", async () => {
+		const { fixture: current, sinkPath } = await startReportingFixture(
+			"error-reporting-console-lines",
+			"USER_CHOICE",
+			undefined,
+			CONSOLE_MODEL_SEED,
+		)
+		await runThreeFailures(current)
+		await stopThroughStdin(current)
+
+		const events = sinkItems(sinkPath).filter((item) => item.type === "event")
+		expect(events).toHaveLength(1)
+		if (!Array.isArray(events[0].payload.breadcrumbs)) throw new Error("missing report breadcrumbs")
+		const breadcrumbs = events[0].payload.breadcrumbs as Array<{ category?: unknown; message?: unknown }>
+		// Model setup reliably prints this routing warning on every fixture run:
+		// [models] OpenAI model '${model.id}' matches no Responses/chat-completions routing pattern; defaulting to chat completions — update the routing tables
+		expect(breadcrumbs).toContainEqual(
+			expect.objectContaining({
+				category: "log",
+				message:
+					"[models] OpenAI model '<…>' matches no Responses/chat-completions routing pattern; defaulting to chat completions — update the routing tables",
+			}),
+		)
+		expect(readFileSync(sinkPath, "utf8")).not.toContain(CONSOLE_MODEL_SEED)
 	})
 
 	it("records a normal exit locally without sending run counts", async () => {

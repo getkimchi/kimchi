@@ -2,8 +2,10 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { rememberConsoleLineForTests, startConsoleLineCapture } from "./console-lines.js"
 import type { GateState, ReportingGate } from "./gate.js"
-import { appendPending } from "./pending.js"
+import { setLogTextsForTests } from "./log-texts.js"
+import { appendPending, takePending } from "./pending.js"
 import type { ProblemRecord, ProcessFacts } from "./record.js"
 import {
 	disableReporting,
@@ -14,6 +16,7 @@ import {
 	getSessionReports,
 	initReporting,
 	markRunCrashed,
+	markSessionRun,
 	onFirstIssue,
 	type ReportDestination,
 	recordRunAtExitForTests,
@@ -101,6 +104,10 @@ function destinationFixture() {
 	const feedback: UserReport[] = []
 	let feedbackResult = true
 	const sentCounts: RunBucket[][] = []
+	const sendRunCounts = vi.fn((buckets: readonly RunBucket[]) => {
+		sentCounts.push([...buckets])
+		return Promise.resolve(true)
+	})
 	const flush = vi.fn(async (): Promise<boolean> => true)
 	const sendFeedback = vi.fn(async (report: UserReport): Promise<boolean> => {
 		feedback.push(report)
@@ -111,9 +118,7 @@ function destinationFixture() {
 			sent.push(record)
 		},
 		sendFeedback,
-		sendRunCounts(buckets) {
-			sentCounts.push([...buckets])
-		},
+		sendRunCounts,
 		flush,
 	}
 	return {
@@ -121,12 +126,21 @@ function destinationFixture() {
 		sent,
 		feedback,
 		sentCounts,
+		sendRunCounts,
 		sendFeedback,
 		flush,
 		setFeedbackResult(result: boolean) {
 			feedbackResult = result
 		},
 	}
+}
+
+function deferred<T>() {
+	let resolve!: (value: T) => void
+	const promise = new Promise<T>((done) => {
+		resolve = done
+	})
+	return { promise, resolve }
 }
 
 function temporaryDirectory(prefix: string): string {
@@ -166,9 +180,31 @@ function fixture(initial: GateState = "allowed", existingPendingDir?: string, in
 }
 
 afterEach(() => {
+	setLogTextsForTests(undefined)
 	resetReportingForTests()
 	resetSessionTrailForTests()
 	for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
+})
+
+describe("issue console lines", () => {
+	it("attaches rendered issue lines and their other-line count, but none to handled reports", async () => {
+		setLogTextsForTests([["item ", " finished"]])
+		startConsoleLineCapture()
+		rememberConsoleLineForTests("warn", ["item", "private-console-value", "finished"], NOW)
+		rememberConsoleLineForTests("error", ["private unmatched console value"], NOW + 1)
+		const subject = fixture()
+		reportProblem({ site: "model_request", reason: "bad_request", class: "issue" })
+		reportProblem({ sessionId: session(1), site: "model_request", reason: "provider_5xx", class: "handled" })
+		await flushReporting()
+
+		expect(subject.sent[0]).toMatchObject({
+			logLines: [{ at: NOW_ISO, level: "warn", text: "item <…> finished" }],
+			unmatchedLogLines: 1,
+		})
+		expect(JSON.stringify(subject.sent[0])).not.toContain("private-console-value")
+		expect(subject.sent[1]).not.toHaveProperty("logLines")
+		expect(subject.sent[1]).not.toHaveProperty("unmatchedLogLines")
+	})
 })
 
 describe("report routing", () => {
@@ -260,6 +296,98 @@ describe("report routing", () => {
 		const subject = fixture("allowed", undefined, "FirstAccount")
 		await flushReporting()
 		expect(subject.sent).toHaveLength(1)
+	})
+
+	it.each(["allowed", "unknown"] as const)("persists synchronously under the %s gate", (state) => {
+		setLogTextsForTests([["item ", " finished"]])
+		startConsoleLineCapture()
+		rememberConsoleLineForTests("warn", ["item", "private-console-value", "finished"], NOW)
+		const subject = fixture(state)
+		reportProblem(
+			{
+				site: "crash",
+				reason: "uncaught_exception",
+				class: "issue",
+				errorText: { stack: "Error: timer failed: privateSeed" },
+			},
+			{ persist: true },
+		)
+
+		expect(readdirSync(subject.pendingDir)).toHaveLength(1)
+		expect(subject.sent).toEqual([])
+		expect(subject.loadDestination).not.toHaveBeenCalled()
+		const pending = takePending(subject.pendingDir, "AccountA", NOW)
+		expect(pending.entries).toEqual([
+			{
+				account: "AccountA",
+				record: {
+					v: 1,
+					at: NOW_ISO,
+					site: "crash",
+					reason: "uncaught_exception",
+					class: "issue",
+					values: {},
+					error: { type: "Error" },
+					facts: facts(),
+					logLines: [{ at: NOW_ISO, level: "warn", text: "item <…> finished" }],
+					unmatchedLogLines: 0,
+				},
+			},
+		])
+		pending.done(true)
+	})
+
+	it("persists two different crashes instead of counting the second as a repeat", () => {
+		const subject = fixture()
+		const first = new TypeError("first")
+		first.stack = "TypeError: first\n    at first (/$bunfs/root/first.js:1:2)"
+		const second = new RangeError("second")
+		second.stack = "RangeError: second\n    at second (/$bunfs/root/second.js:3:4)"
+
+		reportProblem({ site: "crash", reason: "uncaught_exception", class: "issue", error: first }, { persist: true })
+		reportProblem({ site: "crash", reason: "uncaught_exception", class: "issue", error: second }, { persist: true })
+
+		const pending = takePending(subject.pendingDir, "AccountA", NOW)
+		expect(pending.entries).toHaveLength(2)
+		expect(pending.entries.map((entry) => entry.record.error?.frames?.[0]?.filename).sort()).toEqual([
+			"first.js",
+			"second.js",
+		])
+		pending.done(true)
+	})
+
+	it("persists for the next allowed process instead of sending in the crashing process", async () => {
+		const first = fixture()
+		reportProblem({ site: "startup", reason: "failed", class: "issue" }, { persist: true })
+		expect(readdirSync(first.pendingDir)).toHaveLength(1)
+		expect(first.loadDestination).not.toHaveBeenCalled()
+
+		resetReportingForTests()
+		const second = fixture("allowed", first.pendingDir)
+		await sendWaitingReports()
+		expect(second.sent).toHaveLength(1)
+		expect(second.sent[0]).toMatchObject({ site: "startup", reason: "failed" })
+		expect(readdirSync(first.pendingDir)).toEqual([])
+	})
+
+	it("does not persist while denied or disabled", () => {
+		const denied = fixture("denied")
+		reportProblem({ site: "startup", reason: "failed", class: "issue" }, { persist: true })
+		expect(existsSync(denied.pendingDir)).toBe(false)
+
+		resetReportingForTests()
+		const disabled = fixture()
+		disableReporting()
+		reportProblem({ site: "startup", reason: "failed", class: "issue" }, { persist: true })
+		expect(existsSync(disabled.pendingDir)).toBe(false)
+	})
+
+	it("holds persistent reports made before initialization like other reports", async () => {
+		reportProblem({ site: "startup", reason: "failed", class: "issue" }, { persist: true })
+		const subject = fixture()
+		await flushReporting()
+		expect(subject.sent).toHaveLength(1)
+		expect(existsSync(subject.pendingDir)).toBe(false)
 	})
 
 	it("clears only the current account's records when denial is backed by known policy", async () => {
@@ -497,6 +625,7 @@ describe("run counting", () => {
 		["only a handled report", "exited", "handled", false],
 	] as const)("records %s as %s", async (_name, outcome, reportClass, crashed) => {
 		const subject = fixture()
+		markSessionRun()
 		if (reportClass !== undefined) {
 			reportProblem({ site: "model_request", reason: "bad_request", class: reportClass })
 			await flushReporting()
@@ -534,6 +663,157 @@ describe("run counting", () => {
 		const listeners = process.listenerCount("exit")
 		fixture()
 		expect(process.listenerCount("exit")).toBe(listeners)
+	})
+
+	it("does not record an exit without the session-run mark", () => {
+		const subject = fixture()
+		recordRunAtExitForTests()
+		expect(existsSync(subject.runCountsDir)).toBe(false)
+	})
+
+	it("settles a count claim when its request succeeds after the delivery timeout", async () => {
+		const subject = fixture()
+		noteRunEnded(
+			subject.runCountsDir,
+			"AccountA",
+			{ release: "1.2.3", channel: "release", outcome: "exited" },
+			NOW - 25 * hourMs,
+		)
+		const outcome = deferred<boolean>()
+		subject.sendRunCounts.mockReturnValue(outcome.promise)
+
+		await sendWaitingReports(0)
+		outcome.resolve(true)
+		await vi.waitFor(() =>
+			expect(readdirSync(subject.runCountsDir).some((name) => name.endsWith(".claim"))).toBe(false),
+		)
+		await sendWaitingReports()
+		expect(subject.sendRunCounts).toHaveBeenCalledTimes(1)
+	})
+
+	it("settles counts taken after the delivery timeout when their outcome arrives", async () => {
+		const subject = fixture()
+		noteRunEnded(
+			subject.runCountsDir,
+			"AccountA",
+			{ release: "1.2.3", channel: "release", outcome: "exited" },
+			NOW - 25 * hourMs,
+		)
+		const loaded = deferred<ReportDestination>()
+		const outcome = deferred<boolean>()
+		subject.loadDestination.mockReturnValue(loaded.promise)
+		subject.sendRunCounts.mockReturnValue(outcome.promise)
+
+		await sendWaitingReports(0)
+		loaded.resolve(subject.destination)
+		await vi.waitFor(() => expect(subject.sendRunCounts).toHaveBeenCalledOnce())
+		outcome.resolve(true)
+		await vi.waitFor(() =>
+			expect(readdirSync(subject.runCountsDir).some((name) => name.endsWith(".claim"))).toBe(false),
+		)
+	})
+
+	it("does not restore successful counts when a report on the destination fails", async () => {
+		const directory = temporaryDirectory("reporting-independent-count-outcome-")
+		const pendingDir = join(directory, "pending-reports")
+		appendPending(pendingDir, [{ account: "AccountA", record: problemRecord() }], NOW)
+		const subject = fixture("allowed", pendingDir)
+		noteRunEnded(
+			subject.runCountsDir,
+			"AccountA",
+			{ release: "1.2.3", channel: "release", outcome: "exited" },
+			NOW - hourMs,
+		)
+		subject.flush.mockResolvedValue(false)
+
+		await sendWaitingReports()
+		expect(readdirSync(subject.runCountsDir).filter((name) => name.endsWith(".json"))).toEqual([])
+	})
+
+	it("restores counts when their own request fails and retries at the next allowed delivery", async () => {
+		const subject = fixture()
+		noteRunEnded(
+			subject.runCountsDir,
+			"AccountA",
+			{ release: "1.2.3", channel: "release", outcome: "errored" },
+			NOW - 25 * hourMs,
+		)
+		subject.sendRunCounts.mockResolvedValueOnce(false)
+
+		await sendWaitingReports()
+		expect(readdirSync(subject.runCountsDir).some((name) => name.endsWith(".json"))).toBe(true)
+		subject.advance(24 * hourMs + 60_000)
+		await sendWaitingReports()
+		expect(subject.sendRunCounts).toHaveBeenCalledTimes(2)
+		expect(readdirSync(subject.runCountsDir).some((name) => name.endsWith(".json"))).toBe(false)
+	})
+
+	it("attempts a failing counts-only delivery at most once a day", async () => {
+		const subject = fixture()
+		noteRunEnded(
+			subject.runCountsDir,
+			"AccountA",
+			{ release: "1.2.3", channel: "release", outcome: "exited" },
+			NOW - 25 * hourMs,
+		)
+		subject.sendRunCounts.mockResolvedValue(false)
+
+		await sendWaitingReports()
+		await sendWaitingReports()
+		await sendWaitingReports()
+		expect(subject.sendRunCounts).toHaveBeenCalledTimes(1)
+		subject.advance(24 * hourMs + 60_000)
+		await sendWaitingReports()
+		expect(subject.sendRunCounts).toHaveBeenCalledTimes(2)
+	})
+
+	it("does not flush at exit for counts alone but still flushes reports", async () => {
+		const countsOnly = fixture()
+		noteRunEnded(
+			countsOnly.runCountsDir,
+			"AccountA",
+			{ release: "1.2.3", channel: "release", outcome: "exited" },
+			NOW - 25 * hourMs,
+		)
+		const firstOutcome = deferred<boolean>()
+		countsOnly.sendRunCounts.mockReturnValue(firstOutcome.promise)
+		void sendWaitingReports()
+		await vi.waitFor(() => expect(countsOnly.sendRunCounts).toHaveBeenCalledOnce())
+
+		await expect(flushReporting()).resolves.toBe(true)
+		expect(countsOnly.flush).not.toHaveBeenCalled()
+		firstOutcome.resolve(true)
+
+		resetReportingForTests()
+		const withReport = fixture()
+		noteRunEnded(
+			withReport.runCountsDir,
+			"AccountA",
+			{ release: "1.2.3", channel: "release", outcome: "exited" },
+			NOW - 25 * hourMs,
+		)
+		const secondOutcome = deferred<boolean>()
+		withReport.sendRunCounts.mockReturnValue(secondOutcome.promise)
+		void sendWaitingReports()
+		reportProblem({ site: "model_request", reason: "bad_request", class: "issue" })
+		await expect(flushReporting()).resolves.toBe(true)
+		expect(withReport.flush).toHaveBeenCalled()
+		secondOutcome.resolve(true)
+	})
+
+	it("deletes only the denied account's run-count files", () => {
+		const subject = fixture("unknown")
+		for (const account of ["AccountA", "AccountB"]) {
+			noteRunEnded(subject.runCountsDir, account, { release: "1.2.3", channel: "release", outcome: "exited" }, NOW)
+		}
+		subject.setPolicyKnown(true)
+		subject.setState("denied")
+
+		const files = readdirSync(subject.runCountsDir)
+		expect(files).toHaveLength(1)
+		expect(JSON.parse(readFileSync(join(subject.runCountsDir, files[0]), "utf8"))).toMatchObject({
+			account: "AccountB",
+		})
 	})
 
 	it("sends a complete bucket with a waiting report and deletes it after a successful flush", async () => {
@@ -603,25 +883,7 @@ describe("run counting", () => {
 				},
 			],
 		])
-		expect(readdirSync(subject.runCountsDir)).toEqual([])
-	})
-
-	it("restores count files after a failed delivery", async () => {
-		const subject = fixture()
-		noteRunEnded(
-			subject.runCountsDir,
-			"AccountA",
-			{ release: "1.2.3", channel: "release", outcome: "errored" },
-			NOW - 25 * hourMs,
-		)
-		subject.flush.mockResolvedValueOnce(false)
-
-		await sendWaitingReports()
-		expect(readdirSync(subject.runCountsDir)).toHaveLength(1)
-		expect(readdirSync(subject.runCountsDir)[0]).toMatch(/\.json$/)
-		await sendWaitingReports()
-		expect(subject.sentCounts).toHaveLength(2)
-		expect(readdirSync(subject.runCountsDir)).toEqual([])
+		expect(readdirSync(subject.runCountsDir)).toEqual(["AccountA.counts-attempt"])
 	})
 })
 
@@ -754,6 +1016,77 @@ describe("session deduplication and rate limits", () => {
 		expect(droppedReportCounts().rateLimited).toBe(1)
 	})
 
+	it("flushes repeats from the shared bucket for problems without a session", async () => {
+		const subject = fixture()
+		for (let index = 0; index < 3; index++) {
+			reportProblem({
+				site: "extension_load",
+				reason: "failed",
+				class: "issue",
+				values: { extension: "example" },
+			})
+		}
+
+		await flushReporting()
+
+		expect(subject.sent).toHaveLength(2)
+		expect(subject.sent[1]).toMatchObject({
+			site: "extension_load",
+			reason: "failed",
+			class: "handled",
+			values: { extension: "example" },
+			repeatCount: 2,
+		})
+	})
+
+	it("deduplicates extension errors by their declared extension and event values", async () => {
+		const subject = fixture()
+		for (const values of [
+			{ extension: "first", event: "message_end" },
+			{ extension: "first", event: "message_end" },
+			{ extension: "second", event: "message_end" },
+			{ extension: "first", event: "agent_end" },
+		] as const) {
+			reportProblem({
+				sessionId: session(1),
+				site: "extension_error",
+				reason: "handler_failed",
+				class: "issue",
+				values,
+			})
+		}
+		await flushReporting()
+		expect(subject.sent).toHaveLength(3)
+		expect(subject.sent.map((record) => record.values)).toEqual([
+			{ extension: "first", event: "message_end" },
+			{ extension: "second", event: "message_end" },
+			{ extension: "first", event: "agent_end" },
+		])
+		endReportingSession(session(1))
+		await flushReporting()
+		expect(subject.sent).toHaveLength(4)
+		expect(subject.sent[3]).toMatchObject({
+			values: { extension: "first", event: "message_end" },
+			repeatCount: 1,
+		})
+	})
+
+	it("keeps the cap of 20 distinct report keys per session", async () => {
+		const subject = fixture()
+		for (let index = 0; index < 21; index++) {
+			reportProblem({
+				sessionId: session(1),
+				site: "extension_load",
+				reason: "failed",
+				class: "issue",
+				values: { extension: `extension-${index}` },
+			})
+		}
+		await flushReporting()
+		expect(subject.sent).toHaveLength(20)
+		expect(droppedReportCounts().overCap).toBe(1)
+	})
+
 	it("retains at most 50 records before initialization", async () => {
 		for (let index = 0; index < 60; index++) {
 			reportProblem({ sessionId: session(index + 1), site: "model_request", reason: "bad_request", class: "issue" })
@@ -804,6 +1137,25 @@ describe("content safety and failure containment", () => {
 			await flushReporting()
 			const raw = JSON.stringify(subject.sent)
 			expect(raw).not.toContain(seed)
+		}
+	})
+
+	it("does not send seeded content from upstream error text", async () => {
+		for (const [index, { seed, message }] of seeds.entries()) {
+			resetReportingForTests()
+			const subject = fixture()
+			reportProblem({
+				sessionId: session(index + 1),
+				site: "extension_error",
+				reason: "handler_failed",
+				class: "issue",
+				values: { extension: "third_party", event: "message_end" },
+				errorText: {
+					stack: `Error: ${message}\n    at fn (/Users/reporting/core/file${index}.ts:1:2)`,
+				},
+			})
+			await flushReporting()
+			expect(JSON.stringify(subject.sent)).not.toContain(seed)
 		}
 	})
 

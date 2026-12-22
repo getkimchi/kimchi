@@ -35,6 +35,7 @@ import { createAutoModelRoutingExtension } from "../../auto-model/index.js"
 import { getEffectiveModel } from "../../auto-model/state.js"
 import { DAP_ENTRY_TOOL_NAMES, DAP_SESSION_TOOL_NAMES } from "../../dap/tools.js"
 import dapExtension from "../../dap.js"
+import { nameExtensions } from "../../extension-names.js"
 import infrastructureBreakerExtension from "../../infrastructure-breaker.js"
 import codexCorrelationExtension from "../../login/codex-correlation-extension.js"
 import { createKimchiMcpAdapterExtension } from "../../mcp/index.js"
@@ -737,6 +738,7 @@ ${skillLines}`
 	// event bus, leaving orphaned duplicate copies whose bus subscriptions
 	// duplicated channel events (e.g. 2× subagent.bash_clamped telemetry).
 	const settingsManager = createSubagentSettingsManager(configurationCwd, agentDir)
+	const namedExtensionFactories = nameExtensions(extensionFactories)
 	const loader = new SubagentResourceLoader({
 		cwd: effectiveCwd,
 		agentDir,
@@ -749,7 +751,7 @@ ${skillLines}`
 		noContextFiles: true,
 		readSystemPrompt: () => systemPrompt,
 		appendSystemPromptOverride: () => [],
-		extensionFactories,
+		extensionFactories: namedExtensionFactories,
 	})
 	await loader.reload()
 	const workerGateLoadError = loader
@@ -1242,19 +1244,22 @@ export function buildInlineExtensionFactories(deps: InlineExtensionFactoryDeps):
 	// equals the requested id).
 	const autoExtensionFactories: InlineExtension[] = isAutoRoutedModel(deps.model)
 		? [
-				createAutoModelRoutingExtension(),
-				(pi) => {
-					pi.on("before_agent_start", (_event, childCtx) => {
-						const effectiveModel = getEffectiveModel(childCtx)
-						const rebuilt = deps.buildSystemPrompt(pi.getActiveTools(), effectiveModel?.id)
-						deps.onSystemPrompt?.(rebuilt)
-						return { systemPrompt: rebuilt }
-					})
+				{ name: "auto-model-routing", factory: createAutoModelRoutingExtension() },
+				{
+					name: "auto-system-prompt",
+					factory: (pi) => {
+						pi.on("before_agent_start", (_event, childCtx) => {
+							const effectiveModel = getEffectiveModel(childCtx)
+							const rebuilt = deps.buildSystemPrompt(pi.getActiveTools(), effectiveModel?.id)
+							deps.onSystemPrompt?.(rebuilt)
+							return { systemPrompt: rebuilt }
+						})
+					},
 				},
 			]
 		: []
 	const extensionFactories: InlineExtension[] = [
-		telemetryExtension(readEffectiveTelemetryConfig()),
+		{ name: "telemetry", factory: telemetryExtension(readEffectiveTelemetryConfig()) },
 		...(deps.memoryOverrideSessionManager &&
 		(Array.isArray(deps.effectiveExtensions) ? deps.effectiveExtensions.length > 0 : deps.effectiveExtensions) &&
 		memoryProcessEnabled() &&
@@ -1262,13 +1267,18 @@ export function buildInlineExtensionFactories(deps: InlineExtensionFactoryDeps):
 			? [createMemoryExtension({ overrideSessionKey: deps.memoryOverrideSessionManager })]
 			: []),
 		...(deps.costPerPrEnabled
-			? [createWorkAttributionExtension(deps.inheritedWorkId ?? null, deps.inheritedSegment)]
+			? [
+					{
+						name: "work-attribution",
+						factory: createWorkAttributionExtension(deps.inheritedWorkId ?? null, deps.inheritedSegment),
+					},
+				]
 			: []),
 		requestTimingExtension,
-		createReportTrailExtension({ subagent: true }),
-		createModelFailureReportingExtension({ subagent: true }),
+		{ name: "report-trail", factory: createReportTrailExtension({ subagent: true }) },
+		{ name: "model-failure-reporting", factory: createModelFailureReportingExtension({ subagent: true }) },
 		...autoExtensionFactories,
-		createResponseRecoveryExtension({ headlessNotices: "suppress" }),
+		{ name: "response-recovery", factory: createResponseRecoveryExtension({ headlessNotices: "suppress" }) },
 		bashExtension,
 		infrastructureBreakerExtension,
 		codexCorrelationExtension,
@@ -1295,21 +1305,22 @@ export function buildInlineExtensionFactories(deps: InlineExtensionFactoryDeps):
 		// Headless children: drop config warnings (no UI; console output is noise
 		// in the parent process) and use lazy gateway discovery so a subagent
 		// never retains an eager gateway connection.
-		extensionFactories.push(
-			createKimchiMcpAdapterExtension({
+		extensionFactories.push({
+			name: "mcp-adapter",
+			factory: createKimchiMcpAdapterExtension({
 				cwd: deps.effectiveCwd,
 				suppressWarnings: true,
 				lazyGatewayConnect: true,
 				parentSessionId: deps.parentSessionId,
 			}),
-		)
+		})
 	}
 	// The caller constructs this before loader initialization so a load failure
 	// cannot be swallowed into an unchecked child. Isolation never disables the gate.
 	extensionFactories.push({ name: WORKER_PERMISSIONS_EXTENSION_NAME, factory: deps.workerPermissionsExtension })
 	// Last, matching the main list. It adds no tools, so the gate still sees every tool provider.
 	extensionFactories.push(perfExtension)
-	return extensionFactories
+	return nameExtensions(extensionFactories)
 }
 
 /**
