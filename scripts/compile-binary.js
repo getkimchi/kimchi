@@ -15,7 +15,11 @@ import { readdir, readFile, unlink } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
-import { collectFixedErrorMessagesFromTree, collectSourceFilePaths } from "./fixed-error-messages.js"
+import {
+	collectConsoleLogTextsFromTree,
+	collectFixedErrorMessagesFromTree,
+	collectSourceFilePaths,
+} from "./fixed-error-messages.js"
 import { parseSentryDsn } from "./sentry-dsn.js"
 
 let dsn
@@ -32,10 +36,12 @@ console.log(
 const sourceDir = fileURLToPath(new URL("../src", import.meta.url))
 let fixedErrorMessages
 let sourceFiles
+let consoleLogTexts
 try {
-	;[fixedErrorMessages, sourceFiles] = await Promise.all([
+	;[fixedErrorMessages, sourceFiles, consoleLogTexts] = await Promise.all([
 		collectFixedErrorMessagesFromTree(sourceDir),
 		collectSourceFilePaths(sourceDir),
+		collectConsoleLogTextsFromTree(sourceDir),
 	])
 } catch (error) {
 	console.error(error)
@@ -43,6 +49,7 @@ try {
 }
 console.log(`[build] error reporting: ${fixedErrorMessages.length} fixed error messages`)
 console.log(`[build] error reporting: ${sourceFiles.length} source files`)
+console.log(`[build] error reporting: ${consoleLogTexts.length} console log texts`)
 
 // Local builds must embed a Bun that satisfies the declared engine: older
 // runtimes have known fs.watch bugs (fd leaks, per-path watch registration
@@ -105,6 +112,7 @@ const result = await Bun.build({
 		__KIMCHI_SENTRY_DSN__: JSON.stringify(dsn ?? ""),
 		__KIMCHI_FIXED_ERROR_MESSAGES__: JSON.stringify(fixedErrorMessages),
 		__KIMCHI_SOURCE_FILES__: JSON.stringify(sourceFiles),
+		__KIMCHI_LOG_TEXTS__: JSON.stringify(consoleLogTexts),
 	},
 	plugins: [embedPhotonWasm],
 	compile: {

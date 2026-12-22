@@ -66,6 +66,7 @@ export interface AcpFixture {
 	/** The initialize() response captured at connection setup, so tests can assert negotiated agent capabilities without a second initialization call. */
 	initializeResponse: acp.InitializeResponse
 	mcp?: McpFixture
+	readStderr(): string
 	/**
 	 * Resolve on process exit. Pass `{ signal }` to abort the wait — used by
 	 * `stop()` so a SIGKILL doesn't hang the teardown on the exit promise.
@@ -81,6 +82,8 @@ export interface AcpMcpFixture extends AcpFixture {
 export interface AcpFixtureOptions {
 	/** Enable telemetry against the fixture server, never a shared ingest endpoint. */
 	telemetry?: boolean
+	/** Capture and forward child stderr for tests that assert fatal error output. */
+	captureStderr?: boolean
 	account?: Parameters<typeof startFakeOpenAiServer>[0]["account"]
 	billingRows?: Parameters<typeof startFakeOpenAiServer>[0]["billingRows"]
 	/** Seed expiring canonical OAuth credentials and serve their fake replacement. */
@@ -557,8 +560,9 @@ export async function startAcpFixture(options: StartAcpFixtureOptions): Promise<
 		}
 
 		const modelArgs = defaultModel === undefined ? ["--model", configuredModels[0].slug] : []
+		let stderr = ""
 		proc = spawn(BINARY_PATH, ["--mode", "acp", ...modelArgs, ...extraArgs], {
-			stdio: ["pipe", "pipe", "inherit"],
+			stdio: ["pipe", "pipe", options.captureStderr ? "pipe" : "inherit"],
 			env: {
 				...process.env,
 				KIMCHI_BASE_URL: "",
@@ -594,6 +598,10 @@ export async function startAcpFixture(options: StartAcpFixtureOptions): Promise<
 		proc.on("error", (e) => {
 			process.stderr.write(`[acp-e2e] spawn error: ${e}\n`)
 			abort.abort()
+		})
+		proc.stderr?.on("data", (chunk: Buffer) => {
+			stderr += chunk.toString("utf8")
+			process.stderr.write(chunk)
 		})
 
 		// biome-ignore lint/style/noNonNullAssertion: defined at this point
@@ -667,6 +675,7 @@ export async function startAcpFixture(options: StartAcpFixtureOptions): Promise<
 			client,
 			initializeResponse: initResult,
 			mcp,
+			readStderr: () => stderr,
 			waitForExit,
 			async stop() {
 				abort.abort()

@@ -4,6 +4,8 @@ import { defaultAgentDir } from "../agent-dir.js"
 import { classifyVersion } from "../extensions/build-info.js"
 import { readE2eSeam } from "../extensions/e2e-seam.js"
 import { getOrgPolicyStatus } from "../org-policy.js"
+import { startConsoleLineCapture } from "./console-lines.js"
+import { type CrashInteractiveModeClass, installCrashHooks } from "./crash-hooks.js"
 import { SENTRY_DSN } from "./dsn.js"
 import { createReportingGate } from "./gate.js"
 import { cleanClientName, cleanSystemFacts, type RunMode, type SystemFacts } from "./record.js"
@@ -47,8 +49,10 @@ export function startReporting(options: {
 	runMode: RunMode
 	version: string
 	clientName: () => string | undefined
+	interactiveMode?: CrashInteractiveModeClass
 }): void {
 	try {
+		installCrashHooks({ interactiveMode: options.interactiveMode })
 		const sinkPath = readE2eSeam("KIMCHI_E2E_REPORT_SINK")
 		const classified = classifyVersion(options.version)
 		const channel = options.version === "0.0.0" ? "dev" : classified.channel
@@ -57,6 +61,7 @@ export function startReporting(options: {
 			disableReporting()
 			return
 		}
+		startConsoleLineCapture()
 		initReporting({
 			gate: createReportingGate({ clientName: options.clientName }),
 			facts: () => {

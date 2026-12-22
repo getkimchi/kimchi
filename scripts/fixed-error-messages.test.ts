@@ -4,12 +4,15 @@ import { basename, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterEach, describe, expect, it } from "vitest"
 import {
+	collectConsoleLogTexts,
+	collectConsoleLogTextsFromTree,
 	collectFixedErrorMessages,
 	collectFixedErrorMessagesFromTree,
 	collectSourceFilePaths,
 } from "./fixed-error-messages.js"
 
 const directories: string[] = []
+const TEMPLATE_OPEN = "${"
 
 function temporaryDirectory(): string {
 	const directory = mkdtempSync(join(tmpdir(), "fixed-error-messages-"))
@@ -77,6 +80,50 @@ describe("collectFixedErrorMessagesFromTree", () => {
 			expect(message.length).toBeGreaterThan(0)
 			expect(message.length).toBeLessThanOrEqual(200)
 			expect(message).not.toMatch(/[\r\n\u2028\u2029]/)
+		}
+	})
+})
+
+describe("collectConsoleLogTexts", () => {
+	it("collects exact fixed parts for literals, templates, substitutions, and extra arguments", () => {
+		const source = [
+			'console.log("literal log message")',
+			"console.info(`template log message`)",
+			`console.warn(\`[memory] ${TEMPLATE_OPEN}name} timed out after ${TEMPLATE_OPEN}ms}ms\`)`,
+			'console.error("operation failed", detail)',
+			'console.debug("item %s failed", item)',
+			'console.error("operation %s failed", kind, error)',
+			`console.log(\`tiny ${TEMPLATE_OPEN}value}\`)`,
+			`console.warn("${"x".repeat(401)}")`,
+			"console.log(dynamicMessage)",
+			`logger.log(\`not console ${TEMPLATE_OPEN}value}\`)`,
+		].join("\n")
+		expect(collectConsoleLogTexts(source, "fixture.ts")).toEqual([
+			["literal log message"],
+			["template log message"],
+			["[memory] ", " timed out after ", "ms"],
+			["operation failed", ""],
+			["item ", " failed"],
+			["operation ", " failed", ""],
+		])
+	})
+
+	it("skips test files and support directories and validates the real source list", async () => {
+		const root = temporaryDirectory()
+		const shadowedConsole = `const console = localConsole; console.warn(\`private test text ${TEMPLATE_OPEN}value}\`)`
+		writeFileSync(join(root, "kept.ts"), shadowedConsole)
+		writeFileSync(join(root, "ignored.test.ts"), shadowedConsole)
+		mkdirSync(join(root, "__mocks__"))
+		writeFileSync(join(root, "__mocks__", "ignored.ts"), 'console.error("mock failure text")')
+		await expect(collectConsoleLogTextsFromTree(root)).resolves.toEqual([["private test text ", ""]])
+
+		const sourceDir = fileURLToPath(new URL("../src", import.meta.url))
+		const texts = await collectConsoleLogTextsFromTree(sourceDir)
+		expect(texts.length).toBeGreaterThan(10)
+		for (const parts of texts) {
+			const fixed = parts.join("")
+			expect(fixed.match(/[A-Za-z]/g)?.length ?? 0).toBeGreaterThanOrEqual(8)
+			expect(fixed.length).toBeLessThanOrEqual(400)
 		}
 	})
 })
