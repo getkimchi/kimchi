@@ -195,14 +195,20 @@ function channelFailures(channels: object | undefined): ReconciliationChannelFai
 	return failures.length ? failures : undefined
 }
 
-/** True when every failed channel carries one shared error: the pass failed as a whole. */
+/**
+ * True when the worker failed the pass as a whole: it stamps one error on every requested channel,
+ * including the local files channel a network outage cannot fail. Network channels sharing one
+ * transport error while files succeeded or was not requested are separate failures.
+ */
 function passLevelFailure(channels: object | undefined): boolean {
-	if (!channels) return false
-	const errors = Object.values(channels)
-		.map((value) => value as { outcome?: unknown; error?: unknown } | undefined)
-		.filter((outcome) => outcome?.outcome === "failed")
-		.map((outcome) => (typeof outcome?.error === "string" ? outcome.error : undefined))
-	return errors.length > 1 && errors.every((error) => error === errors[0])
+	if (!channels || !("files" in channels)) return false
+	const outcomes = Object.values(channels).map((value) => value as { outcome?: unknown; error?: unknown } | undefined)
+	const error = outcomes[0]?.error
+	return (
+		outcomes.length > 1 &&
+		typeof error === "string" &&
+		outcomes.every((outcome) => outcome?.outcome === "failed" && outcome.error === error)
+	)
 }
 
 /** The grant failed because another process held the ledger writer for the whole bounded wait. */

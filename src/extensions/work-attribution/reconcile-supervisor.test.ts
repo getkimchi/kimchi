@@ -1555,6 +1555,27 @@ describe("worker mode", () => {
 		])
 	})
 
+	it.each([
+		["files succeeded", { files: { outcome: "ok" as const } }],
+		["files was not requested", {}],
+	])("reports a pull-request failure sharing a network error with reporting when %s", async (_, extra) => {
+		enableWorker()
+		const error = "fetch failed"
+		workerResult = {
+			outcome: "failed",
+			channels: {
+				...extra,
+				pullRequests: { outcome: "failed", error },
+				reporting: { outcome: "failed", error },
+			},
+		}
+		const releases = trackPassReleases()
+		const onError = vi.fn()
+		stops.push(subscribePullRequestReconciliation({ onPullRequest: () => {}, onError }))
+		await vi.waitFor(() => expect(onError).toHaveBeenCalledExactlyOnceWith(new Error(error)))
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+	})
+
 	it("attributes a folded continuation failure to its own channel", async () => {
 		enableWorker()
 		const error = "Work continuation reconciliation time limit exceeded"
