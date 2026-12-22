@@ -57,7 +57,13 @@ function lastTrustUpdate(fixture: AcpFixture, sessionId: string) {
 		(n) => n.method === PROJECT_TRUST_UPDATE && (n.params as { sessionId?: string }).sessionId === sessionId,
 	)
 	return updates[updates.length - 1]?.params as
-		| { sessionId: string; trusted: boolean; persisted: boolean; ignored: boolean; blocked: string[] }
+		| {
+				sessionId: string
+				trusted: boolean
+				hasPersistedDecision: boolean
+				hasSessionDecision: boolean
+				blocked: string[]
+		  }
 		| undefined
 }
 
@@ -152,7 +158,7 @@ describe("ACP integration — project trust surfacing", () => {
 				() => lastTrustUpdate(fixture, sessionId),
 				(u) => u !== undefined,
 			)
-			expect(untrusted).toMatchObject({ trusted: false, persisted: false, ignored: false })
+			expect(untrusted).toMatchObject({ trusted: false, hasPersistedDecision: false, hasSessionDecision: false })
 			expect(untrusted?.blocked).toContain("skills")
 
 			// 2. The palette omits the gated project skill while untrusted.
@@ -164,7 +170,7 @@ describe("ACP integration — project trust surfacing", () => {
 
 			// 3. The client answers the survey; trust lands and is persisted.
 			const result = await fixture.conn.request(SET_PROJECT_TRUST, { sessionId, decision: "trust" })
-			expect(result).toEqual({ trusted: true, persisted: true, ignored: true, blocked: [] })
+			expect(result).toEqual({ trusted: true, hasPersistedDecision: true, hasSessionDecision: true, blocked: [] })
 
 			// 4. The palette refreshes live — no session restart.
 			await waitFor(
@@ -185,9 +191,9 @@ describe("ACP integration — project trust surfacing", () => {
 			// 5. A fresh push reports trusted with nothing blocked.
 			const trusted = await waitFor(
 				() => lastTrustUpdate(fixture, sessionId),
-				(u) => u?.trusted === true && u.ignored,
+				(u) => u?.trusted === true && u.hasSessionDecision,
 			)
-			expect(trusted).toMatchObject({ persisted: true, ignored: true })
+			expect(trusted).toMatchObject({ hasPersistedDecision: true, hasSessionDecision: true })
 
 			// 6. The decision was persisted for future sessions.
 			const trustPath = join(fixture.homeDir, ".config", "kimchi", "harness", "trust.json")
@@ -201,7 +207,12 @@ describe("ACP integration — project trust surfacing", () => {
 				sessionId,
 				decision: "deny_persist",
 			})
-			expect(denyResult).toEqual({ trusted: false, persisted: true, ignored: true, blocked: ["skills"] })
+			expect(denyResult).toEqual({
+				trusted: false,
+				hasPersistedDecision: true,
+				hasSessionDecision: true,
+				blocked: ["skills"],
+			})
 			await waitFor(
 				() => commandNames(fixture, sessionId),
 				(names) => !names.includes("skill:e2e-gated-skill"),
@@ -216,7 +227,7 @@ describe("ACP integration — project trust surfacing", () => {
 				() => lastTrustUpdate(fixture, secondSession),
 				(u) => u !== undefined,
 			)
-			expect(second).toMatchObject({ trusted: false, persisted: true, ignored: false })
+			expect(second).toMatchObject({ trusted: false, hasPersistedDecision: true, hasSessionDecision: false })
 			expect(second?.blocked).toContain("skills")
 		},
 		STARTUP_TIMEOUT_MS + WAIT_MS,
@@ -250,14 +261,23 @@ describe("ACP integration — project trust surfacing", () => {
 			await expect(fixture.conn.request(SET_PROJECT_TRUST, { sessionId, decision: "maybe" })).rejects.toThrow()
 
 			// State unchanged: still untrusted, no decision persisted.
-			expect(lastTrustUpdate(fixture, sessionId)).toMatchObject({ trusted: false, persisted: false, ignored: false })
+			expect(lastTrustUpdate(fixture, sessionId)).toMatchObject({
+				trusted: false,
+				hasPersistedDecision: false,
+				hasSessionDecision: false,
+			})
 			const trustPath = join(fixture.homeDir, ".config", "kimchi", "harness", "trust.json")
 			expect(existsSync(trustPath)).toBe(false)
 
 			// A plain deny is in-memory only: the session is refused, but nothing
 			// is written to the trust store.
 			const denyResult = await fixture.conn.request(SET_PROJECT_TRUST, { sessionId, decision: "deny" })
-			expect(denyResult).toEqual({ trusted: false, persisted: false, ignored: true, blocked: ["skills"] })
+			expect(denyResult).toEqual({
+				trusted: false,
+				hasPersistedDecision: false,
+				hasSessionDecision: true,
+				blocked: ["skills"],
+			})
 			expect(existsSync(trustPath)).toBe(false)
 
 			// trust_session is the mirror: the gate opens live (skills load) but
@@ -266,7 +286,12 @@ describe("ACP integration — project trust surfacing", () => {
 				sessionId,
 				decision: "trust_session",
 			})
-			expect(sessionResult).toEqual({ trusted: true, persisted: false, ignored: true, blocked: [] })
+			expect(sessionResult).toEqual({
+				trusted: true,
+				hasPersistedDecision: false,
+				hasSessionDecision: true,
+				blocked: [],
+			})
 			expect(existsSync(trustPath)).toBe(false)
 			await waitFor(
 				() => commandNames(fixture, sessionId),
@@ -277,7 +302,7 @@ describe("ACP integration — project trust surfacing", () => {
 				() => lastTrustUpdate(fixture, followUpSession),
 				(u) => u !== undefined,
 			)
-			expect(followUp).toMatchObject({ trusted: false, persisted: false, ignored: false })
+			expect(followUp).toMatchObject({ trusted: false, hasPersistedDecision: false, hasSessionDecision: false })
 
 			// trust_parent mirrors the TUI's "Trust parent folder" option: the
 			// grant lands on the parent, the cwd's own entry is cleared, and
@@ -297,7 +322,7 @@ describe("ACP integration — project trust surfacing", () => {
 				sessionId: sessionA,
 				decision: "trust_parent",
 			})
-			expect(parentResult).toEqual({ trusted: true, persisted: true, ignored: true, blocked: [] })
+			expect(parentResult).toEqual({ trusted: true, hasPersistedDecision: true, hasSessionDecision: true, blocked: [] })
 			await waitFor(
 				() => lastTrustUpdate(fixture, sessionA),
 				(u) => u?.trusted === true,
@@ -320,7 +345,7 @@ describe("ACP integration — project trust surfacing", () => {
 				() => lastTrustUpdate(fixture, sessionB),
 				(u) => u !== undefined,
 			)
-			expect(trustedB).toMatchObject({ trusted: true, persisted: true, ignored: false })
+			expect(trustedB).toMatchObject({ trusted: true, hasPersistedDecision: true, hasSessionDecision: false })
 			expect(trustedB?.blocked).toEqual([])
 			await waitFor(
 				() => commandNames(fixture, sessionB),
@@ -364,8 +389,8 @@ describe("ACP integration — project trust surfacing", () => {
 			expect(update).toMatchObject({
 				sessionId,
 				trusted: false,
-				persisted: false,
-				ignored: false,
+				hasPersistedDecision: false,
+				hasSessionDecision: false,
 				blocked: ["skills"],
 			})
 		},
@@ -388,7 +413,7 @@ describe("ACP integration — project trust surfacing", () => {
 			expect(existsSync(sentinel)).toBe(false)
 
 			const result = await fixture.conn.request(SET_PROJECT_TRUST, { sessionId, decision: "trust" })
-			expect(result).toEqual({ trusted: true, persisted: true, ignored: true, blocked: [] })
+			expect(result).toEqual({ trusted: true, hasPersistedDecision: true, hasSessionDecision: true, blocked: [] })
 			await waitFor(
 				() => existsSync(sentinel),
 				(exists) => exists,
@@ -479,7 +504,7 @@ describe("ACP integration — project trust surfacing", () => {
 				sessionId,
 				decision: "deny_persist",
 			})
-			expect(result).toEqual({ trusted: false, persisted: true, ignored: true, blocked: [] })
+			expect(result).toEqual({ trusted: false, hasPersistedDecision: true, hasSessionDecision: true, blocked: [] })
 			await waitFor(
 				() => processExists(pid),
 				(alive) => !alive,

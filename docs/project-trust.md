@@ -114,8 +114,8 @@ or load and after trust changes. Its payload is:
 {
   "sessionId": "...",
   "trusted": false,
-  "persisted": false,
-  "ignored": false,
+  "hasPersistedDecision": false,
+  "hasSessionDecision": false,
   "blocked": ["skills", "project_config", "pi_settings"]
 }
 ```
@@ -124,19 +124,27 @@ The agent advertises `projectTrust: true` in
 `agentCapabilities._meta["kimchi.dev"]`; clients that recognize it use the
 full trust schema.
 
-`persisted` reports only persisted `ProjectTrustStore` state, using the same
-nearest-wins ancestor resolution as the session gate. It therefore remains
-true for both persisted grants and persisted denials, including decisions
-inherited from an ancestor. `ignored` is live `SessionRecord` state: it
-starts false for every new or loaded session and becomes true only after an
-accepted `_kimchi.dev/set_project_trust` decision. It is never persisted, so a
-new live session starts with `ignored` false even when `persisted` is true.
+`hasPersistedDecision` reports only persisted `ProjectTrustStore` state, using
+the same nearest-wins ancestor resolution as the session gate. It is true when
+any governing entry exists — a grant or a denial, direct or inherited from an
+ancestor. It does **not** mean the current `trusted` value is the one
+persisted. `hasSessionDecision` is live `SessionRecord` state: it starts false
+for every new or loaded session and becomes true only after an accepted
+`_kimchi.dev/set_project_trust` decision. It is never persisted, so a new live
+session starts with `hasSessionDecision` false even when
+`hasPersistedDecision` is true.
 
-Session-only `trust_session` and `deny` decisions set `ignored` without
-creating a persisted entry or otherwise changing `persisted`. Notifications
-for other affected sessions preserve each session's own `ignored` value. The
+Session-only `trust_session` and `deny` decisions set `hasSessionDecision`
+without creating a persisted entry or otherwise changing
+`hasPersistedDecision`. Notifications for other affected sessions preserve
+each session's own `hasSessionDecision` value. The
 `_kimchi.dev/set_project_trust` response contains the same `trusted`,
-`persisted`, `ignored`, and `blocked` fields, without `sessionId`.
+`hasPersistedDecision`, `hasSessionDecision`, and `blocked` fields, without
+`sessionId`.
+
+The sessionless `_kimchi.dev/get_path_trust` / `_kimchi.dev/set_path_trust`
+methods predate this payload and keep their original `decided` field name for
+wire compatibility; it has the same meaning as `hasPersistedDecision`.
 
 Every decision requires a readable, lockable trust store, including
 session-only decisions. A damaged store must be repaired before trust state

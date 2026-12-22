@@ -60,8 +60,9 @@ export type SessionRecord = {
 	// paths (pre-write reads for per-turn diffs).
 	cwd: string
 	/**
-	 * Whether this live record accepted a `_kimchi.dev/set_project_trust` answer.
-	 * Deliberately not persisted: new and loaded records start unanswered.
+	 * Whether this live record accepted a `_kimchi.dev/set_project_trust` answer
+	 * (surfaced on the wire as `hasSessionDecision`). Deliberately not persisted:
+	 * new and loaded records start unanswered.
 	 */
 	projectTrustAnswered: boolean
 	/**

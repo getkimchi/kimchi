@@ -96,44 +96,44 @@ describe("buildProjectTrustUpdate", () => {
 		resetProjectScopeTrustForTests()
 	})
 
-	it("reports unpersisted and unignored when no persisted or live decision exists", () => {
+	it("reports no persisted or session decision when neither exists", () => {
 		mkdirSync(join(dir, ".kimchi", "skills"), { recursive: true })
 		expect(buildProjectTrustUpdate("s1", { cwd: dir, projectTrustAnswered: false }, store)).toEqual({
 			sessionId: "s1",
 			trusted: false,
-			persisted: false,
-			ignored: false,
+			hasPersistedDecision: false,
+			hasSessionDecision: false,
 			blocked: ["skills"],
 		})
 	})
 
-	it("reports a persisted grant independently of the live ignored state", () => {
+	it("reports a persisted grant independently of the live session-decision state", () => {
 		mkdirSync(join(dir, ".kimchi", "skills"), { recursive: true })
 		store.set(dir, true)
 		setProjectScopeTrusted(dir, true)
 		expect(buildProjectTrustUpdate("s2", { cwd: dir, projectTrustAnswered: false }, store)).toEqual({
 			sessionId: "s2",
 			trusted: true,
-			persisted: true,
-			ignored: false,
+			hasPersistedDecision: true,
+			hasSessionDecision: false,
 			blocked: [],
 		})
 	})
 
-	it("reports a persisted denial without losing the live ignored state", () => {
+	it("reports a persisted denial without losing the live session-decision state", () => {
 		mkdirSync(join(dir, ".kimchi", "skills"), { recursive: true })
 		store.set(dir, false)
 		setProjectScopeTrusted(dir, false)
 		expect(buildProjectTrustUpdate("s3", { cwd: dir, projectTrustAnswered: true }, store)).toEqual({
 			sessionId: "s3",
 			trusted: false,
-			persisted: true,
-			ignored: true,
+			hasPersistedDecision: true,
+			hasSessionDecision: true,
 			blocked: ["skills"],
 		})
 	})
 
-	it("inherits persisted state from the nearest persisted ancestor entry", () => {
+	it("inherits hasPersistedDecision from the nearest persisted ancestor entry", () => {
 		store.set(dir, false)
 		const nested = join(dir, "packages", "app")
 		mkdirSync(nested, { recursive: true })
@@ -141,8 +141,8 @@ describe("buildProjectTrustUpdate", () => {
 		expect(buildProjectTrustUpdate("s4", { cwd: nested, projectTrustAnswered: false }, store)).toEqual({
 			sessionId: "s4",
 			trusted: false,
-			persisted: true,
-			ignored: false,
+			hasPersistedDecision: true,
+			hasSessionDecision: false,
 			blocked: [],
 		})
 	})
@@ -150,13 +150,13 @@ describe("buildProjectTrustUpdate", () => {
 	it.each([
 		{ decision: "trust_session", trusted: true },
 		{ decision: "deny", trusted: false },
-	])("$decision is ignored without fabricating persisted state", ({ trusted }) => {
+	])("$decision sets hasSessionDecision without fabricating hasPersistedDecision", ({ trusted }) => {
 		setProjectScopeTrusted(dir, trusted)
 		expect(buildProjectTrustUpdate("s5", { cwd: dir, projectTrustAnswered: true }, store)).toEqual({
 			sessionId: "s5",
 			trusted,
-			persisted: false,
-			ignored: true,
+			hasPersistedDecision: false,
+			hasSessionDecision: true,
 			blocked: [],
 		})
 	})
@@ -191,16 +191,16 @@ describe("project trust payload", () => {
 	const update = {
 		sessionId: "s1",
 		trusted: true,
-		persisted: true,
-		ignored: true,
+		hasPersistedDecision: true,
+		hasSessionDecision: true,
 		blocked: [],
 	} as const
 
 	it("shares the full state between responses and notifications", () => {
 		expect(projectTrustResponse(update)).toEqual({
 			trusted: true,
-			persisted: true,
-			ignored: true,
+			hasPersistedDecision: true,
+			hasSessionDecision: true,
 			blocked: [],
 		})
 
@@ -209,8 +209,8 @@ describe("project trust payload", () => {
 		expect(notify).toHaveBeenCalledWith("_kimchi.dev/project_trust_update", {
 			sessionId: "s1",
 			trusted: true,
-			persisted: true,
-			ignored: true,
+			hasPersistedDecision: true,
+			hasSessionDecision: true,
 			blocked: [],
 		})
 	})

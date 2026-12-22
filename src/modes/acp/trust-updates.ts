@@ -7,10 +7,12 @@
 // This module gives clients two things:
 //
 // 1. `project_trust_update` extNotifications (push after session creation and
-//    after any decision change): `{ sessionId, trusted, persisted, ignored, blocked }`
-//    where `persisted` comes from the persisted store's nearest-wins resolution,
-//    `ignored` is live session state, and `blocked` is a coarse category list,
-//    never per-file paths of the untrusted repo (info-leak footgun).
+//    after any decision change): `{ sessionId, trusted, hasPersistedDecision,
+//    hasSessionDecision, blocked }` where `hasPersistedDecision` comes from the
+//    persisted store's nearest-wins resolution (any governing grant/denial,
+//    direct or inherited), `hasSessionDecision` is live session state, and
+//    `blocked` is a coarse category list, never per-file paths of the
+//    untrusted repo (info-leak footgun).
 // 2. The `_kimchi.dev/set_project_trust` ext method payload contract:
 //    `{ sessionId, decision: "trust" | "trust_session" | "trust_parent" | "deny" | "deny_persist" }`.
 //
@@ -41,10 +43,14 @@ export type ProjectTrustDecision = "trust" | "trust_session" | "trust_parent" | 
 export interface ProjectTrustUpdate {
 	readonly sessionId: string
 	readonly trusted: boolean
-	/** Whether the persisted store resolves a decision for this cwd, including ancestors. */
-	readonly persisted: boolean
-	/** Whether this live session has already handled the trust prompt. */
-	readonly ignored: boolean
+	/**
+	 * Whether `ProjectTrustStore` has any governing entry for this cwd — a grant
+	 * or denial, direct or inherited. This does NOT mean the current `trusted`
+	 * value is the one persisted.
+	 */
+	readonly hasPersistedDecision: boolean
+	/** Whether this live session has accepted a `set_project_trust` decision. */
+	readonly hasSessionDecision: boolean
 	readonly blocked: readonly BlockedTrustCategory[]
 }
 
@@ -126,8 +132,8 @@ export function buildProjectTrustUpdate(
 	return {
 		sessionId,
 		trusted,
-		persisted: store.getEntry(session.cwd) !== null,
-		ignored: session.projectTrustAnswered,
+		hasPersistedDecision: store.getEntry(session.cwd) !== null,
+		hasSessionDecision: session.projectTrustAnswered,
 		blocked: trusted ? [] : computeBlockedTrustCategories(session.cwd),
 	}
 }
@@ -159,8 +165,8 @@ export function buildProjectTrustUpdateForNotification(
 export function projectTrustResponse(update: ProjectTrustUpdate): Record<string, unknown> {
 	return {
 		trusted: update.trusted,
-		persisted: update.persisted,
-		ignored: update.ignored,
+		hasPersistedDecision: update.hasPersistedDecision,
+		hasSessionDecision: update.hasSessionDecision,
 		blocked: [...update.blocked],
 	}
 }
@@ -215,7 +221,13 @@ export function parsePathTrustDecision(raw: unknown): "trust" | "deny" {
 
 /** Resolved trust state of a path — the response of get/set_path_trust. */
 export interface PathTrustInfo {
-	/** Whether any store entry (this path or an ancestor) decides the state. */
+	/**
+	 * Whether any store entry (this path or an ancestor) decides the state.
+	 *
+	 * Kept as `decided` for compatibility with the pre-existing sessionless
+	 * path-trust API; the project-trust update surface calls the equivalent
+	 * concept `hasPersistedDecision`.
+	 */
 	readonly decided: boolean
 	/** The resolved decision; undecided paths are fail-closed (false). */
 	readonly trusted: boolean
