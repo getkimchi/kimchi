@@ -8,9 +8,6 @@ import { isChristmasActive } from "../../config/christmas-config.js"
 const FOCUS_IN = "\x1b[I"
 const FOCUS_OUT = "\x1b[O"
 
-/** Header starts after pi's leading one-line Spacer. */
-const HEADER_DOC_ROW = 1
-
 export interface HeaderSnowLogo {
 	/** Rebuild the cached art for the current wall-clock frame. */
 	invalidate(): void
@@ -24,32 +21,38 @@ export interface HeaderSnowAnimation {
 
 type SnowTui = Pick<TUI, "mode" | "requestRender"> & {
 	/** TuiAltScreen (fullscreen): scroll offset of the primary scroll view. */
-	readonly viewportTop?: unknown
-	/** TuiMainScreen (regular): private field, exposed by captureRenderState(). */
-	readonly previousViewportTop?: unknown
-	/** TuiMainScreen (regular): public accessor; copies the document lines. */
+	readonly viewportTop?: number
+	/** TuiMainScreen (regular): captureRenderState().previousViewportTop. */
 	captureRenderState?(): { previousViewportTop?: number }
 }
 
+function firstOnScreenRow(tui: SnowTui): number {
+	if (tui.mode === "fullscreen") return tui.viewportTop ?? 0
+	return tui.captureRenderState?.().previousViewportTop ?? 0
+}
+
 /** Whether the header (top of pi's transcript document) is on screen.
- *  Regular mode requires it inside the last screenful: rewriting a row above
- *  the viewport clears the scrollback. Missing geometry counts as visible. */
+ *  Fullscreen tolerates partial visibility; regular mode repaints only while
+ *  the whole header is below the viewport top — rewriting a row above it
+ *  clears the scrollback. Missing geometry counts as visible. */
 function headerIsOnScreen(tui: SnowTui, headerHeight: number): boolean {
 	if (headerHeight <= 0) return true
-	let visibleTop = 0
-	if (tui.mode === "fullscreen") {
-		if (typeof tui.viewportTop === "number") visibleTop = tui.viewportTop
-	} else if (typeof tui.previousViewportTop === "number") {
-		visibleTop = tui.previousViewportTop
-	} else {
-		visibleTop = tui.captureRenderState?.().previousViewportTop ?? 0
-	}
-	return visibleTop <= HEADER_DOC_ROW + headerHeight - 1
+	const visibleTop = firstOnScreenRow(tui)
+	return tui.mode === "fullscreen" ? visibleTop <= headerHeight - 1 : visibleTop === 0
 }
 
 /** Trailing partial focus sequence (stdin chunks can split it). */
 function trailingPartialSequence(text: string): string {
 	return text.endsWith("\x1b[") || text.endsWith("\x1b") ? text.slice(-2) : ""
+}
+
+/** Last complete focus event in a chunk: chunks can carry several events, and
+ *  the latest one is the state that holds. */
+function lastFocusEvent(text: string): boolean | undefined {
+	const focusIn = text.lastIndexOf(FOCUS_IN)
+	const focusOut = text.lastIndexOf(FOCUS_OUT)
+	if (focusIn === -1 && focusOut === -1) return undefined
+	return focusIn > focusOut
 }
 
 /** Repaints the christmas header while the user can see it: season active,
@@ -73,10 +76,18 @@ export function startHeaderSnowAnimation(opts: {
 		}
 	}
 	const tick = () => {
-		if (!headerIsOnScreen(tui, logo.renderedHeight())) return
+		const onScreen = headerIsOnScreen(tui, logo.renderedHeight())
+		if (!isChristmasActive()) {
+			// Season over: drop the cached decorations even when off screen, and
+			// repaint only if the header is visible to show the change.
+			logo.invalidate()
+			if (onScreen) tui.requestRender()
+			stopTimer()
+			return
+		}
+		if (!onScreen) return
 		logo.invalidate()
 		tui.requestRender()
-		if (!isChristmasActive()) stopTimer()
 	}
 	const startTimer = () => {
 		if (timer !== undefined) return
@@ -88,7 +99,7 @@ export function startHeaderSnowAnimation(opts: {
 	const onData = (chunk: string | Buffer) => {
 		const text = carry + chunk.toString()
 		carry = trailingPartialSequence(text)
-		const next = text.includes(FOCUS_IN) ? true : text.includes(FOCUS_OUT) ? false : undefined
+		const next = lastFocusEvent(text)
 		if (next === undefined || next === focused) return
 		focused = next
 		if (focused) startTimer()

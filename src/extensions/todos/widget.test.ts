@@ -1336,6 +1336,30 @@ describe("christmas todo celebration", () => {
 		expect(lines).toHaveLength(1 + buildTodoChristmasTree(theme, 2).length)
 	})
 
+	it("drops the tree on narrow terminals and keeps the rows inside the width", () => {
+		const setWidget = vi.fn()
+		const ctx = createUiContext(TEST_SESSION_ID, setWidget)
+		applyWriteTodos(
+			{
+				todos: [
+					{ content: "wrap", status: "completed" },
+					{ content: "deliver", status: "completed" },
+				],
+			},
+			TEST_SESSION_ID,
+		)
+		syncTodoWidget(ctx)
+		const component = setWidget.mock.calls[0][1]
+		const instance = component({ requestRender: vi.fn() }, theme)
+
+		expect(instance.render(80).join("")).toContain("★")
+		const narrow = instance.render(24)
+		const text = narrow.join("")
+		expect(text).not.toContain("★")
+		expect(text).toContain("wrap")
+		for (const line of narrow) expect(visibleWidth(line)).toBeLessThanOrEqual(20)
+	})
+
 	it("keeps the strip visible on all-done instead of auto-hiding", () => {
 		const setWidget = vi.fn()
 		const ctx = createUiContext(TEST_SESSION_ID, setWidget)
