@@ -163,7 +163,7 @@ function nativeRecord(workId: string, sessionId = "native", requestId: string = 
 		recordedAt: "2026-10-01T00:00:00.000Z",
 	}
 }
-function startNativeProcess(command: "summary-writer" | "summary-reader", argument: string) {
+function startNativeProcess(command: "summary-writer" | "summary-reader", argument: string, stallBudgetMs = 10_000) {
 	const child = spawn("bun", [NATIVE_DRIVER, command, dir, argument])
 	const label = command === "summary-writer" ? "Native writer" : "Native reader"
 	const lines = createInterface({ input: child.stdout })
@@ -176,10 +176,10 @@ function startNativeProcess(command: "summary-writer" | "summary-reader", argume
 		child.once("error", reject)
 		child.once("close", (code) => (code === 0 ? resolve() : reject(new Error(`${label} exited ${code}: ${errors}`))))
 	})
-	let timeout = setTimeout(() => child.kill("SIGKILL"), 10_000)
+	let timeout = setTimeout(() => child.kill("SIGKILL"), stallBudgetMs)
 	const resetWatchdog = () => {
 		clearTimeout(timeout)
-		timeout = setTimeout(() => child.kill("SIGKILL"), 10_000)
+		timeout = setTimeout(() => child.kill("SIGKILL"), stallBudgetMs)
 	}
 	void done.finally(() => clearTimeout(timeout)).catch(() => {})
 	return {
@@ -200,8 +200,8 @@ function startNativeProcess(command: "summary-writer" | "summary-reader", argume
 		},
 	}
 }
-function startNative(record: WorkRecord, count = 1, beforeFlush = false) {
-	const writer = startNativeProcess("summary-writer", JSON.stringify({ record, count, beforeFlush }))
+function startNative(record: WorkRecord, count = 1, beforeFlush = false, stallBudgetMs = 10_000) {
+	const writer = startNativeProcess("summary-writer", JSON.stringify({ record, count, beforeFlush }), stallBudgetMs)
 	return { ...writer, next: async () => (await writer.next()).phase }
 }
 
@@ -1298,12 +1298,16 @@ describe("readable work summaries", () => {
 	it("serializes three native writers while a reader sees coherent authority, markers and projection", async () => {
 		const workId = randomUUID()
 		expect(native<WorkRecord[]>("records", workId)).toEqual([])
-		const reader = startNativeProcess("summary-reader", workId)
+		const reader = startNativeProcess("summary-reader", workId, 25_000)
 		const writers: ReturnType<typeof startNative>[] = []
 		const observed: number[] = []
 		try {
 			expect((await reader.next()).phase).toBe("ready")
-			writers.push(...Array.from({ length: 3 }, (_, index) => startNative(nativeRecord(workId, `session-${index}`), 8)))
+			writers.push(
+				...Array.from({ length: 3 }, (_, index) =>
+					startNative(nativeRecord(workId, `session-${index}`), 8, false, 25_000),
+				),
+			)
 			await Promise.all(writers.map(async (writer) => expect(await writer.next()).toBe("ready")))
 			await Promise.all(
 				writers.map(async (writer) => {

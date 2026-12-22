@@ -19,6 +19,7 @@ import {
 } from "../review-submit/store.js"
 import { completionForCoverage, reviewChecksForOutcome } from "./checks.js"
 import { boundedText } from "./excerpt.js"
+import { reviewLensDisplayName } from "./lenses.js"
 import {
 	type ReviewEncounteredEnvironmentGap,
 	readReviewOrchestrationState,
@@ -41,14 +42,22 @@ import {
 import { replaceReviewPaths } from "./path-placeholders.js"
 import { sameFilesystemPath } from "./paths.js"
 import {
+	createReviewEvidenceBudget,
+	type PrevalidatedReconciliation,
 	parseSemanticReconciliation,
-	preExistingPathExistsAtBase,
+	preExistingPathLookupAtBase,
 	ReconciliationInvocationError,
 	type ReconciliationSummaryTriage,
+	type ReviewChangedPathSet,
+	type ReviewEvidenceGitOptions,
+	type ReviewPathLookupResult,
 	reconciliationDeferredFindingIds,
 	reconciliationPreExistingFindingIds,
 	reconciliationSummaryTriage,
 	reconciliationSummaryTriageLines,
+	reviewChangedPathsAtPinnedComparison,
+	reviewHeadIsAvailable,
+	reviewPathLookupAtHead,
 	type ValidatedReconciliation,
 	validateSemanticReconciliation,
 } from "./reconciliation.js"
@@ -73,6 +82,35 @@ async function fileExists(path: string): Promise<boolean> {
 	}
 }
 
+async function readOptionalText(path: string): Promise<string | undefined> {
+	try {
+		return await readFile(path, "utf8")
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined
+		throw error
+	}
+}
+
+/** Read the exact reply and scope inputs whose digests guard cached and accepted reconciliation reuse. */
+export async function readReconciliationHistory(outputDir: string, contextDir: string) {
+	const [orchestrationContext, prText, intentText, commentsText] = await Promise.all([
+		readReviewOrchestrationState(outputDir),
+		readOptionalText(join(contextDir, "pr.md")),
+		readOptionalText(join(contextDir, "intent.md")),
+		readOptionalText(join(contextDir, "comments.json")),
+	])
+	return {
+		orchestrationContext,
+		commentsText,
+		hasThreads: commentsText !== undefined,
+		threadHistoryDigest:
+			commentsText === undefined ? undefined : createHash("sha256").update(commentsText).digest("hex"),
+		contextHistoryDigest: createHash("sha256")
+			.update(JSON.stringify([prText ?? null, intentText ?? null, orchestrationContext?.changeBrief ?? null]))
+			.digest("hex"),
+	}
+}
+
 interface ReconciliationRequestContext {
 	prPath: string
 	intentPath: string
@@ -89,9 +127,14 @@ export function reconciliationRequest(
 	return {
 		schema_version: REVIEW_RECONCILIATION_REQUEST_VERSION,
 		scope: state.scope,
-		candidates: orderedCandidates(state.candidates),
+		candidates: orderedCandidates(
+			state.candidates,
+			state.lenses.map((lens) => lens.id),
+		),
 		lenses: state.lenses.map((lens) => ({
 			id: lens.id,
+			...(lens.name === undefined ? {} : { name: lens.name }),
+			...(lens.source === undefined ? {} : { source: lens.source }),
 			status: lens.status,
 			worktree_path: lens.worktreePath,
 		})),
@@ -113,7 +156,10 @@ export async function checkpointReviewPanelFallback(
 	findingsPath: string,
 	presentationPaths?: ReviewPresentationPaths,
 ): Promise<ReviewFindingRecord[]> {
-	const candidates = orderedCandidates(store.state.candidates)
+	const candidates = orderedCandidates(
+		store.state.candidates,
+		store.state.lenses.map((lens) => lens.id),
+	)
 	const digest = candidateInputDigest(candidates)
 	const packed = buildFallbackCheckpoint(candidates)
 	await writePresentedFinalFindings(findingsPath, packed.records, presentationPaths)
@@ -246,6 +292,10 @@ export function environmentGapId(writer: string, index: number): string {
 	return `${writer}:${index + 1}`
 }
 
+export function evidenceLookupEnvironmentGaps(notes: readonly string[] = []): EnvironmentGap[] {
+	return notes.map((note) => ({ kind: "evidence_validation", name: "Pinned evidence lookup", note }))
+}
+
 interface CollectedEnvironmentGaps {
 	coordinator: EnvironmentGap[]
 	encountered: ReviewEncounteredEnvironmentGap[]
@@ -350,13 +400,24 @@ export async function collectEnvironmentGaps(
 	return { coordinator: sortedCoordinator, encountered, unresolved }
 }
 
-function formatEncounteredGapReference(gap: ReviewEncounteredEnvironmentGap): string {
-	const sources = gap.sources.map((source) => source.id).join(", ")
+function formatEncounteredGapReference(
+	gap: ReviewEncounteredEnvironmentGap,
+	lensNames: ReadonlyMap<string, string>,
+): string {
+	const sources = gap.sources
+		.map((source) => {
+			const name = lensNames
+				.get(source.writer)
+				?.replace(/[\p{Cc}\u2028\u2029]+/gu, " ")
+				.trim()
+			return name ? `${name}${source.id.slice(source.writer.length)}` : source.id
+		})
+		.join(", ")
 	return `${sources} ${gap.kind}/${gap.name}`
 }
 
-function formatEncounteredGap(gap: ReviewEncounteredEnvironmentGap): string {
-	return `${formatEncounteredGapReference(gap)}: ${gap.note}`
+function formatEncounteredGap(gap: ReviewEncounteredEnvironmentGap, lensNames: ReadonlyMap<string, string>): string {
+	return `${formatEncounteredGapReference(gap, lensNames)}: ${gap.note}`
 }
 
 const SUMMARY_TRUNCATION_NOTICE =
@@ -454,6 +515,16 @@ async function summaryBody(
 	presentationPaths: ReviewPresentationPaths,
 ): Promise<string> {
 	const coverage = coverageFor(store.state, finalFindings)
+	const lensNames = new Map(
+		store.state.lenses.flatMap((lens) =>
+			lens.name === undefined ? [] : [[lens.writer, reviewLensDisplayName(lens, store.state.lenses)] as const],
+		),
+	)
+	const displayLens = (id: string) =>
+		lensNames
+			.get(id)
+			?.replace(/[\p{Cc}\u2028\u2029]+/gu, " ")
+			.trim() || id
 	const findingCount = finalFindings.length
 	const findings = `${findingCount} final finding${findingCount === 1 ? "" : "s"} from ${coverage.candidate_count} accepted candidate${coverage.candidate_count === 1 ? "" : "s"}.`
 	const priorities = Object.entries(coverage.findings_by_priority)
@@ -464,7 +535,7 @@ async function summaryBody(
 	const base =
 		coverage.status === "complete"
 			? `Coverage: complete. All ${coverage.selected_lenses} selected reviewers submitted; ${findings} ${prioritySummary}`
-			: `Coverage: partial. Unfinished reviewers: ${coverage.unfinished_lenses.join(", ")}. ${coverage.submitted_lenses}/${coverage.selected_lenses} selected reviewers submitted; ${findings} ${prioritySummary}`
+			: `Coverage: partial. Unfinished reviewers: ${coverage.unfinished_lenses.map(displayLens).join(", ")}. ${coverage.submitted_lenses}/${coverage.selected_lenses} selected reviewers submitted; ${findings} ${prioritySummary}`
 	const [setup, orchestration] = await Promise.all([
 		readReviewSetupState(store.state.outputDir),
 		readReviewOrchestrationState(store.state.outputDir),
@@ -511,24 +582,24 @@ async function summaryBody(
 	const setupFailures = reviewSetupFailures(lensSetup).filter((entry) => entry.status !== "unavailable")
 	if (setupFailures.length) {
 		parts.push(
-			`Setup failures: ${setupFailures.map((entry) => `${entry.worktree}: ${entry.reason ?? entry.note}`).join("; ")}`,
+			`Setup failures: ${setupFailures.map((entry) => `${displayLens(entry.worktree)}: ${entry.reason ?? entry.note}`).join("; ")}`,
 		)
 	}
 	const setupUnavailable = lensSetup.filter((entry) => entry.status === "unavailable")
 	if (setupUnavailable.length) {
 		parts.push(
-			`Setup unavailable: ${setupUnavailable.map((entry) => `${entry.worktree}: ${entry.reason ?? entry.note}`).join("; ")}`,
+			`Setup unavailable: ${setupUnavailable.map((entry) => `${displayLens(entry.worktree)}: ${entry.reason ?? entry.note}`).join("; ")}`,
 		)
 	}
 	const setupStatusUnknown = lensSetup.filter((entry) => entry.status === "not_reported")
 	if (setupStatusUnknown.length) {
 		parts.push(
-			`Setup status unknown: ${setupStatusUnknown.map((entry) => `${entry.worktree}: ${entry.note}`).join("; ")}`,
+			`Setup status unknown: ${setupStatusUnknown.map((entry) => `${displayLens(entry.worktree)}: ${entry.note}`).join("; ")}`,
 		)
 	}
 	const merged = new Map<string, { text: string; resolved: boolean }>()
 	for (const gap of environmentGaps.encountered) {
-		merged.set(gapKey(gap), { text: formatEncounteredGap(gap), resolved: gap.resolved })
+		merged.set(gapKey(gap), { text: formatEncounteredGap(gap, lensNames), resolved: gap.resolved })
 	}
 	for (const gap of environmentGaps.coordinator) {
 		const key = gapKey(gap)
@@ -598,8 +669,20 @@ export interface FinalizeReviewPanelOptions {
 	worktreeRoot?: string
 	/** Initial result, or a repaired result after receiving validation errors. */
 	reconcile?: (validationErrors?: string) => Promise<unknown>
+	/** Runtime-only submission result accepted immediately before publication. */
+	prevalidatedReconciliation?: PrevalidatedReconciliation
 	/** Test override; production checks each cited path at the pinned base with Git. */
-	preExistingPathExists?: (path: string) => Promise<boolean>
+	preExistingPathExists?: (path: string, options: ReviewEvidenceGitOptions) => Promise<boolean | ReviewPathLookupResult>
+	/** Test override; production validates evidence as non-symlink blobs at the pinned head. */
+	headPathExists?: (path: string, options: ReviewEvidenceGitOptions) => Promise<boolean | ReviewPathLookupResult>
+	/** Test override; production computes changed paths from the local pinned comparison. */
+	pinnedChangedPaths?: (options: ReviewEvidenceGitOptions) => Promise<ReviewChangedPathSet>
+	/** @internal Test override for cached recovery against an available pinned head. */
+	headIsAvailable?: (options: ReviewEvidenceGitOptions) => Promise<boolean>
+	signal?: AbortSignal
+	finalWriteDeadline?: number
+	/** @internal Test override for the shared evidence-lookup budget. */
+	evidenceLookupTimeoutMs?: number
 	hasVerifier: boolean
 	/** Synchronize source writers immediately before replacing any final artifact. */
 	beforePublish?: () => Promise<void>
@@ -661,6 +744,7 @@ async function publishValidatedReconciliation(
 			contextHistoryDigest,
 			provenance: published.provenance,
 			provenanceTruncatedCount: published.provenanceTruncatedCount,
+			validatedRootCausePatternIds: [...validated.validatedRootCausePatternIds],
 			semantic: validated.semantic,
 		}
 		state.coverage = coverageFor(state, published.records)
@@ -681,12 +765,37 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 	const contextDir = store.state.contextDir
 	const paths = reviewPanelPaths(outputDir)
 	const presentationPaths = await finalizationPresentationPaths(outputDir, options.worktreeRoot)
-	const candidates = orderedCandidates(store.state.candidates)
+	const candidates = orderedCandidates(
+		store.state.candidates,
+		store.state.lenses.map((lens) => lens.id),
+	)
 	const digest = candidateInputDigest(candidates)
 	const preExistingPathExists =
 		options.preExistingPathExists ??
-		((path: string) =>
-			preExistingPathExistsAtBase(store.state.scope.checkoutPath, store.state.scope.pinned.baseSha, path))
+		((path: string, gitOptions: ReviewEvidenceGitOptions) =>
+			preExistingPathLookupAtBase(store.state.scope.checkoutPath, store.state.scope.pinned.baseSha, path, gitOptions))
+	const headPathExists =
+		options.headPathExists ??
+		((path: string, gitOptions: ReviewEvidenceGitOptions) =>
+			reviewPathLookupAtHead(store.state.scope.checkoutPath, store.state.scope.pinned.headSha, path, gitOptions))
+	const pinnedChangedPaths =
+		options.pinnedChangedPaths ??
+		((gitOptions: ReviewEvidenceGitOptions) =>
+			reviewChangedPathsAtPinnedComparison(
+				store.state.scope.checkoutPath,
+				store.state.scope.pinned.baseSha,
+				store.state.scope.pinned.headSha,
+				gitOptions,
+			))
+	const evidenceValidationOptions = {
+		preExistingPathExists,
+		headPathExists,
+		pinnedChangedPaths,
+		evidenceBudget: createReviewEvidenceBudget(options),
+		...(options.signal ? { signal: options.signal } : {}),
+		finalWriteDeadline: options.finalWriteDeadline,
+		evidenceLookupTimeoutMs: options.evidenceLookupTimeoutMs,
+	}
 	if (store.state.reconciliation.inputDigest !== digest || !(await fileExists(paths.findingsPath))) {
 		await checkpointReviewPanelFallback(store, paths.findingsPath, presentationPaths)
 	}
@@ -697,22 +806,8 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 	const sameInput = store.state.reconciliation.inputDigest === digest
 	const awaiting =
 		store.state.reconciliation.reason === AWAITING_RECONCILIATION || store.state.reconciliation.status === "pending"
-	const readOptionalText = async (path: string) => {
-		try {
-			return await readFile(path, "utf8")
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined
-			throw error
-		}
-	}
-	const [orchestrationContext, prText, intentText] = await Promise.all([
-		readReviewOrchestrationState(outputDir),
-		readOptionalText(join(contextDir, "pr.md")),
-		readOptionalText(join(contextDir, "intent.md")),
-	])
-	const contextHistoryDigest = createHash("sha256")
-		.update(JSON.stringify([prText ?? null, intentText ?? null, orchestrationContext?.changeBrief ?? null]))
-		.digest("hex")
+	const { orchestrationContext, commentsText, hasThreads, contextHistoryDigest, threadHistoryDigest } =
+		await readReconciliationHistory(outputDir, contextDir)
 	const sameContextHistory = store.state.reconciliation.contextHistoryDigest === contextHistoryDigest
 	const legacyUnscopedContext =
 		store.state.reconciliation.contextHistoryDigest === undefined &&
@@ -720,10 +815,6 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 			(finding) => finding.triage?.stated_scope === undefined || finding.triage.stated_scope === "within",
 		) ??
 			false)
-	const hasThreads = await fileExists(join(contextDir, "comments.json"))
-	const commentsText = hasThreads ? await readFile(join(contextDir, "comments.json"), "utf8") : undefined
-	const threadHistoryDigest =
-		commentsText === undefined ? undefined : createHash("sha256").update(commentsText).digest("hex")
 	const sameThreadHistory = store.state.reconciliation.threadHistoryDigest === threadHistoryDigest
 
 	if (
@@ -743,7 +834,17 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 					contextDir,
 					outputDir,
 				},
-				{ allowLegacyMissingTriage: true, allowLegacyReplyRecovery: true, preExistingPathExists },
+				{
+					allowLegacyMissingTriage: true,
+					allowLegacyReplyRecovery: true,
+					...evidenceValidationOptions,
+					trustCachedEvidenceForUnavailableHead: true,
+					cachedValidatedRootCausePatternIds: store.state.reconciliation.validatedRootCausePatternIds,
+					headIsAvailable:
+						options.headIsAvailable ??
+						((gitOptions) =>
+							reviewHeadIsAvailable(store.state.scope.checkoutPath, store.state.scope.pinned.headSha, gitOptions)),
+				},
 			)
 			replyBatch = await prepareReplyBatch(outputDir, validated.semantic.threads, presentationPaths, true)
 		} catch (error) {
@@ -813,11 +914,22 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 			}),
 		)
 		const validate = async (response: unknown) => {
+			const prevalidated = options.prevalidatedReconciliation
+			if (
+				prevalidated &&
+				prevalidated.submissionJson === JSON.stringify(response) &&
+				prevalidated.pinnedHeadSha === store.state.scope.pinned.headSha &&
+				prevalidated.inputDigest === digest &&
+				prevalidated.threadHistoryDigest === threadHistoryDigest &&
+				prevalidated.contextHistoryDigest === contextHistoryDigest
+			) {
+				return prevalidated.validated
+			}
 			return validateSemanticReconciliation(
 				typeof response === "string" ? parseSemanticReconciliation(response) : response,
 				candidates,
 				{ writer: "final", contextDir, outputDir },
-				{ preExistingPathExists },
+				evidenceValidationOptions,
 			)
 		}
 		const fallback = async (reason: string) => {
@@ -890,7 +1002,10 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 	await store.update((state) => {
 		state.coverage = coverage
 	})
-	const environmentGaps = await collectEnvironmentGaps(store, outputDir, options.environmentGaps)
+	const environmentGaps = await collectEnvironmentGaps(store, outputDir, [
+		...(options.environmentGaps ?? []),
+		...evidenceLookupEnvironmentGaps(validated?.evidenceLookupNotes),
+	])
 	await writeReviewCoverageArtifact(outputDir, coverage, environmentGaps.unresolved, environmentGaps.encountered)
 	const [orchestration, setup] = await Promise.all([
 		readReviewOrchestrationState(outputDir),
@@ -959,6 +1074,8 @@ export async function finalizeReviewPanel(options: FinalizeReviewPanelOptions): 
 			phase: "complete",
 			lenses: state.lenses.map((lens) => ({
 				id: lens.id,
+				...(lens.name === undefined ? {} : { name: lens.name }),
+				...(lens.source === undefined ? {} : { source: lens.source }),
 				writer: lens.writer,
 				status: lens.status,
 				reasons: [...lens.reasons],

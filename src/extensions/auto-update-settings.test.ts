@@ -6,6 +6,8 @@
 // harness itself — booting the TUI in vitest is out of scope.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { createCommandContext } from "./__mocks__/context.js"
+import { createExtensionApi } from "./__mocks__/extension-api.js"
 
 const mockCheckForUpdate = vi.fn()
 const mockApplyUpdate = vi.fn()
@@ -339,6 +341,32 @@ describe("runManualUpdate — updater lock", () => {
 		vi.spyOn(process.stderr, "write").mockImplementation(() => true)
 		await runManualUpdate()
 		expect(release).toHaveBeenCalledOnce()
+	})
+})
+
+describe("update menu notices", () => {
+	it("keeps only the update result after a successful manual update", async () => {
+		mockLoadAutoUpdateSetting.mockReturnValue(false)
+		const harness = createExtensionApi()
+		defaultExport(harness.api)
+		const ctx = createCommandContext({ ui: { select: vi.fn(async () => "Update kimchi now") } })
+
+		await harness.getRegisteredCommand("update").handler("", ctx)
+
+		expect(ctx.ui.notify).toHaveBeenCalledExactlyOnceWith("Already up to date (1.0.0)", "info")
+	})
+
+	it("saves an auto-update toggle without a confirmation notice", async () => {
+		const harness = createExtensionApi()
+		defaultExport(harness.api)
+		const ctx = createCommandContext({
+			ui: { select: vi.fn().mockResolvedValueOnce("Auto-update: ON (toggle off)").mockResolvedValueOnce("Back") },
+		})
+
+		await harness.getRegisteredCommand("update").handler("", ctx)
+
+		expect(mockSaveAutoUpdateSetting).toHaveBeenCalledExactlyOnceWith(false)
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
 	})
 })
 

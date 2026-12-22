@@ -23,7 +23,11 @@ afterEach(() => {
 })
 
 async function prepared(sessionId = "session") {
-	const draft = await prepareReportDraft({ kind: "bad_rating", sessionId }, sessionId, async (text) => text)
+	const draft = await prepareReportDraft(
+		{ kind: "tool_failures", sessionId, tool: "read", count: 3 },
+		sessionId,
+		async (text) => text,
+	)
 	if (!draft) throw new Error("draft preparation failed")
 	return draft
 }
@@ -39,10 +43,6 @@ describe("report draft text and preparation", () => {
 		expect(reportDraftText({ kind: "model_failure", sessionId: "s", reason: "bad_request" })).toBe(
 			"A model call failed and Kimchi gave up (bad_request).",
 		)
-		expect(reportDraftText({ kind: "bad_rating", sessionId: "s" })).toBe("I rated an answer as bad.")
-		expect(reportDraftText({ kind: "bad_rating", sessionId: "s", reason: "Wrong" })).toBe(
-			"I rated an answer as bad: Wrong",
-		)
 		expect(reportDraftText({ kind: "crash", errorType: "TypeError", previousSessionId: "old" })).toBe(
 			"Kimchi crashed in the previous session (TypeError).",
 		)
@@ -50,10 +50,15 @@ describe("report draft text and preparation", () => {
 
 	it("prepares the exact message that is stored and returns nothing on failure", async () => {
 		const prepare = vi.fn(async (text: string) => `checked: ${text}`)
-		const draft = await prepareReportDraft({ kind: "bad_rating", sessionId: "s" }, "s", prepare)
-		expect(draft).toEqual({ sessionId: "s", kind: "bad_rating", message: "checked: I rated an answer as bad." })
+		const offer = { kind: "tool_failures", sessionId: "s", tool: "read", count: 3 } as const
+		const draft = await prepareReportDraft(offer, "s", prepare)
+		expect(draft).toEqual({
+			sessionId: "s",
+			kind: "tool_failures",
+			message: "checked: The read tool failed 3 times in a row.",
+		})
 		expect(
-			await prepareReportDraft({ kind: "bad_rating", sessionId: "s" }, "s", async () => {
+			await prepareReportDraft(offer, "s", async () => {
 				throw new Error("redactor unavailable")
 			}),
 		).toBeUndefined()

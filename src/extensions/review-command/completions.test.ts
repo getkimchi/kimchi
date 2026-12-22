@@ -155,6 +155,16 @@ describe("review completion application through Pi", () => {
 		).toBe("/review working-tree --fetch")
 	})
 
+	it("does not offer the removed --custom-lenses flag", async () => {
+		const root = repository()
+		expect((await suggestions(root, "/review working-tree --"))?.items.map((item) => item.label)).not.toContain(
+			"--custom-lenses",
+		)
+		await expect(suggestions(root, "/review working-tree --custom-lenses ")).resolves.toBeNull()
+		await expect(suggestions(root, "/review working-tree --custom-lenses lenses")).resolves.toBeNull()
+		await expect(suggestions(root, "/review working-tree --custom-lenses=lenses")).resolves.toBeNull()
+	})
+
 	it("treats context values as files and resumes target option completion afterward", async () => {
 		const root = repository()
 		expect((await suggestions(root, "/review working-tree --"))?.items.map((item) => item.label)).toContain("--context")

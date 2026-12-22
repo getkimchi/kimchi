@@ -104,7 +104,7 @@ export default function reviewSubmitExtension(pi: ExtensionAPI, binding?: Review
 		name: "submit_finding",
 		label: "Submit Review Finding",
 		description:
-			"Validate and store one structured code-review finding in the configured review output directory for the writer selected with --review-writer (default: final). Output defaults to .kimchi/review-output under the current project. Anchors are read from the configured review context directory (default: .kimchi/review-context under the current project). Returns the accepted finding ID or a structured rejection. Writes are local and atomic; this tool never posts or uses the network.",
+			"Validate and store one structured code-review finding in the configured review output directory for the writer selected with --review-writer (default: final). Before submitting a P0-P3 finding, falsify it against a real supported caller and the base contract; search existing tests outside the changed files for missing-test claims. P3 requires a demonstrated current defect, supported-path failure, or named critical-path test risk. P4 requires a concrete low-impact discrepancy and never a demonstrated current behaviour bug. Output defaults to .kimchi/review-output under the current project. Anchors are read from the configured review context directory (default: .kimchi/review-context under the current project). Returns the accepted finding ID or a structured rejection. Writes are local and atomic; this tool never posts or uses the network.",
 		promptSnippet: "Store a validated local review finding without posting it",
 		parameters: Type.Object(
 			{

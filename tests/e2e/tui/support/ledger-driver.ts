@@ -1922,11 +1922,14 @@ async function summaryWriter(agent: string, json: string): Promise<void> {
 	const originalTryCaptureTx = backend.tryCaptureTx?.bind(backend)
 	if (originalTryCaptureTx) {
 		backend.tryCaptureTx = (commit, busyMs) => {
-			// These barriers require the real writer lock, not the spool's early return.
-			const deadline = performance.now() + 5_000
+			// These barriers require the real writer lock, not the spool's early return:
+			// returning false hands the record to capture()'s spool path while the writer
+			// still signals "committed" without ever signalling "pending".
+			const deadline = performance.now() + 20_000
 			for (;;) {
 				if (originalTryCaptureTx(commit, busyMs)) return true
-				if (performance.now() >= deadline) return false
+				if (performance.now() >= deadline)
+					throw new Error("Timed out waiting for the ledger writer lock while a barrier was active")
 			}
 		}
 	}

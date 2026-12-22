@@ -7,6 +7,7 @@ import type { QuotaUsage, WorkspaceStatus } from "../../../sandbox/cloud/types.j
 import { truncateLinesToWidth } from "../../../truncate-lines.js"
 import { withRawInputCapture } from "../../shared-input.js"
 import { SANDBOX_HOME } from "../../teleport/provisioning/constants.js"
+import { SSH_HOST_PREFIX } from "../../teleport/ssh-config/render.js"
 import type { TeleportContext } from "../../teleport/types.js"
 import { formatK8sBytes, formatVcpu } from "../../teleport/ui/format-bytes.js"
 import { type QuotaInput, quotaLines, settleQuota } from "../../teleport/ui/quota-footer.js"
@@ -21,8 +22,8 @@ import {
 import { cleanRemoteText, remoteErrorReason } from "../sessions/remote-text.js"
 import { fitDetailsBody } from "./details-body.js"
 import { cell, fitColumns, GAP, packHint, type TableColumn } from "./layout.js"
-import { decodeSearchText, matchesQuery, type SearchState } from "./search.js"
-import { canWake, HIBERNATED_NOTE, STARTING_NOTE, type WakeFn, Wakes, wakeNote, wakeRowTitle } from "./wake.js"
+import { decodeSearchText, matchesAlias, matchesQuery, type SearchState } from "./search.js"
+import { canWake, type WakeFn, Wakes, wakeNote, wakeRowTitle } from "./wake.js"
 
 // Must match the maxHeight in the overlay options below. The panel sizes its
 // viewport so the frame fits inside maxHeight, and emits the same line count
@@ -57,20 +58,17 @@ export interface PanelStart {
 	/** The result of the last action, until the next key. */
 	message?: PanelMessage
 	/** Lists the chats of a running workspace. Going back or closing aborts it. */
-	loadChats?: (node: RemoteWorkspaceNode, signal: AbortSignal) => Promise<WorkspaceChats>
+	loadChats: (node: RemoteWorkspaceNode, signal: AbortSignal) => Promise<WorkspaceChats>
 	/** Updates to the list while the panel is open. */
-	feed?: PanelFeed
+	feed: PanelFeed
 	/** Chats kimchi already has; `→` shows them at once and refreshes them. */
-	cachedChats?: (workspaceId: string) => WorkspaceChats | undefined
-	/**
-	 * Resumes a hibernated or starting workspace and resolves with it probed.
-	 * With it, those workspaces offer a wake row instead of the resume row.
-	 */
-	wake?: WakeFn
+	cachedChats: (workspaceId: string) => WorkspaceChats | undefined
+	/** Resumes a hibernated or starting workspace and resolves with it probed. */
+	wake: WakeFn
 	/** Open on the sessions of this workspace, such as after a stop there. Ignored when `→` could not open it. */
 	openSessionsOf?: string
 	/** The last chat titles kimchi saw, by tmux session name, for rows shown without a loaded chat list. */
-	knownTitles?: (workspaceId: string) => ReadonlyMap<string, string> | undefined
+	knownTitles: (workspaceId: string) => ReadonlyMap<string, string> | undefined
 }
 
 export type PanelUpdate =
@@ -253,12 +251,6 @@ function arrowMessage(node: RemoteWorkspaceNode): string | undefined {
 	return undefined
 }
 
-function emptySessionsNote(node: RemoteWorkspaceNode): string {
-	if (node.row.status === "hibernated") return HIBERNATED_NOTE
-	if (node.row.status === "starting") return STARTING_NOTE
-	return NO_SESSIONS_NOTE
-}
-
 /** The name cell keeps the `›` marker visible when the name truncates. */
 function nameCell(name: string, marker: string, width: number, style: (s: string) => string): string {
 	if (!marker || width <= marker.length) return cell(name, width, style)
@@ -358,7 +350,7 @@ export class RemoteWorkspacePanel implements Component {
 	private readonly chats = new Map<string, ChatsState>()
 	/** The load of the workspace on the sessions level. */
 	private chatsLoad: { id: string; controller: AbortController } | undefined
-	private readonly wakes: Wakes | undefined
+	private readonly wakes: Wakes
 	private finished = false
 
 	constructor(
@@ -369,8 +361,8 @@ export class RemoteWorkspacePanel implements Component {
 		/** Org/user quota for the workspace details view: a settled value or an
 		 *  in-flight (pre-caught) fetch that fills it when it settles.
 		 *  Undefined omits it. */
-		quota?: QuotaInput,
-		start: PanelStart = {},
+		quota: QuotaInput | undefined,
+		start: PanelStart,
 	) {
 		settleQuota(quota, {
 			isDisposed: () => this.disposed,
@@ -383,13 +375,11 @@ export class RemoteWorkspacePanel implements Component {
 		this.loadChats = start.loadChats
 		this.cachedChats = start.cachedChats
 		this.knownTitles = start.knownTitles
-		this.wakes = start.wake
-			? new Wakes(
-					start.wake,
-					(node) => this.onWoken(node),
-					() => this.tui.requestRender(),
-				)
-			: undefined
+		this.wakes = new Wakes(
+			start.wake,
+			(node) => this.onWoken(node),
+			() => this.tui.requestRender(),
+		)
 		this.nodeList = nodes
 		// The create row comes first, but the selection starts on a workspace.
 		const startIndex = Math.max(
@@ -399,7 +389,7 @@ export class RemoteWorkspacePanel implements Component {
 		this.workspaceIndex = nodes.length > 0 ? startIndex + 1 : 0
 		this.openStartSessions(start.openSessionsOf)
 		// Last: the feed may hand over updates at once.
-		this.unsubscribe = start.feed?.subscribe((update) => this.applyUpdate(update))
+		this.unsubscribe = start.feed.subscribe((update) => this.applyUpdate(update))
 	}
 
 	/** Before the feed subscribes, so its first update already sees the sessions level. */
@@ -480,22 +470,22 @@ export class RemoteWorkspacePanel implements Component {
 
 	private workspaceItems(): WorkspaceItem[] {
 		const { query } = this.workspaceSearch
-		const matches = this.nodeList.filter((n) => matchesQuery(query, n.row.displayName, workspaceLabel(n.row)))
+		const matches = this.nodeList.filter(
+			(n) =>
+				matchesQuery(query, n.row.displayName, workspaceLabel(n.row)) ||
+				matchesAlias(query, n.row.sshAlias, SSH_HOST_PREFIX),
+		)
 		return [{ kind: "create" }, ...matches.map((node) => ({ kind: "workspace" as const, node }))]
 	}
 
-	private canLoadChats(node: RemoteWorkspaceNode): boolean {
-		return this.loadChats !== undefined && isRunning(node)
-	}
-
 	private isWaking(id: string): boolean {
-		return this.wakes?.get(id)?.kind === "waking"
+		return this.wakes.get(id)?.kind === "waking"
 	}
 
 	/** Only Enter on this row wakes a workspace from the sessions level. */
 	private showsWakeRow(node: RemoteWorkspaceNode): boolean {
 		// A fresh list may call it active before the wake settles; the wake's own result loads the chats.
-		return this.wakes !== undefined && (canWake(node) || this.isWaking(node.row.id))
+		return canWake(node) || this.isWaking(node.row.id)
 	}
 
 	/** The rows without a search. The resume row only stands in for a list that kimchi cannot show. */
@@ -509,7 +499,7 @@ export class RemoteWorkspacePanel implements Component {
 			return rows
 		}
 		const items: SessionItem[] = [{ kind: "new" }]
-		if (!this.canLoadChats(node) || state?.kind === "failed") items.push({ kind: "resume" })
+		if (!isRunning(node) || state?.kind === "failed") items.push({ kind: "resume" })
 		for (const session of sessions) items.push({ kind: "session", node: session })
 		for (const chat of saved) items.push({ kind: "chat", node: chat })
 		return items
@@ -517,7 +507,7 @@ export class RemoteWorkspacePanel implements Component {
 
 	/** Probed sessions carry no titles; a failed or loading chat list must not hide the ones kimchi saw. */
 	private withKnownTitles(node: RemoteWorkspaceNode): RemoteSessionNode[] {
-		const titles = this.knownTitles?.(node.row.id)
+		const titles = this.knownTitles(node.row.id)
 		if (!titles) return node.sessions
 		return node.sessions.map((session) => {
 			const title = session.title || titles.get(session.sessionName)
@@ -541,7 +531,7 @@ export class RemoteWorkspacePanel implements Component {
 
 	private startChatsLoad(node: RemoteWorkspaceNode): void {
 		const { id } = node.row
-		if (!this.loadChats || !this.canLoadChats(node) || isSettled(this.chats.get(id))) return
+		if (!isRunning(node) || isSettled(this.chats.get(id))) return
 		const before = this.chats.get(id) ?? this.cachedState(id)
 		const shown = before?.kind === "loaded" ? before.chats : undefined
 		const controller = new AbortController()
@@ -566,7 +556,7 @@ export class RemoteWorkspacePanel implements Component {
 	}
 
 	private cachedState(id: string): ChatsState | undefined {
-		const chats = this.cachedChats?.(id)
+		const chats = this.cachedChats(id)
 		return chats ? { kind: "loaded", chats } : undefined
 	}
 
@@ -635,7 +625,7 @@ export class RemoteWorkspacePanel implements Component {
 
 	private teardown(): void {
 		this.cancelChatsLoad()
-		this.wakes?.leaveAll()
+		this.wakes.leaveAll()
 		this.unsubscribe?.()
 		this.unsubscribe = undefined
 	}
@@ -793,7 +783,7 @@ export class RemoteWorkspacePanel implements Component {
 		if (this.level.kind === "sessions") {
 			const { node } = this.level
 			const item = this.selectedItem()
-			if (item?.kind === "wake") this.wakes?.start(node)
+			if (item?.kind === "wake") this.wakes.start(node)
 			else if (item?.kind === "chat") this.finish({ action: "open-chat", node: item.node })
 			else if (item?.kind === "new") this.finish({ action: "new-session", node })
 			else if (item?.kind === "resume") this.finish({ action: "resume-chat", node })
@@ -835,7 +825,7 @@ export class RemoteWorkspacePanel implements Component {
 		if (this.level.kind !== "sessions") return
 		const { node } = this.level
 		this.cancelChatsLoad()
-		this.wakes?.leave(node.row.id)
+		this.wakes.leave(node.row.id)
 		this.level = { kind: "workspaces" }
 		const index = this.workspaceItems().findIndex(
 			(item) => item.kind === "workspace" && item.node.row.id === node.row.id,
@@ -1078,7 +1068,7 @@ export class RemoteWorkspacePanel implements Component {
 		if (state?.kind === "failed") return chatsFailedNote(state.reason)
 		if (state?.kind === "loaded" && state.failure !== undefined) return chatsFailedNote(state.failure)
 		if (all.some(isRow)) return undefined
-		return this.showsWakeRow(node) ? wakeNote(node, this.wakes?.get(node.row.id)) : emptySessionsNote(node)
+		return this.showsWakeRow(node) ? wakeNote(node, this.wakes.get(node.row.id)) : NO_SESSIONS_NOTE
 	}
 
 	private sessionTable(node: RemoteWorkspaceNode, contentW: number): Table {
@@ -1148,22 +1138,11 @@ export class RemoteWorkspacePanel implements Component {
 	}
 }
 
-export function createRemoteWorkspacePanel(
-	nodes: RemoteWorkspaceNode[],
-	tui: PickerTui,
-	theme: Theme,
-	done: (result: RemoteWorkspaceResult | undefined) => void,
-	quota?: QuotaInput,
-	start?: PanelStart,
-): RemoteWorkspacePanel {
-	return new RemoteWorkspacePanel(nodes, tui, theme, done, quota, start)
-}
-
 export function pickRemoteWorkspace(
 	ctx: TeleportContext,
 	nodes: RemoteWorkspaceNode[],
-	quota?: QuotaInput,
-	start?: PanelStart,
+	quota: QuotaInput | undefined,
+	start: PanelStart,
 ): Promise<RemoteWorkspaceResult | undefined> {
 	// Without the claim, kimchi's global Ctrl+C listener takes the key first, and a
 	// second press inside its exit window quits kimchi.

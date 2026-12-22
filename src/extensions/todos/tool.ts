@@ -18,6 +18,16 @@ import {
 } from "./types.js"
 
 export const TODOS_TOOL_NAME = "todos"
+
+const NESTED_BLOCKED_WORK_STATE = "and never executed ("
+const OUTER_BLOCKED_WORK_STATE = "before it closed ("
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+const BLOCKED_WORK_COUNT = String.raw`\d+ tool calls? (?:was|were) blocked by this check-in`
+const BLOCKED_WORK_EXTRACT_RE = new RegExp(` ${BLOCKED_WORK_COUNT} ${escapeRegExp(NESTED_BLOCKED_WORK_STATE)}`)
+const BLOCKED_WORK_OUTER_HEAD_RE = new RegExp(`^(${BLOCKED_WORK_COUNT}) ${escapeRegExp(NESTED_BLOCKED_WORK_STATE)}`)
+const BLOCKED_WORK_REISSUE_TAIL_RE =
+	/ Re-issue (it \(or its updated equivalent\)|them \(or their updated equivalents\)) now — the gate does not replay blocked calls\.$/
+
 /** Reminder appended to a check-in-closing result: names the work calls
  *  the gate swallowed while the check was pending. The gate never replays
  *  blocked calls, so without this the model routinely moves on and the
@@ -30,7 +40,29 @@ function blockedWorkReminder(sessionId: string): string {
 	const shown = blocked.slice(0, 5).join("; ")
 	const more = blocked.length > 5 ? `; and ${blocked.length - 5} more` : ""
 	const singular = blocked.length === 1
-	return ` ${blocked.length} tool call${singular ? " was" : "s were"} blocked by this check-in and never executed (${shown}${more}). Re-issue ${singular ? "it (or its updated equivalent)" : "them (or their updated equivalents)"} now — the gate does not replay blocked calls.`
+	return ` ${blocked.length} tool call${singular ? " was" : "s were"} blocked by this check-in ${NESTED_BLOCKED_WORK_STATE}${shown}${more}). Re-issue ${singular ? "it (or its updated equivalent)" : "them (or their updated equivalents)"} now — the gate does not replay blocked calls.`
+}
+
+/** Extract just the claim-once reminder from a closing todo result's text. */
+export function extractBlockedWorkReminder(content: ReadonlyArray<{ type: string; text?: string }>): string {
+	for (const block of content) {
+		if (block.type !== "text" || typeof block.text !== "string") continue
+		const start = block.text.search(BLOCKED_WORK_EXTRACT_RE)
+		if (start !== -1) return block.text.slice(start).trimStart()
+	}
+	return ""
+}
+
+/** Outer codemode results cannot tell whether the script re-issued the
+ *  blocked calls after confirming, so soften the copy to a conditional
+ *  re-issue request. */
+export function codemodeBlockedWorkReminder(reminder: string): string {
+	return reminder
+		.replace(BLOCKED_WORK_OUTER_HEAD_RE, `$1 ${OUTER_BLOCKED_WORK_STATE}`)
+		.replace(
+			BLOCKED_WORK_REISSUE_TAIL_RE,
+			" If this script did not already do so, re-issue $1 now — the gate does not replay blocked calls.",
+		)
 }
 
 /** Live tools — the single registered todo tool. The retired names

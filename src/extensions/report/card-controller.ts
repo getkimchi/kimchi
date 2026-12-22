@@ -12,7 +12,7 @@ import type { ReportScreenOptions, ReportScreenResult } from "./screen.js"
 
 const WIDGET_KEY = "kimchi-report-card"
 const WIDGET_OPTIONS = { placement: "aboveEditor" } as const
-const PRIORITY: Record<ReportOffer["kind"], number> = { crash: 0, model_failure: 1, tool_failures: 2, bad_rating: 3 }
+const PRIORITY: Record<ReportOffer["kind"], number> = { crash: 0, model_failure: 1, tool_failures: 2 }
 const SESSION_HISTORY_LIMIT = 200
 
 interface SessionCardHistory {

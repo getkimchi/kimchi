@@ -23,4 +23,6 @@ export interface TeleportContext {
 	getContextUsage?: () => ContextUsage | undefined
 	/** Permission mode in effect in the local session now. A function, because the user can change it. */
 	getPermissionMode?: () => PermissionMode | undefined
+	/** Model of the local session now. A function, because the user can change it. */
+	getModel?: () => string | undefined
 }

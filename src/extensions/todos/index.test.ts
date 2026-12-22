@@ -15,6 +15,7 @@ import { extractToolResultText } from "../telemetry/handlers/tools.js"
 import {
 	__resetCheckinGate,
 	claimGateBlockedWork,
+	consumeCodemodeBlockedWorkReminder,
 	disposeCheckinGateSession,
 	getPendingCheckins,
 	hasEffectivePendingCheckin,
@@ -828,6 +829,155 @@ describe("early todo nudge", () => {
 					ctx,
 				),
 			).toEqual({ block: false })
+		})
+
+		it("admits codemode wrappers so nested reconciliation can close the gate without admitting nested work", async () => {
+			const harness = createTodosHarness(["codemode", ...TODO_TOOL_NAMES])
+			const ctx = createToolContext("session", [])
+			await harness.fire("session_start", { reason: "new" }, ctx)
+			applyWriteTodos({ todos: [{ content: "task", status: "in_progress" }] }, "session", {
+				origin: "tool",
+				inputRevision: 0,
+			})
+			await fireInput(harness, ctx)
+
+			const outer = { type: "tool_call", toolCallId: "codemode-1", toolName: "codemode", input: { code: "..." } }
+			expect(await harness.fire("tool_call", outer, ctx)).toEqual({ block: false })
+
+			const nestedWork = {
+				type: "tool_call",
+				toolCallId: "codemode-1/1",
+				parentToolCallId: "codemode-1",
+				toolName: "bash",
+				input: { command: "printf guarded" },
+			}
+			expect(await harness.fire("tool_call", nestedWork, ctx)).toMatchObject({ block: true })
+
+			const nestedConfirm = {
+				type: "tool_call",
+				toolCallId: "codemode-1/2",
+				parentToolCallId: "codemode-1",
+				toolName: "todos",
+				input: { confirm: 1 },
+			}
+			expect(await harness.fire("tool_call", nestedConfirm, ctx)).toEqual({ block: false })
+			await harness.registeredTool("todos").execute("codemode-1/2", { confirm: 1 }, undefined, undefined, ctx)
+			expect(getPendingCheckins("session")).toHaveLength(0)
+			expect(await harness.fire("tool_call", { ...nestedWork, toolCallId: "codemode-1/3" }, ctx)).toEqual({
+				block: false,
+			})
+		})
+
+		it("forwards a consumed nested-work reminder to its outer codemode result exactly once", async () => {
+			const harness = createTodosHarness(["codemode", ...TODO_TOOL_NAMES])
+			const ctx = createToolContext("session", [])
+			await harness.fire("session_start", { reason: "new" }, ctx)
+			applyWriteTodos({ todos: [{ content: "task", status: "in_progress" }] }, "session", {
+				origin: "tool",
+				inputRevision: 0,
+			})
+			await fireInput(harness, ctx)
+
+			const closeAfterBlockedWork = async (
+				outerId: string,
+				revision: number,
+				commands: string[],
+				parentToolName = "codemode",
+			) => {
+				await harness.fire(
+					"tool_call",
+					{ type: "tool_call", toolCallId: outerId, toolName: parentToolName, input: {} },
+					ctx,
+				)
+				for (const [index, command] of commands.entries()) {
+					expect(
+						await harness.fire(
+							"tool_call",
+							{
+								type: "tool_call",
+								toolCallId: `${outerId}/${index + 1}`,
+								parentToolCallId: outerId,
+								toolName: "bash",
+								input: { command },
+							},
+							ctx,
+						),
+					).toMatchObject({ block: true })
+				}
+				const confirmId = `${outerId}/${commands.length + 1}`
+				const closing = await harness
+					.registeredTool("todos")
+					.execute(confirmId, { confirm: revision }, undefined, undefined, ctx)
+				await harness.fire(
+					"tool_result",
+					{
+						type: "tool_result",
+						toolCallId: confirmId,
+						parentToolCallId: outerId,
+						toolName: "todos",
+						input: { confirm: revision },
+						content: closing.content,
+						details: closing.details,
+						isError: false,
+					},
+					ctx,
+				)
+				return closing
+			}
+			const outerResult = (outerId: string, text: unknown, isError = false) =>
+				harness.fire(
+					"tool_result",
+					{
+						type: "tool_result",
+						toolCallId: outerId,
+						toolName: "codemode",
+						input: { code: "..." },
+						content: text,
+						isError,
+					},
+					ctx,
+				)
+
+			await closeAfterBlockedWork("recovery", 1, ["printf one", "printf two"])
+			expect(consumeCodemodeBlockedWorkReminder("other-session", "recovery")).toBeUndefined()
+			const result = (await outerResult("recovery", [{ type: "text", text: "recovery complete" }])) as {
+				content: Array<{ text: string }>
+			}
+			// The reminder trails the script output, preserving the header first.
+			// Its wording is conditional because the script may have re-issued the
+			// blocked work after confirming.
+			expect(result.content[0]?.text).toBe("recovery complete")
+			expect(result.content[1]?.text).toContain("2 tool calls were blocked by this check-in before it closed")
+			expect(result.content[1]?.text).toContain("bash(printf one); bash(printf two)")
+			expect(result.content[1]?.text).toContain(
+				"If this script did not already do so, re-issue them (or their updated equivalents) now",
+			)
+			expect(result.content[1]?.text).not.toContain("never executed")
+			expect(await outerResult("recovery", [{ type: "text", text: "recovery complete" }])).toBeUndefined()
+
+			await fireInput(harness, ctx, "Again")
+			const closing = await closeAfterBlockedWork("already-forwarded", 2, ["printf one"])
+			// A script that forwards the nested closing text gets no duplicate
+			// prepended to its outer result. This also covers the singular form.
+			expect(await outerResult("already-forwarded", closing.content)).toBeUndefined()
+
+			await fireInput(harness, ctx, "Script throws after confirmation")
+			await closeAfterBlockedWork("errored-recovery", 3, ["printf error"])
+			const errored = (await outerResult("errored-recovery", [{ type: "text", text: "Script error: boom" }], true)) as {
+				content: Array<{ text: string }>
+			}
+			expect(errored.content[0]?.text).toBe("Script error: boom")
+			expect(errored.content[1]?.text).toContain("1 tool call was blocked by this check-in before it closed")
+			expect(errored.content[1]?.text).toContain("If this script did not already do so, re-issue it")
+
+			await fireInput(harness, ctx, "Nested in an agent")
+			await closeAfterBlockedWork("agent-parent", 4, ["printf agent"], "agent")
+			expect(consumeCodemodeBlockedWorkReminder("session", "agent-parent")).toBeUndefined()
+
+			await fireInput(harness, ctx, "Wrapper aborts after confirmation")
+			await closeAfterBlockedWork("abandoned", 5, ["printf abandoned"])
+			await harness.fire("turn_end", terminalTurn("aborted"), ctx)
+			expect(consumeCodemodeBlockedWorkReminder("session", "abandoned")).toBeUndefined()
 		})
 
 		it("keeps the legacy ACP gate sentence but names the registered todos confirm tool", async () => {
@@ -2033,6 +2183,38 @@ describe("early todo nudge", () => {
 			expect(await harness.fire("tool_call", expensiveCall("large"), ctx)).toEqual({ block: false })
 			expect(isGateBlockedToolCall("large")).toBe(false)
 			expect(getPendingCheckins("session")).toHaveLength(1)
+		})
+
+		it("admits expensive codemode wrappers without consuming the deferral or attaching its reminder", async () => {
+			const { harness, ctx } = await pendingGate("session")
+			const call = {
+				type: "tool_call",
+				toolCallId: "codemode-large",
+				toolName: "codemode",
+				input: { code: "x".repeat(1000) },
+			}
+			expect(await harness.fire("tool_call", call, ctx)).toEqual({ block: false })
+			expect(
+				await harness.fire(
+					"tool_result",
+					{
+						type: "tool_result",
+						toolCallId: call.toolCallId,
+						toolName: call.toolName,
+						input: call.input,
+						content: [{ type: "text", text: "codemode result" }],
+						isError: false,
+					},
+					ctx,
+				),
+			).toBeUndefined()
+
+			// The ordinary expensive call still gets the opening's one deferral.
+			const bashCall = expensiveCall("after-codemode")
+			expect(await harness.fire("tool_call", bashCall, ctx)).toEqual({ block: false })
+			expect(JSON.stringify(await harness.fire("tool_result", resultFor(bashCall), ctx))).toContain(
+				"This expensive tool call was admitted",
+			)
 		})
 
 		it("prepends the reminder once while preserving the result and the pending check", async () => {

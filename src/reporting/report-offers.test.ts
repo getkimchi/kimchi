@@ -10,7 +10,7 @@ afterEach(() => {
 
 describe("report offers", () => {
 	it("keeps only the latest offer until the first listener", () => {
-		offerReport({ kind: "bad_rating", sessionId: "one" })
+		offerReport({ kind: "tool_failures", sessionId: "one", tool: "read", count: 3 })
 		offerReport({ kind: "model_failure", sessionId: "two", reason: "bad_request", httpStatusCode: 400 })
 		const listener = vi.fn()
 		unsubscribe = onReportOffer(listener)
@@ -26,10 +26,10 @@ describe("report offers", () => {
 	it("delivers directly with a listener and stops after unsubscribe", () => {
 		const listener = vi.fn()
 		unsubscribe = onReportOffer(listener)
-		offerReport({ kind: "bad_rating", sessionId: "one" })
+		offerReport({ kind: "tool_failures", sessionId: "one", tool: "read", count: 3 })
 		unsubscribe()
 		unsubscribe = undefined
-		offerReport({ kind: "bad_rating", sessionId: "two" })
+		offerReport({ kind: "tool_failures", sessionId: "two", tool: "read", count: 3 })
 		expect(listener).toHaveBeenCalledOnce()
 	})
 

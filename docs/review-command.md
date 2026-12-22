@@ -31,6 +31,29 @@ parse normally.
 /review <GitHub PR or GitLab MR URL> [--base <ref>] [panel options] [--fetch] [--context <file>]...
 ```
 
+## Custom review lenses
+
+Define custom lenses once under `review.lenses` in `~/.config/kimchi/config.json` or, for a trusted project, `.kimchi/config.json`:
+
+```json
+{
+  "review": {
+    "lenses": {
+      "db-migrations": { "name": "DB Migrations", "focus": "Review migration idempotency and rollback safety." },
+      "api-compat": { "name": "API Compatibility", "focus": "Review all existing callers for contract breakage." }
+    }
+  }
+}
+```
+
+The object key is both the lens ID and its `--lens` value. Keys match `^[a-z][a-z0-9-]{0,31}$` (1–32 characters) and cannot reuse a built-in ID or an internal writer ID (`orchestrator`, `final`, or `follow-up-<n>`). Config and persisted-definition validation reject these collisions before any reviewer worktree is created. `focus` is required and trimmed to 1–1000 characters. `name` is optional, defaults to the key, and is trimmed to 1–40 characters; it must have positive visible width after terminal-control sanitization and cannot contain `/`, `:` (reserved for environment-gap references), or Unicode format (general category Cf) characters. Entries reject unknown fields. Invalid entries retain a clear config error without breaking unrelated settings; selecting one fails with `invalid_arguments`. Duplicate display names are disambiguated for display, while writer names and structured progress events use the config keys.
+
+Global config is always eligible. Project config is read only through the existing project-trust gate, and a project entry wins over the same global key. Each selected definition records its tier in run state, and reviewer/report headers identify it as `global config` or `project config`. In `--manifest` mode only global config is read: even a trusted reviewed project cannot provide reviewer instructions.
+
+Custom lenses run only when explicitly named with `--lens`. Repeat the option or use comma-separated IDs, including mixed selections such as `--lens spec,db-migrations`. Any explicit selection replaces the default panel; with no selection, the default panel is unchanged. `--all` runs only built-in lenses and remains incompatible with explicit `--lens`. At most 8 custom lenses may be selected per run. An unknown ID fails with `invalid_arguments` and lists the built-in and valid configured custom IDs after terminal sanitization. Built-ins run in registry order, then selected custom lenses follow their first occurrence on `--lens`. Concurrency and memory budgeting count all selected lenses.
+
+A custom focus occupies the built-in focus slot in a labelled, delimited block. The fixed generated-files rule, tool rules, and finding contract follow it and cannot be overridden by focus text. Resume and wrap-up use validated definitions persisted in `panel.json`, never rereading config. Human-facing findings/reporting, summaries, and TUI progress use custom names where available; structured print progress retains IDs. All custom lenses share the `custom` child-usage bucket, without names or focus text in metric labels.
+
 Repeatable `--context <file>` and `--context=<file>` options supplement provider intent with up to 20 explicitly selected regular files. Input order and duplicate basenames are preserved. Files are read relative to the session cwd (deliberate symlinks are followed), with 64 KiB per-file and 256 KiB combined UTF-8-safe limits and explicit truncation markers. Every requested basename remains a heading under `UNTRUSTED user-supplied context`; absolute source paths and NUL/malformed UTF-8 are never copied into `intent.md`. All selected inputs are read before target resolution can reset the CLI-owned context directory, so selecting its canonical `intent.md` preserves those original bytes. Read failures stop before trust prompts, run creation, or agents. Bare target selections retain the ordered files. `--context` is rejected with `--manifest` because the host owns `intent.md`, and with `wrap-up` because resumed host context is unchanged.
 
 A bare branch uses a local or remote-tracking branch directly. An unknown bare
@@ -115,9 +138,9 @@ ignored-option notice. An unavailable or failed trust prompt also announces that
 the review is static because the prompt could not be shown. Choosing **Review
 without running code** adds no duplicate startup notice. Interactive and ACP
 sessions use an info notification; print mode writes static notices to stderr so
-stdout and JSON output are unchanged. A cancelled TUI or ACP selection shows
-`Review cancelled.`
-and creates no run directory, reviewer sessions, or model turns; a real ACP
+stdout and JSON output are unchanged. A cancelled ACP selection shows
+`Review cancelled.`; a cancelled TUI selection is silent. Neither creates a run
+directory, reviewer sessions, or model turns; a real ACP
 `session/cancel` still resolves the original prompt with `stopReason: "cancelled"`.
 Print sessions do not show a trust prompt or cancellation notice. TUI/ACP result
 text and print-mode text summaries also state when no repository code was run,
@@ -328,9 +351,12 @@ with no submitted reviewers. The existing complete/partial/error glyphs remain
 unchanged. Findings are grouped
 under counted, severity-colored priority headings (`Critical`, `Blocking`,
 `Worth fixing`, or `Minor`). A deterministic Verdict is **Blocking issues
-found** for any introduced P0/P1 or explicitly attributed failure of the
-change's own committed tests, **Issues worth fixing found** for introduced P2,
-**Only minor issues found** for P3/P4 only, and **No issues found** otherwise,
+found** for any introduced P0/P1, an unknown-origin P0/P1 security finding
+with explicit reachable harm, or explicitly attributed failure of the change's
+own committed tests. Other unknown-origin P0/P1 findings are capped at P2.
+**Issues worth fixing found** covers introduced P2 and those capped unknown-origin
+findings; **Only minor issues found** covers P3/P4 only, and **No issues found**
+applies otherwise,
 with no verification qualifier. Visible pre-existing and deferred findings
 never contribute to Verdict. The applicable Verdict gains an **(N pre-existing)**,
 **(M deferred)**, or **(N pre-existing, M deferred)** suffix for the published
@@ -339,6 +365,66 @@ pre-existing exclusions produce **No issues introduced by this change (N
 pre-existing)**, while any deferred exclusion produces **Only deferred issues
 found (…)** with the same suffix rules. The summary body states how many
 published and summary-only pre-existing items were excluded.
+Every retained P0–P3 finding has a short contrary-evidence check in the internal reconciliation
+`verification` record. It names the real supported production caller or entry point,
+uses the origin-triage base contract check below, and records an outside-diff search
+for every missing-test claim. Falsified findings are rejected; unresolved doubts stay
+in internal unresolved questions rather than becoming terse public P4 findings.
+Deeper verification goes to P0–P2 and security, while unsupported P3/P4 prose drops
+instead of receiving lengthy verification. P3 admits only a demonstrated current
+defect, a supported-path failure, or a specifically named critical-path test risk.
+Hypothetical future hardening, non-exhaustiveness with every current variant covered,
+and subjective style/component preferences do not qualify; they need a concrete
+low-impact discrepancy for P4 or drop unless repository instructions request them.
+A low-impact P4 with no concrete discrepancy drops, and a demonstrated current
+behaviour bug submitted as P4 promotes to P3. The structured verification fields
+remain internal and never change the public `review-finding/v1` keys.
+Origin triage follows the root cause, not just whether the exact failure occurs
+at base. A change that adds another instance of an established pattern is
+pre-existing when the root cause is unchanged and other unchanged tree locations
+share the exposure. The reviewer must cite an earlier instance and the unchanged
+root-cause path using exact labels in `origin_evidence`.
+Both citations must normalize to other repository-relative paths, remain unchanged
+by the locally computed pinned diff, and resolve through `git ls-tree` to
+non-symlink blobs at the pinned head without hydrating partial-clone blobs.
+Provider anchor coverage alone cannot establish that the diff is complete; capped
+or unavailable sets cannot authorize the pattern shortcut. The diff listing uses
+NUL-delimited `git diff --name-only -z --no-renames` output, so rename detection
+never needs blob contents and unusual filenames cannot be split on newlines. An
+unsafe or incomplete path set, or a diff failure, selects the ordinary base check.
+Git history is optional; the mutable working tree cannot substitute for those
+pinned objects. Trigger and root-cause citations use maximal bare runs of non-whitespace, non-backtick characters or the text inside paired backticks. The coordinator tries de-duplicated candidates with 0–3 leading opening-bracket, straight-quote, or backtick characters and 0–3 trailing closing-bracket, straight-quote, backtick, period, comma, semicolon, colon, exclamation-mark, or question-mark characters removed, each with at most one final positive :N, :N-M, or :N:C suffix removed; a leading dot is never removed, candidates prefer fewer removed characters and then no suffix removal, and lookup stops at the first non-symlink blob at the pinned head, with root-cause self-citation and changed-path checks using that accepted path. Invalid root-cause evidence does not use the pattern shortcut and instead runs the ordinary base check.
+Likewise, `common` and `occasional` triggers on findings admitted at P0–P3,
+including a P4 promoted to P3, require `trigger_note` to cite
+at least one repository-relative `path` or `path:line`, including extensionless
+root files, that exists as a non-symlink blob at the pinned head and shows the
+shipped caller, configuration, mode, or distribution channel. Paths accept
+non-control Unicode and `#`. Trigger and root-cause citations use maximal bare runs of non-whitespace, non-backtick characters or the text inside paired backticks. The coordinator tries de-duplicated candidates with 0–3 leading opening-bracket, straight-quote, or backtick characters and 0–3 trailing closing-bracket, straight-quote, backtick, period, comma, semicolon, colon, exclamation-mark, or question-mark characters removed, each with at most one final positive :N, :N-M, or :N:C suffix removed; a leading dot is never removed, candidates prefer fewer removed characters and then no suffix removal, and lookup stops at the first non-symlink blob at the pinned head, with root-cause self-citation and changed-path checks using that accepted path. Affirmative, negated, and modal wording does not
+affect the decision. Without such a citation the trigger becomes `rare`: ordinary
+findings cap at P3, while P0–P2 security findings and `safety_boundary: true`
+findings with explicit reachable security or data-integrity harm in
+`safety_boundary_harm` floor at P2 and remain in the worth-fixing verdict. The
+ordinary cap still applies without that reachable-harm evidence. A deliberate P0–P2
+security finding with that evidence keeps its security type and is exempt from the
+deliberate-design cap; trigger caps still apply. Every non-empty
+`safety_boundary_harm` is appended to the public explanation as a `Safety harm: ...`
+line, and the completed explanation still passes normal size validation. Transient lookup failure,
+abort, or timeout preserves submitted trigger/origin and records an environment
+note; only a definitive missing path rejects the evidence. Each submission attempt gets its own bounded evidence-lookup budget, started when that attempt's lookups begin rather than during unrelated pre-validation I/O. Every budget remains bounded by the remaining final-write deadline and cancellation, and stops between citations after cancellation.
+An otherwise identical accepted submission is reused at publication without
+repeating Git lookups only when its thread-history and scope-context digests also
+match. A change to either input repeats semantic, reply, and scope validation.
+Cached recovery with an unavailable pinned head reuses previously accepted
+evidence only as a compatibility limit and emits the same environment diagnostic.
+Only finding IDs persisted as fully validated restore the established-pattern
+explanation. Initially unverifiable patterns keep the weaker `Pre-existing: ` prefix
+and republish identical finding bytes even if a later recovery can read the head.
+Older caches without that metadata also use
+the weaker prefix rather than inferring a validated claim from citation shape.
+Submitted strong or weak prefixes are stripped before the coordinator adds this
+validation-gated prefix. If a cached pinned-diff lookup fails while the candidate
+and pinned inputs still match, a persisted validated added-file pattern remains
+validated instead of attempting an impossible ordinary base check.
 The only completion-wording exception is partial/unfinished coverage with zero
 submitted reviewers and no findings: Verdict is **Review not completed** there,
 including in Markdown and the summary body. If findings remain, their severity
@@ -480,8 +566,8 @@ Lens, orchestrator, and follow-up sessions are saved like other subagent
 sessions in the parent session's directory and link back to that parent. They
 are not saved when the parent uses `--no-session`.
 
-`--lens`, repeated `--lens`, `--all`, and `--concurrency` compose with
-`--manifest`; local target options and `--context` do not. Manifest directories must exactly
+`--lens` (repeated or comma-separated), `--all`, and `--concurrency` compose with
+`--manifest`; local target options and `--context` do not. Manifest runs load custom definitions only from global config, never project config even when trusted, and wrap-up restores the persisted definitions without rereading config. Manifest directories must exactly
 match the context/output flag directories and the writer must be `final`. Fresh
 runs persist a caller-owned manifest trust decision. The staged submit tools
 must already appear in the initial system message. The coordinator launches no
@@ -581,7 +667,7 @@ as:
 ```
 
 Events are delta usage aggregated per child writer and actual provider/model.
-The final orchestrator uses writer `orchestrator`. Normal flushes occur at reserve,
+The final orchestrator uses writer `orchestrator`; every custom lens uses the single writer bucket `custom`. Normal flushes occur at reserve,
 finalization, and cleanup; signal-driven cancellation also triggers reserve/final
 flushes. Subscriptions and flushed ledgers prevent double counting. A callback
 at the deadline that cannot be synchronously enqueued is dropped and reported

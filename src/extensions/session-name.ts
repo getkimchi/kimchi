@@ -205,7 +205,7 @@ async function createSessionNameSuggestion(
 	try {
 		workId = getWorkId(workContext)
 	} catch (error) {
-		warnWorkAttribution(ctx, error)
+		warnWorkAttribution(error)
 	}
 
 	const namingModel = { provider: "kimchi-dev", id: SESSION_NAME_MODEL, api: "openai-completions" }
@@ -250,7 +250,7 @@ async function createSessionNameSuggestion(
 							headers.set("X-Request-Id", request.requestId)
 							usage.bind(request.requestId)
 						} catch (error) {
-							warnWorkAttribution(ctx, error)
+							warnWorkAttribution(error)
 						}
 					}
 					return fetch(url, { ...init, headers })

@@ -25,6 +25,10 @@ on:
         description: Regenerate budgets.json from this run (uploaded as an artifact for review + commit)
         type: boolean
         default: false
+      allow_budget_increase:
+        description: Allow calibration to raise existing limits (for review before committing)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -38,14 +42,21 @@ jobs:
   perf-gate:
     # Linux arm64: the pool serves two SoCs (Neoverse-N2 and Neoverse-V3),
     # the VM exposes the hardware counters (after the sysctl below), and it
-    # measures the linux-arm64 binary kimchi ships. Every gated work metric
-    # agrees within ~1% across the two, so one budget set covers both; the
-    # resume scenario cuts its phases at READY for the same reason (see
-    # tools/perf/README.md). Budgets in tools/perf/budgets.json record their
-    # calibration context in _meta; recalibrate via the calibrate dispatch
-    # when this label moves.
+    # measures the linux-arm64 binary kimchi ships. A gated work metric must
+    # measure the same work on either SoC: resume cuts its phases at READY and
+    # ledger_work measures fixed batches for that reason (see
+    # tools/perf/README.md). The heavy ledger's window sums stay advisory:
+    # its reconcile passes exceed the product's 3 s pass budget on the slower
+    # SoC, so the window counts capped passes rather than fixed work. Budgets
+    # in tools/perf/budgets.json record their calibration context in _meta;
+    # recalibrate via the calibrate dispatch when this label moves.
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
+    # Nightly and calibration runs also execute the ledger lanes (two 180s
+    # measured heavy reps plus the fixed-work batches, each with fixture
+    # warm/cache work); gate.py reaps each scenario at 45 min. A pull request
+    # runs the standard group only, which fits in the original 15 minutes, so
+    # the timeout tracks the lanes.
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event.inputs.calibrate == 'true') && 120 || 15 }}
     steps:
       - uses: actions/checkout@v4
 
@@ -108,16 +119,23 @@ jobs:
         env:
           # Never interpolate workflow inputs directly into run: blocks.
           CALIBRATE: ${{ github.event.inputs.calibrate }}
+          ALLOW_INC: ${{ github.event.inputs.allow_budget_increase == 'true' && '--allow-budget-increase' || '' }}
+          SCENARIOS: ${{ (github.event_name == 'schedule' || github.event.inputs.calibrate == 'true') && 'all' || 'standard' }}
           KIMCHI_PERF_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           KIMCHI_PERF_HARNESS_SHA: ${{ github.sha }}
+          # The ledger budgets are calibrated against worker-mode reconciliation.
+          # Requesting it makes the gate verify the rep actually reconciled in
+          # the worker: a fallback to the in-session path measures a different
+          # implementation and must not pass those budgets.
+          KIMCHI_PERF_RECONCILE_MODE: worker
         run: |
           VERSION="$(node -p "require('./package.json').version")"
           if [ "$CALIBRATE" = "true" ]; then
-            pnpm run perf:budgets --out "$RUNNER_TEMP/perf-gate-runs" --expect-version "$VERSION"
+            pnpm run perf:budgets --out "$RUNNER_TEMP/perf-gate-runs" --expect-version "$VERSION" --scenarios "$SCENARIOS" $ALLOW_INC
           else
             # No --reps: the ratchet requires exactly gate.py's NIGHTLY_REPS
             # reps per scenario on a nightly run.
-            pnpm run perf:gate --out "$RUNNER_TEMP/perf-gate-runs" --expect-version "$VERSION"
+            pnpm run perf:gate --out "$RUNNER_TEMP/perf-gate-runs" --expect-version "$VERSION" --scenarios "$SCENARIOS"
           fi
 
       - name: Upload recalibrated budgets

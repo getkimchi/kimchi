@@ -204,7 +204,7 @@ Linked worktrees share a `repository` path pointing to Git's common directory (u
 
 Failed background Git comparisons remain eligible for a later scan. Attribution diagnostics stay off the terminal, including when debug is enabled. Launch with `NODE_DEBUG=kimchi:work-attribution kimchi` to save them in `~/.config/kimchi/harness/logs/work-attribution.log`. A failed ancestry lookup stays unresolved; only Git's explicit “not an ancestor” result counts as a non-match.
 
-While the TUI is active, console output from extensions and dependencies goes to `~/.config/kimchi/harness/logs/tui.log`. The file is private and starts over at 1 MiB. Normal console output returns when the terminal stops, including for an external editor or crash. Plain CLI and Studio output are unchanged.
+While the TUI is active, console output from extensions and dependencies goes to `~/.config/kimchi/harness/logs/tui.log`. The file is private and starts over at 1 MiB. Normal console output returns when the terminal stops, including for an external editor or crash. Plain CLI and Studio output are unchanged. In Studio and other ACP clients, notices Kimchi keeps off the screen are written to `~/.config/kimchi/harness/logs/acp.log`, with the same size limit.
 
 **During a Bash call**
 
@@ -365,7 +365,7 @@ All paths below are inside the agent directory.
 | `work-attribution/objects/<repository hash>/` | Kimchi's own Git object store of native edit text kept for `file-hunks` matching. Nothing is deleted by age; it grows by one object per distinct edited content, without copies of the committed version an edit starts from. |
 | `pr-cost-reporting/ledger.db`: `pr-checks` bookkeeping note | When each recorded repository and commit was last checked for a PR or MR, including unchanged results. A restart keeps the schedule. Kimchi updates the note only when it changes and drops entries for unrecorded commits or checks more than a day old. A retained `work-attribution/pr-checks.json` supplies the initial cache only when the note is absent; Kimchi leaves that file untouched. |
 
-- Each plan record has `path` for the editable file, `snapshotPath` for its retained version and `contentHash` to detect changes. Plans produced by an attributed tool also name its `requestId`. If saving the retained copy fails, Kimchi shows a warning and leaves the local plan usable. Naming or pasting that plan later then does not continue its work or confirm its producing input; `/work <plan path>` still selects it.
+- Each plan record has `path` for the editable file, `snapshotPath` for its retained version and `contentHash` to detect changes. Plans produced by an attributed tool also name its `requestId`. If saving the retained copy fails, Kimchi logs the failure and leaves the local plan usable. Naming or pasting that plan later then does not continue its work or confirm its producing input; `/work <plan path>` still selects it.
 - Native capture commits the source record, translation intent and summary update in one SQLite transaction. A failed write rolls back rather than leaving a half-recorded event.
 - A missing or version-invalid projection is rebuilt from stored capture records; the authority and pending outbox are preserved. Cost calculations read the authority rather than stale legacy summary files.
 - Import cursors retain file identity, consumed byte offset and boundary hash. Repeated imports preserve original hashes, avoid replaying duplicate old records over newer state, and do not delete the source files. A failed transaction leaves its cursor unchanged.

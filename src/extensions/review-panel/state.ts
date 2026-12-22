@@ -9,7 +9,14 @@ import {
 	validateStoredReviewFinding,
 } from "../review-submit/store.js"
 import type { ResolvedReviewTarget } from "../review-targets/types.js"
-import { isReviewLensId, type ResolvedReviewPanel, type ReviewLensId, type ReviewPanelArguments } from "./lenses.js"
+import { validateCustomReviewLensDefinitions } from "./custom-lenses.js"
+import {
+	isReviewLensId,
+	REVIEW_LENSES,
+	type ResolvedReviewPanel,
+	type ReviewLensId,
+	type ReviewPanelArguments,
+} from "./lenses.js"
 import { reviewPanelPaths, writeReviewJson } from "./output.js"
 import { sameFilesystemPath } from "./paths.js"
 import {
@@ -55,11 +62,53 @@ function assertState(value: unknown): asserts value is ReviewPanelRunState {
 	if (!Array.isArray(value.panel.resolved)) {
 		throw new Error("Review panel state has no resolved lens metadata.")
 	}
+	let customLenses: ReturnType<typeof validateCustomReviewLensDefinitions> = []
+	if (value.panel.customLenses !== undefined) {
+		try {
+			customLenses = validateCustomReviewLensDefinitions(
+				value.panel.customLenses,
+				REVIEW_LENSES.map((lens) => lens.id),
+			)
+		} catch (error) {
+			throw new Error(
+				`Review panel state has invalid custom lenses: ${error instanceof Error ? error.message : String(error)}`,
+			)
+		}
+	}
+	const customById = new Map<string, (typeof customLenses)[number]>(customLenses.map((lens) => [lens.id, lens]))
+	const resolved = new Map<string, Record<string, unknown>>()
+	for (const metadata of value.panel.resolved) {
+		if (!object(metadata)) throw new Error("Review panel state has invalid resolved lens metadata.")
+		const id = String(metadata.id)
+		const custom = customById.get(id)
+		if (
+			!isReviewLensId(id, customLenses) ||
+			resolved.has(id) ||
+			metadata.writer !== id ||
+			typeof metadata.focus !== "string" ||
+			!Array.isArray(metadata.reasons) ||
+			(custom
+				? metadata.name !== custom.name || metadata.focus !== custom.focus || metadata.source !== custom.source
+				: metadata.name !== undefined || metadata.source !== undefined)
+		) {
+			throw new Error("Review panel state has invalid or duplicate resolved lens metadata.")
+		}
+		resolved.set(id, metadata)
+	}
 	const configured = new Set<ReviewLensId>()
 	for (const lens of value.lenses) {
 		if (!object(lens)) throw new Error("Review panel state has an invalid lens.")
 		const lensId = String(lens.id)
-		if (!isReviewLensId(lensId) || configured.has(lensId)) {
+		const custom = customById.get(lensId)
+		if (
+			!isReviewLensId(lensId, customLenses) ||
+			configured.has(lensId) ||
+			lens.writer !== lensId ||
+			(custom
+				? lens.name !== custom.name || lens.source !== custom.source
+				: lens.name !== undefined || lens.source !== undefined) ||
+			!resolved.has(lensId)
+		) {
 			throw new Error("Review panel state has an invalid or duplicate lens.")
 		}
 		if (!["queued", "running", "submitted", "failed", "cancelled"].includes(String(lens.status))) {
@@ -70,6 +119,7 @@ function assertState(value: unknown): asserts value is ReviewPanelRunState {
 		}
 		configured.add(lensId)
 	}
+	if (resolved.size !== configured.size) throw new Error("Review panel state has inconsistent resolved lens metadata.")
 	const ids = new Set<string>()
 	const nextSeqByLens = new Map<string, number>()
 	for (const candidate of value.candidates) {
@@ -167,6 +217,8 @@ export function progressFor(state: ReviewPanelRunState, phase: ReviewPanelPhase)
 		phase,
 		lenses: state.lenses.map((lens) => ({
 			id: lens.id,
+			...(lens.name === undefined ? {} : { name: lens.name }),
+			...(lens.source === undefined ? {} : { source: lens.source }),
 			writer: lens.writer,
 			status: lens.status,
 			reasons: [...lens.reasons],
@@ -204,6 +256,7 @@ export function createInitialPanelState(
 			lenses: [...args.lenses],
 			all: args.all,
 			concurrency: args.concurrency ?? selection.requestedConcurrency,
+			...(selection.customLenses === undefined ? {} : { customLenses: structuredClone(selection.customLenses) }),
 			resolved: selection.lenses.map((lens) => structuredClone(lens)),
 			requestedConcurrency: selection.requestedConcurrency,
 			slotCount: selection.slotCount,
@@ -211,6 +264,8 @@ export function createInitialPanelState(
 		},
 		lenses: selection.lenses.map((lens) => ({
 			id: lens.id,
+			...(lens.name === undefined ? {} : { name: lens.name }),
+			...(lens.source === undefined ? {} : { source: lens.source }),
 			writer: lens.writer,
 			status: "queued",
 			reasons: [...lens.reasons],

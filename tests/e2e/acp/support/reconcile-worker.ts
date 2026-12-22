@@ -115,7 +115,9 @@ export function stubReconciliationEnvironment(options: { inline?: boolean; packa
 	vi.stubEnv("PI_PACKAGE_DIR", options.packageDir ?? PACKAGE_DIR)
 }
 
-export function seedGitRepository(workDir: string, remote = "https://github.com/example/kimchi-lab.git"): void {
+/** Uses a non-provider remote by default so PR lookups fail deterministically offline
+ *  instead of depending on live api.github.com responses and rate limits. */
+export function seedGitRepository(workDir: string, remote = "file:///kimchi-lab.git"): void {
 	const git = (...args: string[]) => execFileSync("git", args, { cwd: workDir, stdio: "pipe" })
 	git("init", "--initial-branch=main")
 	git("config", "user.name", "Fixture")

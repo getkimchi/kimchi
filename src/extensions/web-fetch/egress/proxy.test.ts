@@ -798,6 +798,41 @@ describe("egress proxy behind an upstream proxy", () => {
 		expect(received["proxy-authorization"]).toBeUndefined()
 	})
 
+	it("uses the validated hostname upstream when policy.proxyHostnameConnect is set", async () => {
+		let received: http.IncomingHttpHeaders = {}
+		publicHandler = (request, response) => {
+			received = request.headers
+			response.writeHead(received.host === "public.test" ? 200 : 404)
+			response.end(received.host === "public.test" ? "forwarded" : "wrong host")
+		}
+		const registration = proxy.register({ ...PUBLIC_ONLY, proxyHostnameConnect: true })
+		try {
+			upstream.route("public.test", publicServer.port)
+			const response = await proxyRequest("http://public.test/hello?query=yes", {}, registration)
+
+			expect(response.status).toBe(200)
+			expect(response.body).toBe("forwarded")
+			expect(received.host).toBe("public.test")
+			expect(upstream.connects).toEqual(["public.test:80"])
+			expect(upstream.forwards).toEqual([])
+		} finally {
+			registration.release()
+		}
+	})
+
+	it("CONNECTs to the validated hostname upstream when policy.proxyHostnameConnect is set", async () => {
+		const registration = proxy.register({ ...PUBLIC_ONLY, proxyHostnameConnect: true })
+		try {
+			const tunnel = await openConnectTo(proxy.port, "public.test:443", registration)
+			tunnel.socket.destroy()
+
+			expect(tunnel.status).toBe(200)
+			expect(upstream.connects).toEqual(["public.test:443"])
+		} finally {
+			registration.release()
+		}
+	})
+
 	it("keeps a non-default port in numeric CONNECT and the origin Host", async () => {
 		let receivedHost: string | undefined
 		publicHandler = (request, response) => {

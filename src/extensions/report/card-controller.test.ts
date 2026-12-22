@@ -143,7 +143,6 @@ describe("report card display rules", () => {
 		const current = make({ idle: false })
 		await current.harness.emit("turn_start", { turnIndex: 0 }, current.ctx)
 		for (const offer of [
-			{ kind: "bad_rating", sessionId: SESSION },
 			{ kind: "tool_failures", sessionId: SESSION, tool: "read", count: 3 },
 			modelOffer,
 			{ kind: "crash", errorType: "TypeError", previousSessionId: "old" },
@@ -170,7 +169,7 @@ describe("report card display rules", () => {
 		await first.harness.emit("turn_start", { turnIndex: 1 }, first.ctx)
 		await first.offer({ kind: "tool_failures", sessionId: SESSION, tool: "read", count: 3 })
 		await first.harness.emit("turn_start", { turnIndex: 2 }, first.ctx)
-		await first.offer({ kind: "bad_rating", sessionId: SESSION })
+		await first.offer({ kind: "crash", errorType: "TypeError", previousSessionId: "old" })
 		expect(first.deps.writeDraft).toHaveBeenCalledTimes(3)
 		first.dispose()
 

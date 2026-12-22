@@ -72,7 +72,7 @@ const oauthBranding = vi.hoisted(() => ({
 	// adapter handler ctx is routed through the branding layer.
 	brandedContext: vi.fn(<T>(ctx: T): T => ctx),
 }))
-const projectTrust = vi.hoisted(() => ({ trusted: true }))
+const projectTrust = vi.hoisted(() => ({ trusted: true, storedDecline: false }))
 const readOnlyState = vi.hoisted(() => ({
 	wireNames: new Set<string>(),
 	authorizationConfigs: [] as McpConfig[],
@@ -217,6 +217,7 @@ vi.mock("./oauth-callback-branding.js", () => ({
 }))
 
 vi.mock("./project-trust.js", () => ({
+	hasStoredMcpTrustDecline: vi.fn(() => projectTrust.storedDecline),
 	MCP_PROJECT_TRUST_WARNING: "project MCP config is not trusted",
 	resolveMcpProjectTrust: vi.fn(async () => projectTrust.trusted),
 }))
@@ -227,7 +228,7 @@ import { installKimchiHostPorts } from "../work-attribution/host-ports.js"
 import { describeMcpCall, type McpCallCatalog } from "./call-facts.js"
 import mcpAdapterExtension, { createKimchiMcpAdapterExtension } from "./index.js"
 import { migrateLegacyOAuthCredentials } from "./oauth-migration.js"
-import { resolveMcpProjectTrust } from "./project-trust.js"
+import { hasStoredMcpTrustDecline, resolveMcpProjectTrust } from "./project-trust.js"
 import type { McpToolCandidate } from "./read-only.js"
 
 function tool(name: string, label: string): ToolDefinition {
@@ -289,6 +290,7 @@ describe("upstream MCP adapter facade", () => {
 		cliState.noApprove = undefined
 		cliState.plan = false
 		projectTrust.trusted = true
+		projectTrust.storedDecline = false
 		gatewayState.server = undefined
 		gatewayState.addresses = ["https://api.cast.ai/mcp"]
 		planning.currentProfile = undefined
@@ -2085,6 +2087,37 @@ describe("upstream MCP adapter facade", () => {
 			defaultProtocolVersion: "auto",
 		})
 		expect(ctx.ui.notify).toHaveBeenCalledWith("project MCP config is not trusted", "warning")
+	})
+
+	it("does not repeat the trust warning for a directory with a stored decline", async () => {
+		projectTrust.trusted = false
+		projectTrust.storedDecline = true
+		configState.config = { mcpServers: { project: { command: "project-server" } } }
+		configState.userConfig = { mcpServers: { personal: { command: "personal-server" } } }
+		const harness = createExtensionApi()
+
+		createKimchiMcpAdapterExtension({ cwd: "/workspace" })(harness.api)
+		const ctx = await start(harness, createContext({ cwd: "/workspace", isProjectTrusted: () => false }))
+
+		expect(hasStoredMcpTrustDecline).toHaveBeenCalledWith("/workspace")
+		expect(ctx.ui.notify).not.toHaveBeenCalledWith("project MCP config is not trusted", "warning")
+	})
+
+	it("suppresses only the replayed trust warning after a later stored decline", async () => {
+		projectTrust.trusted = false
+		oauthMigration.warnings = ["legacy OAuth warning"]
+		const harness = createExtensionApi()
+		createKimchiMcpAdapterExtension({ cwd: "/workspace" })(harness.api)
+		const first = await start(harness, createContext({ cwd: "/workspace", isProjectTrusted: () => false }))
+
+		expect(first.ui.notify).toHaveBeenCalledWith("project MCP config is not trusted", "warning")
+		expect(first.ui.notify).toHaveBeenCalledWith("legacy OAuth warning", "warning")
+
+		projectTrust.storedDecline = true
+		const later = await restart(harness, createContext({ cwd: "/workspace", isProjectTrusted: () => false }))
+
+		expect(later.ui.notify).not.toHaveBeenCalledWith("project MCP config is not trusted", "warning")
+		expect(later.ui.notify).toHaveBeenCalledWith("legacy OAuth warning", "warning")
 	})
 
 	it("removes impossible mcpScript guidance and Pi product wording from the gateway", async () => {

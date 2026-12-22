@@ -130,8 +130,8 @@ describe("remoteWorkspaceExtension", () => {
 		const deps = m.createRemoteWorkspaceService.mock.calls[0]?.[0] as RemoteWorkspaceServiceDeps
 		const workspaces: Workspace[] = []
 		await deps.onListed?.(workspaces)
-		expect(m.ensureIncludeDirective).toHaveBeenCalled()
-		expect(m.syncSshConfig).toHaveBeenCalledWith(workspaces, expect.anything())
+		expect(m.ensureIncludeDirective).toHaveBeenCalledWith(expect.anything(), { quiet: true })
+		expect(m.syncSshConfig).toHaveBeenCalledWith(workspaces, expect.anything(), { quiet: true })
 	})
 
 	it("swallows a refusal, which was already shown", async () => {

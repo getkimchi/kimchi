@@ -83,8 +83,8 @@ lookup failure, budget exhaustion), a circuit breaker opens for **60 seconds**:
   asks or blocks as above, with no wait.
 - After the window, the next call runs a probe — a normal classification with
   the usual budget, so a probe succeeds exactly when a normal call would.
-  Success closes the breaker and shows a one-time "classifier is back"
-  notice; a transport-class failure re-opens it for another window, while a
+  Success closes the breaker and, in ACP sessions, shows a one-time
+  "classifier is back" notice; a transport-class failure re-opens it for another window, while a
   non-outage answer (unparseable output, missing configuration) closes it
   without the notice.
 - Failures that look specific to one input (unparseable output) or static
@@ -105,7 +105,7 @@ recovers.
 | Answer the escalated prompt | Subagents in an interactive session | A failed classification or `requires-confirmation` opens a permission prompt **in the main session** that names the subagent and task; see below. |
 | Add an allow rule | Everything, including subagents and headless | Rules are matched **before** the classifier. `/permissions allow <rule>` is session-only and is shared live with workers. `/permissions save project` writes it to the project's `permissions.json`. A "for this subagent" answer lives only in that child, separately from parent rules. |
 | Switch to `yolo` | Everything | Broad: skips the classifier for all calls. Workers read the parent's current mode before every tool call. |
-| Wait | Everything | The breaker probes every 60 s and announces recovery. |
+| Wait | Everything | The breaker probes every 60 s; ACP sessions announce recovery. |
 
 Telling the agent "I authorize it" in chat does nothing — the permission gate
 does not read the conversation.
@@ -126,8 +126,8 @@ score. Compound bash commands get one prompt for the whole call.
 
 The TUI selector keeps the same choice order as the main session. It waits for
 an empty editor, a quiet keyboard, and no active tracked dialog instead of
-stealing focus. While it is held back, a notice names the waiting subagent and a
-line above the status line stays until the prompt opens. Input already on its
+stealing focus. While it is held back, a line above the status line names the
+waiting subagent and stays until the prompt opens. Input already on its
 way is ignored for 500 ms after the selector opens.
 
 Coverage includes the editor, dialogs that claim raw input (including

@@ -3,9 +3,13 @@ import type { ExtensionAPI, ExtensionCommandContext, SessionManager } from "@ear
 import { truncateToWidth } from "@earendil-works/pi-tui"
 import { parse as parseShell } from "shell-quote"
 import { getParsedCliArgs } from "../../cli-args.js"
+import { loadConfig } from "../../config.js"
 import { withCleanupError } from "../../shared/cleanup-error.js"
+import { logTuiNotice } from "../../tui-console.js"
 import { isPrintModeEnabled } from "../print-mode.js"
+import { customReviewLensConfigErrorMessage, customReviewLensSourceLabel } from "../review-panel/custom-lenses.js"
 import {
+	isBuiltInReviewLensId,
 	type ResolvedReviewPanel,
 	type ReviewOrchestrationProgress,
 	type ReviewPanelProgress,
@@ -13,8 +17,10 @@ import {
 	type ReviewPanelResult,
 	resolveReviewPanel,
 	runReviewPanel,
+	withConfiguredReviewLenses,
 	wrapUpReviewPanel,
 } from "../review-panel/index.js"
+import { reviewLensDisplayName } from "../review-panel/lenses.js"
 import { writeReviewJson } from "../review-panel/output.js"
 import { recoverReviewWorktrees } from "../review-runner/index.js"
 import { resolveReviewDirectories, reviewOwnedDirectories } from "../review-submit/paths.js"
@@ -24,6 +30,7 @@ import {
 	cleanupStaleReviewSnapshots,
 	type ExplicitReviewRequest,
 	getReviewTargetChoices,
+	type ParsedReviewRequest,
 	parseReviewTargetArgs,
 	type ResolvedReviewTarget,
 	type ReviewBaseSuggestion,
@@ -31,7 +38,7 @@ import {
 	type ReviewTargetInteractions,
 	resolveReviewTarget,
 } from "../review-targets/index.js"
-import { friendlyRef } from "../review-targets/provider-url.js"
+import { friendlyRef, sanitizeReviewDisplayText } from "../review-targets/provider-url.js"
 import { ReviewTargetError } from "../review-targets/types.js"
 import {
 	acquireReviewOperation,
@@ -93,6 +100,7 @@ export interface ReviewCommandDependencies {
 	recoverWorktrees: typeof recoverReviewWorktrees
 	readManifest: typeof readReviewManifest
 	prepareManifest: typeof prepareReviewManifestTarget
+	loadConfig: typeof loadConfig
 }
 
 const dependencies: ReviewCommandDependencies = {
@@ -106,10 +114,31 @@ const dependencies: ReviewCommandDependencies = {
 	recoverWorktrees: recoverReviewWorktrees,
 	readManifest: readReviewManifest,
 	prepareManifest: prepareReviewManifestTarget,
+	loadConfig,
 }
 
 function invalid(message: string): ReviewTargetError {
 	return new ReviewTargetError("invalid_arguments", message)
+}
+
+function hydrateConfiguredLenses<T extends ParsedReviewRequest>(
+	request: T,
+	ctx: ExtensionCommandContext,
+	deps: ReviewCommandDependencies,
+	includeProject: boolean,
+): T {
+	const config = deps.loadConfig({ cwd: ctx.cwd, includeProject })
+	const selected = new Set(request.panel?.lenses ?? [])
+	for (const [id, entry] of Object.entries(config.review?.lenses ?? {})) {
+		if (entry.ok || (selected.has(id) && !isBuiltInReviewLensId(id))) continue
+		surfaceNotice(ctx, `Invalid review lens config: ${customReviewLensConfigErrorMessage(entry)}`, true)
+	}
+	if (!request.panel?.lenses.some((id) => !isBuiltInReviewLensId(id))) return request
+	return { ...request, panel: withConfiguredReviewLenses(request.panel, config.review) }
+}
+
+function reviewerSelectionDescription(lens: ResolvedReviewPanel["lenses"][number]): string {
+	return [...lens.reasons, ...(lens.source === undefined ? [] : [customReviewLensSourceLabel(lens.source)])].join("; ")
 }
 
 function tokenize(args: string): string[] {
@@ -132,7 +161,9 @@ function printReviewError(error: unknown): void {
 			: typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
 				? error.code
 				: "review_error"
-	const message = (error instanceof Error ? error.message : String(error)).replace(/\r?\n/g, " ")
+	const message = sanitizeReviewDisplayText(
+		(error instanceof Error ? error.message : String(error)).replace(/\r?\n/g, " "),
+	)
 	console.error(`Review error [${code}]: ${message}`)
 }
 
@@ -183,11 +214,15 @@ function reviewResultSummary(
 ): string[] {
 	const coverage = result.progress.coverage
 	const summaryLines = result.summary.body.split(/\r?\n/)
+	const unfinished = coverage.unfinished_lenses.map((id) => {
+		const lens = result.progress.lenses.find((candidate) => candidate.id === id)
+		return lens ? reviewLensDisplayName(lens, result.progress.lenses) : id
+	})
 	return [
 		`Review ${coverage.status}: ${result.findings.length} final finding${result.findings.length === 1 ? "" : "s"}.`,
 		...(execution === "static" ? ["Static review: no repository code was run."] : []),
-		coverage.unfinished_lenses.length
-			? `Reviewer coverage deferred; unfinished reviewers: ${coverage.unfinished_lenses.join(", ")}.`
+		unfinished.length
+			? `Reviewer coverage deferred; unfinished reviewers: ${unfinished.join(", ")}.`
 			: "Complete reviewer coverage.",
 		...summaryLines.filter((line) => line.startsWith("Verdict: ")),
 		...summaryLines.filter((line) => line.startsWith("Outside stated scope: ")),
@@ -286,7 +321,9 @@ function nonTuiReporter(
 				ctx,
 				[
 					"Reviewers:",
-					...selection.lenses.map((lens) => `${lens.id} (${lens.reasons.join("; ")})`),
+					...selection.lenses.map(
+						(lens) => `${reviewLensDisplayName(lens, selection.lenses)} (${reviewerSelectionDescription(lens)})`,
+					),
 					`Effective concurrency: ${selection.slotCount}`,
 				].join("\n"),
 			)
@@ -298,7 +335,7 @@ function nonTuiReporter(
 				`Review ${progress.phase}; ${progress.counts.candidates} candidates; recon ${progress.reconciliation.status}`,
 				...progress.lenses.map(
 					(lens) =>
-						`${lens.status === "running" ? "▶" : lens.status === "submitted" ? "✓" : lens.status === "queued" ? "○" : "×"} ${lens.id}: ${lens.status} (${lens.candidateCount})`,
+						`${lens.status === "running" ? "▶" : lens.status === "submitted" ? "✓" : lens.status === "queued" ? "○" : "×"} ${reviewLensDisplayName(lens, progress.lenses)}: ${lens.status} (${lens.candidateCount})`,
 				),
 			]
 			paint()
@@ -727,7 +764,7 @@ async function runHeadless(
 			report.result(result)
 			return
 		}
-		const targetRequest = deps.parseTarget(parsedManifest?.panelArgs ?? [])
+		const targetRequest = hydrateConfiguredLenses(deps.parseTarget(parsedManifest?.panelArgs ?? []), ctx, deps, false)
 		if (targetRequest.contextFiles?.length) {
 			throw invalid("--context cannot be combined with --manifest; the host owns intent.md in manifest mode.")
 		}
@@ -783,13 +820,16 @@ async function runLocal(
 	pi: ExtensionAPI,
 	deps: ReviewCommandDependencies,
 ): Promise<void> {
-	const parsed = deps.parseTarget(args)
-	if (parsed.kind !== "bare" && args.some((arg) => arg === "--manifest" || arg.startsWith("--manifest="))) {
-		throw invalid("--manifest is available only in a --review print JSON session.")
-	}
+	const targetRequest = deps.parseTarget(args)
 	const pending = registerPendingReview(ctx)
-	if (parsed.kind !== "bare") pending.captureInput()
+	if (targetRequest.kind !== "bare") pending.captureInput()
 	try {
+		const parsed = hydrateConfiguredLenses(targetRequest, ctx, deps, true)
+		if (parsed.kind !== "bare" && args.some((arg) => arg === "--manifest" || arg.startsWith("--manifest="))) {
+			throw invalid("--manifest is available only in a --review print JSON session.")
+		}
+		// Validate all IDs and the custom-worktree budget before target preparation.
+		const selection = deps.resolvePanel(parsed.panel)
 		let deferredSweep = parsed.kind === "pull-request"
 		try {
 			await staleSweep(ctx.cwd, deps, pending.signal)
@@ -818,7 +858,7 @@ async function runLocal(
 		}
 		// Bare pickers own Esc themselves; begin review cancellation once the
 		// picker is gone and before target snapshots or lock acquisition.
-		pending.captureInput()
+		if (parsed.kind === "bare") pending.captureInput()
 		const directories = cliDirectories(ctx)
 		showReviewStartupIndicator(
 			ctx,
@@ -947,15 +987,12 @@ async function runLocal(
 				try {
 					await staleSweep(target.scope.checkoutPath, deps, operation.signal)
 				} catch (error) {
-					surfaceNotice(
-						ctx,
-						`Repository maintenance failed; continuing review: ${error instanceof Error ? error.message : String(error)}`,
-						true,
+					logTuiNotice(
+						`repository maintenance failed; continuing review: ${error instanceof Error ? error.message : String(error)}`,
 					)
 				}
 			}
 			report.scope(target, run.runDir)
-			const selection = deps.resolvePanel(request.panel)
 			report.selection(selection)
 			let resultPublished = false
 			const publishResult = (result: ReviewPanelResult) => {

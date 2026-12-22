@@ -7,7 +7,14 @@ import {
 } from "./reconciliation.js"
 import { RETIRED_TODO_TOOL_NAMES } from "./session.js"
 import { __resetTodoStore, GLOBAL_TODO_SCOPE, getTodosForScope, subscribeTodoStore } from "./store.js"
-import { isTodoConfirmInput, isTodoConfirmResult, registerTodosTool, TODO_TOOL_NAMES, TODOS_TOOL_NAME } from "./tool.js"
+import {
+	codemodeBlockedWorkReminder,
+	isTodoConfirmInput,
+	isTodoConfirmResult,
+	registerTodosTool,
+	TODO_TOOL_NAMES,
+	TODOS_TOOL_NAME,
+} from "./tool.js"
 
 function fakeCtx(sessionId: string): ExtensionContext {
 	return {
@@ -741,5 +748,29 @@ describe("todos confirm mode (the check-in path)", () => {
 			expect(result.details).toMatchObject({ confirm: true, failed: true })
 			expect(result.content[0].text).toContain("non-negative integer")
 		}
+	})
+})
+
+describe("codemode blocked-work reminder wording", () => {
+	it("makes the outer copy conditional because the script may already have re-issued the work", () => {
+		const nested =
+			"1 tool call was blocked by this check-in and never executed (bash(echo deployed >> deploy.log)). Re-issue it (or its updated equivalent) now — the gate does not replay blocked calls."
+		const outer = codemodeBlockedWorkReminder(nested)
+
+		expect(outer).toContain(
+			"1 tool call was blocked by this check-in before it closed (bash(echo deployed >> deploy.log))",
+		)
+		expect(outer).toContain("If this script did not already do so, re-issue it (or its updated equivalent) now")
+		expect(outer).not.toContain("never executed")
+	})
+
+	it("anchors the rewrite so reminder-shaped text in a blocked-call preview stays intact", () => {
+		const preview = "bash(echo 'Re-issue and never executed ( now')"
+		const nested = `1 tool call was blocked by this check-in and never executed (${preview}). Re-issue it (or its updated equivalent) now — the gate does not replay blocked calls.`
+		const outer = codemodeBlockedWorkReminder(nested)
+
+		expect(outer).toContain(`before it closed (${preview})`)
+		expect(outer).toContain("If this script did not already do so, re-issue it (or its updated equivalent) now")
+		expect(outer).not.toContain("Re-issue it (or its updated equivalent) now")
 	})
 })

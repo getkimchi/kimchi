@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { RemoteQuotaError } from "../../../sandbox/cloud/types.js"
 import { ClonePlanError } from "../../teleport/provisioning/clone-plan.js"
+import { formatLocalPackagesWarning } from "../../teleport/provisioning/local-packages.js"
 import {
 	type ConnectCallbacks,
 	type ConnectDeps,
@@ -378,6 +379,45 @@ describe("provisionWorkspace", () => {
 
 		await expect(provisionWorkspace(INPUT, CREDS, cb, deps)).rejects.toBe(boom)
 		expect(events).toEqual(["step:Provisioning workspace"])
+	})
+
+	it("warns once about omitted local packages and returns them", async () => {
+		const sources = ["./local-package", "/Users/me/other"]
+		deps.provisionHarnessConfig.mockResolvedValue({ ok: true, omittedLocalPackages: sources })
+		const { cb } = makeCallbacks()
+		const result = await provisionWorkspace(INPUT, CREDS, cb, deps)
+
+		expect(result).toEqual(sources)
+		expect(cb.onNotice).toHaveBeenCalledTimes(1)
+		expect(cb.onNotice).toHaveBeenCalledWith("warning", formatLocalPackagesWarning(sources))
+	})
+
+	it("returns no sources and no package warning when nothing was omitted", async () => {
+		const { cb } = makeCallbacks()
+		expect(await provisionWorkspace(INPUT, CREDS, cb, deps)).toEqual([])
+		deps.provisionHarnessConfig.mockResolvedValue({ ok: true, omittedLocalPackages: [] })
+		expect(await provisionWorkspace(INPUT, CREDS, cb, deps)).toEqual([])
+		expect(cb.onNotice).not.toHaveBeenCalled()
+	})
+
+	it("returns no sources when the config sync fails", async () => {
+		deps.provisionHarnessConfig.mockResolvedValue({ ok: false, error: "rsync failed" })
+		const { cb } = makeCallbacks()
+
+		expect(await provisionWorkspace(INPUT, CREDS, cb, deps)).toEqual([])
+		expect(warnings(cb)).toEqual(["Could not sync harness config to sandbox: rsync failed"])
+	})
+
+	it("shows no package warning and returns no sources when aborted", async () => {
+		const controller = new AbortController()
+		deps.provisionHarnessConfig.mockImplementation(async () => {
+			controller.abort()
+			return { ok: true, omittedLocalPackages: ["./local-package"] }
+		})
+		const { cb } = makeCallbacks()
+
+		expect(await provisionWorkspace({ ...INPUT, signal: controller.signal }, CREDS, cb, deps)).toEqual([])
+		expect(cb.onNotice).not.toHaveBeenCalled()
 	})
 
 	it("runs the three copies in parallel", async () => {

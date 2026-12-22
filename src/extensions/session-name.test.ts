@@ -390,7 +390,8 @@ describe("suggestSessionName", () => {
 		expect(usage[1].nativeUsage).toMatchObject({ responseId: "chat-title", actualModel: "title-model" })
 	})
 
-	it.each(["identity", "request"])("keeps naming available when %s persistence fails", async (stage) => {
+	it.each(["identity", "request"])("keeps naming available and only logs when %s persistence fails", async (stage) => {
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
 		mockLoadConfig.mockReturnValue({ apiKey: "test-key", llmEndpoint: "https://llm.test/openai/v1" })
 		const ctx = createContext({ cwd: attributionDir })
 		if (stage === "request") {
@@ -406,7 +407,9 @@ describe("suggestSessionName", () => {
 		vi.stubGlobal("fetch", fetchMock)
 		expect(await suggestSessionName(ctx, "Task", true)).toBe("Still named")
 		expect(fetchMock).toHaveBeenCalledOnce()
-		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Work attribution unavailable"), "warning")
+		expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("Work attribution unavailable"), "warning")
+		expect(warning).toHaveBeenCalledWith("kimchi: work attribution unavailable: attribution storage unavailable")
+		warning.mockRestore()
 	})
 
 	it("names via the SSO credential (bearer + org header) when no API key is configured", async () => {
