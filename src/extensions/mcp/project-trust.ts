@@ -33,9 +33,10 @@ interface McpProjectTrustOptions {
 }
 
 /**
- * Answers to "Trust (this session only)", keyed by cwd. The persisted store
- * never sees these, but subagents spawned by the same process re-run this
- * resolver headlessly — without the cache every child would fail closed and
+ * Session-only trust decisions ("Trust (this session only)"), keyed by cwd.
+ * The persisted store never sees these, but subagents spawned by the same
+ * process re-run this resolver headlessly — without the cache every child
+ * would fail closed and
  * silently drop the project MCP servers the parent is already using. A key
  * is only ever written after a real prompt in a TUI session, so the cache
  * cannot widen trust beyond an explicit interactive pick.

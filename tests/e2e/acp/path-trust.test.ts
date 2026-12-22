@@ -48,7 +48,7 @@ describe("ACP integration — sessionless path trust", () => {
 			// get_path_trust: undecided, fail-closed, blocked categories.
 			const undecided = await fixture.conn.request(GET_PATH_TRUST, { path: fixture.workDir })
 			expect(undecided).toEqual({
-				decided: false,
+				hasPersistedDecision: false,
 				trusted: false,
 				blocked: ["skills"],
 				decisionSource: null,
@@ -60,7 +60,7 @@ describe("ACP integration — sessionless path trust", () => {
 				decision: "trust",
 			})
 			expect(granted).toEqual({
-				decided: true,
+				hasPersistedDecision: true,
 				trusted: true,
 				blocked: [],
 				decisionSource: realpathSync(fixture.workDir),
@@ -73,7 +73,7 @@ describe("ACP integration — sessionless path trust", () => {
 			// Inheritance: a nested query resolves via the ancestor entry.
 			const inherited = await fixture.conn.request(GET_PATH_TRUST, { path: nested })
 			expect(inherited).toEqual({
-				decided: true,
+				hasPersistedDecision: true,
 				trusted: true,
 				blocked: [],
 				decisionSource: realpathSync(fixture.workDir),
@@ -96,7 +96,7 @@ describe("ACP integration — sessionless path trust", () => {
 				decision: "deny",
 			})
 			expect(denied).toEqual({
-				decided: true,
+				hasPersistedDecision: true,
 				trusted: false,
 				blocked: ["skills"],
 				decisionSource: realpathSync(fixture.workDir),
@@ -119,7 +119,7 @@ describe("ACP integration — sessionless path trust", () => {
 
 			// Root is a deliberate power-user capability — allowed.
 			const rootResult = await fixture.conn.request(SET_PATH_TRUST, { path: "/", decision: "trust" })
-			expect(rootResult).toMatchObject({ decided: true, trusted: true, decisionSource: "/" })
+			expect(rootResult).toMatchObject({ hasPersistedDecision: true, trusted: true, decisionSource: "/" })
 
 			await expect(fixture.conn.request(GET_PATH_TRUST, { path: "relative/path" })).rejects.toThrow()
 			await expect(
