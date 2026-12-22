@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import { hasUserLoop } from "../../prompt-construction/session-user-loop.js"
+import { SUBAGENT_LANGUAGE_SECTION } from "../../prompt-construction/system-prompt.js"
 
 vi.mock("../../prompt-construction/session-user-loop.js", () => ({
 	hasUserLoop: vi.fn(() => true),
@@ -465,6 +466,22 @@ describe("includeCoreGuidelines", () => {
 
 		const without = buildAgentPrompt(agent, FIXED_CWD, FIXED_ENV, PARENT_SYSTEM_PROMPT, {})
 		expect(without).not.toContain("## Language")
+	})
+
+	it("carries the adaptive language section into a replace-mode prompt", () => {
+		const agent: AgentConfig = {
+			name: "Test-Lang",
+			description: "Test",
+			extensions: true,
+			skills: true,
+			systemPrompt: "Do the thing.",
+			promptMode: "replace",
+		}
+		const output = buildAgentPrompt(agent, FIXED_CWD, FIXED_ENV, PARENT_SYSTEM_PROMPT, {
+			languageBlock: SUBAGENT_LANGUAGE_SECTION,
+		})
+		expect(output).toContain(SUBAGENT_LANGUAGE_SECTION)
+		expect(output.match(/## Language/g)).toHaveLength(1)
 	})
 
 	it("includes only guidance for tools available to a restricted replace-mode agent", () => {
