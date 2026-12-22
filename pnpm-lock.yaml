@@ -28,7 +28,7 @@ overrides:
   undici@6: ^6.29.1
   undici@7: ^7.29.1
   undici@8: ^8.12.4
-  vite: ^7.3.7
+  vite: 7.3.8
   vitest: ^4.1.12
   ws: ^8.21.0
   '@hono/node-server': ^2.1.3
@@ -86,7 +86,7 @@ importers:
         version: 3.0.0
       '@kimchi-dev/kimchi-workflows':
         specifier: 0.0.13
-        version: 0.0.13(@earendil-works/pi-coding-agent@1.6.0(patch_hash=8f72986626c3e2adf77dbc80e73956290ef9893ce1ab3fd7f37467a216d19efc)(@aws-sdk/credential-provider-node@3.972.86)(@modelcontextprotocol/sdk@1.32.1(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(ws@8.22.0)(zod@4.6.7))(@earendil-works/pi-tui@1.6.0(patch_hash=b63a52180c62a31996662c56436fa87557f91ba7ca5aaa5fc5ca5a80ca76c960))(@opentelemetry/api@1.9.0)(typebox@1.3.7)(vite@7.3.7(@types/node@22.19.18)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.8.4))
+        version: 0.0.13(@earendil-works/pi-coding-agent@1.6.0(patch_hash=8f72986626c3e2adf77dbc80e73956290ef9893ce1ab3fd7f37467a216d19efc)(@aws-sdk/credential-provider-node@3.972.86)(@modelcontextprotocol/sdk@1.32.1(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(ws@8.22.0)(zod@4.6.7))(@earendil-works/pi-tui@1.6.0(patch_hash=b63a52180c62a31996662c56436fa87557f91ba7ca5aaa5fc5ca5a80ca76c960))(@opentelemetry/api@1.9.0)(typebox@1.3.7)(vite@7.3.8(@types/node@22.19.18)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.8.4))
       '@modelcontextprotocol/client':
         specifier: 2.3.1
         version: 2.3.1(patch_hash=9a09dd3d3b9be84def0fadf0dd7057c8f499eb189fb3f3345bd3b09e441b928a)
@@ -267,7 +267,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^4.1.12
-        version: 4.1.12(@opentelemetry/api@1.9.0)(@types/node@22.19.18)(vite@7.3.7(@types/node@22.19.18)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.8.4))
+        version: 4.1.12(@opentelemetry/api@1.9.0)(@types/node@22.19.18)(vite@7.3.8(@types/node@22.19.18)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.8.4))
       ws:
         specifier: ^8.21.0
         version: 8.22.0
@@ -1631,7 +1631,7 @@ packages:
     resolution: {integrity: sha512-fKShNpKZzupWZuY0z7egydvL0sqW4INEZBEExMBMAa6izlENEVHwoXgdaTCaBZ5fwlr4xf2o1wXC83n9RpO+NA==}
     peerDependencies:
       msw: ^2.4.9
-      vite: ^7.3.7
+      vite: 7.3.8
     peerDependenciesMeta:
       msw:
         optional: true
@@ -3409,8 +3409,8 @@ packages:
   vfile@6.0.3:
     resolution: {integrity: sha512-KzIbH/9tXat2u30jf+smMwFCsno4wHVdNmzFyL+T/L3UGqqk6JKfVqOFOZEpZSHADH1k40ab6NUIXZq422ov3Q==}
 
-  vite@7.3.7:
-    resolution: {integrity: sha512-AHEzTORMbi7/7aXp7w7KZ5+DCUdSeLsJz0grY8xHpc9DHdYb0vQu6DqJfm2tOw3gDExNgPgnJTXxM6syYFHaCA==}
+  vite@7.3.8:
+    resolution: {integrity: sha512-3tTi78MAKhVk9h+YZVXMQ8POmneJuE97QUPAWtJghHzhH7BAyiqQOC2KZh1DWOsu/USB2cRXhznPByaabvYXfw==}
     engines: {node: ^20.19.0 || >=22.12.0}
     hasBin: true
     peerDependencies:
@@ -3465,7 +3465,7 @@ packages:
       '@vitest/ui': 4.1.12
       happy-dom: '*'
       jsdom: '*'
-      vite: ^7.3.7
+      vite: 7.3.8
     peerDependenciesMeta:
       '@edge-runtime/vm':
         optional: true
@@ -4116,7 +4116,7 @@ snapshots:
 
   '@jridgewell/sourcemap-codec@1.5.5': {}
 
-  '@kimchi-dev/kimchi-workflows@0.0.13(@earendil-works/pi-coding-agent@1.6.0(patch_hash=8f72986626c3e2adf77dbc80e73956290ef9893ce1ab3fd7f37467a216d19efc)(@aws-sdk/credential-provider-node@3.972.86)(@modelcontextprotocol/sdk@1.32.1(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(ws@8.22.0)(zod@4.6.7))(@earendil-works/pi-tui@1.6.0(patch_hash=b63a52180c62a31996662c56436fa87557f91ba7ca5aaa5fc5ca5a80ca76c960))(@opentelemetry/api@1.9.0)(typebox@1.3.7)(vite@7.3.7(@types/node@22.19.18)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.8.4))':
+  '@kimchi-dev/kimchi-workflows@0.0.13(@earendil-works/pi-coding-agent@1.6.0(patch_hash=8f72986626c3e2adf77dbc80e73956290ef9893ce1ab3fd7f37467a216d19efc)(@aws-sdk/credential-provider-node@3.972.86)(@modelcontextprotocol/sdk@1.32.1(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(ws@8.22.0)(zod@4.6.7))(@earendil-works/pi-tui@1.6.0(patch_hash=b63a52180c62a31996662c56436fa87557f91ba7ca5aaa5fc5ca5a80ca76c960))(@opentelemetry/api@1.9.0)(typebox@1.3.7)(vite@7.3.8(@types/node@22.19.18)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.8.4))':
     dependencies:
       '@earendil-works/pi-coding-agent': 1.6.0(patch_hash=8f72986626c3e2adf77dbc80e73956290ef9893ce1ab3fd7f37467a216d19efc)(@aws-sdk/credential-provider-node@3.972.86)(@modelcontextprotocol/sdk@1.32.1(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(ws@8.22.0)(zod@4.6.7)
       '@earendil-works/pi-tui': 1.6.0(patch_hash=b63a52180c62a31996662c56436fa87557f91ba7ca5aaa5fc5ca5a80ca76c960)
@@ -4125,7 +4125,7 @@ snapshots:
       jiti: 2.7.0
       typebox: 1.3.7
       typescript: 7.0.2
-      vitest: 4.1.12(@opentelemetry/api@1.9.0)(@types/node@22.19.18)(vite@7.3.7(@types/node@22.19.18)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.8.4))
+      vitest: 4.1.12(@opentelemetry/api@1.9.0)(@types/node@22.19.18)(vite@7.3.8(@types/node@22.19.18)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.8.4))
     transitivePeerDependencies:
       - '@edge-runtime/vm'
       - '@opentelemetry/api'
@@ -4886,13 +4886,13 @@ snapshots:
       chai: 6.2.2
       tinyrainbow: 3.1.1
 
-  '@vitest/mocker@4.1.12(vite@7.3.7(@types/node@22.19.18)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.8.4))':
+  '@vitest/mocker@4.1.12(vite@7.3.8(@types/node@22.19.18)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.8.4))':
     dependencies:
       '@vitest/spy': 4.1.12
       estree-walker: 3.0.3
       magic-string: 0.30.21
     optionalDependencies:
-      vite: 7.3.7(@types/node@22.19.18)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.8.4)
+      vite: 7.3.8(@types/node@22.19.18)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.8.4)
 
   '@vitest/pretty-format@4.1.12':
     dependencies:
@@ -6642,7 +6642,7 @@ snapshots:
       '@types/unist': 3.0.3
       vfile-message: 4.0.3
 
-  vite@7.3.7(@types/node@22.19.18)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.8.4):
+  vite@7.3.8(@types/node@22.19.18)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.8.4):
     dependencies:
       esbuild: 0.27.7
       fdir: 6.5.0(picomatch@4.0.4)
@@ -6657,10 +6657,10 @@ snapshots:
       tsx: 4.21.0
       yaml: 2.8.4
 
-  vitest@4.1.12(@opentelemetry/api@1.9.0)(@types/node@22.19.18)(vite@7.3.7(@types/node@22.19.18)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.8.4)):
+  vitest@4.1.12(@opentelemetry/api@1.9.0)(@types/node@22.19.18)(vite@7.3.8(@types/node@22.19.18)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.8.4)):
     dependencies:
       '@vitest/expect': 4.1.12
-      '@vitest/mocker': 4.1.12(vite@7.3.7(@types/node@22.19.18)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.8.4))
+      '@vitest/mocker': 4.1.12(vite@7.3.8(@types/node@22.19.18)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.8.4))
       '@vitest/pretty-format': 4.1.12
       '@vitest/runner': 4.1.12
       '@vitest/snapshot': 4.1.12
@@ -6677,7 +6677,7 @@ snapshots:
       tinyexec: 1.3.1
       tinyglobby: 0.2.16
       tinyrainbow: 3.1.1
-      vite: 7.3.7(@types/node@22.19.18)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.8.4)
+      vite: 7.3.8(@types/node@22.19.18)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.8.4)
       why-is-node-running: 2.3.0
     optionalDependencies:
       '@opentelemetry/api': 1.9.0
