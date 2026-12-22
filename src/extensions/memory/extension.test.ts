@@ -1004,7 +1004,8 @@ describe("memory extension", () => {
 		expect(vi.mocked(ctx.ui.notify).mock.calls.every((call) => !String(call[0]).startsWith("Recalled"))).toBe(true)
 	})
 
-	it("announces the first delivery once, then only updates the segment", async () => {
+	it("logs the first delivery once, then only updates the segment", async () => {
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
 		let n = 0
 		const search = vi.fn(async () => [{ memory: `distinct fact number ${++n}`, score: 0.6 }])
 		const { start } = await setup(
@@ -1016,16 +1017,16 @@ describe("memory extension", () => {
 		await flushRecall(() =>
 			expect(lastCallFor(vi.mocked(ctx.ui.setStatus).mock.calls, MEMORY_STATUS_KEY)).toEqual([MEMORY_STATUS_KEY, "2"]),
 		)
-		// The first delivery announced itself — exactly once, pluralized.
-		expect(vi.mocked(ctx.ui.notify).mock.calls.filter((call) => String(call[0]).startsWith("Recalled"))).toEqual([
-			["Recalled 1 memory", "info"],
-		])
+		// The first delivery logs exactly once, without spending a conversation line.
+		expect(warning).toHaveBeenCalledExactlyOnceWith("kimchi: recalled 1 memory")
+		expect(vi.mocked(ctx.ui.notify).mock.calls.filter((call) => String(call[0]).startsWith("Recalled"))).toEqual([])
 		// The later recall grew the segment silently — no second announce.
 		const statusCalls = vi.mocked(ctx.ui.setStatus).mock.calls.filter((call) => call[0] === MEMORY_STATUS_KEY)
 		expect(statusCalls.at(-1)).toEqual([MEMORY_STATUS_KEY, "2"])
 	})
 
-	it("pluralizes the first-recall notification for multi-fact digests", async () => {
+	it("pluralizes the first-recall log for multi-fact digests", async () => {
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
 		const ctx = createContext()
 		const search = vi.fn(async () => [
 			{ memory: "user prefers pnpm over npm", score: 0.7 },
@@ -1035,7 +1036,8 @@ describe("memory extension", () => {
 			createMemoryExtension({ isEnabled: () => true, createSearcher: async () => ({ search }) }),
 		)
 		await start(startEvent("set up the repo"), ctx)
-		expect(vi.mocked(ctx.ui.notify).mock.calls).toContainEqual(["Recalled 2 memories", "info"])
+		expect(warning).toHaveBeenCalledExactlyOnceWith("kimchi: recalled 2 memories")
+		expect(vi.mocked(ctx.ui.notify).mock.calls).not.toContainEqual(["Recalled 2 memories", "info"])
 	})
 
 	it("keeps recall retrieval hidden when a detached search fails", async () => {

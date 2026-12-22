@@ -11,6 +11,7 @@ import { loadWorkspaceFile } from "../../../sandbox/cloud/workspace-file.js"
 import { listWorkspaces } from "../../../sandbox/cloud/workspaces.js"
 import { type AcpSessionCallbacks, AcpSessionDetachedError } from "../../../sandbox/worker/acp-client.js"
 import { SESSION_TAG_PARENT_SESSION_ID } from "../../../sandbox/worker/types.js"
+import { logTuiNotice } from "../../../tui-console.js"
 import { runAsAgentWorker } from "../../agent-worker-context.js"
 import type { RemoteGitWorkflow } from "../../remote-run/git-workflow.js"
 import { captureBaseline, resolveSandboxGitConnection, SandboxGitError } from "../../remote-run/sandbox-git.js"
@@ -736,11 +737,8 @@ export class AgentManager {
 						} catch (err) {
 							const isSshLayer = err instanceof SandboxGitError && err.exitCode === 255
 							if (isSshLayer && attempt === 0) continue
-							// Was console.warn — invisible. This degrades the PR review at
-							// completion (no deterministic range), so tell the user now.
-							const message = `Pre-run snapshot failed: ${err instanceof Error ? err.message : err}. This is a one-time HEAD snapshot taken before the agent commits — diff review at completion will recover via merge-base instead.`
-							remoteUi.notify?.(message, "warning")
-							console.warn(`[agent-manager] baseline capture failed: ${err instanceof Error ? err.message : err}`)
+							// Not shown here: the completion step tells the user when the review falls back to merge-base (remote-run/post-completion.ts).
+							logTuiNotice(`[agent-manager] baseline capture failed: ${err instanceof Error ? err.message : err}`)
 							break
 						}
 					}

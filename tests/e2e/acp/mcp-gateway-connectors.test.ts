@@ -130,9 +130,11 @@ it("reports neutral empty-organization status only on request and stays quiet on
 		expect(notifications).not.toContain("Failed to connect to kimchi-mcp-gateway")
 
 		await prompt(fixture, sessionId, "/mcp status")
-		notifications = fixture.client.extNotifications.map((entry) => JSON.stringify(entry.params)).join("\n")
-		expect(notifications).toContain("Connectors in Your Organization")
-		expect(notifications).toContain("No organization connector tools available")
+		notifications = await waitFor(
+			() => fixture.client.extNotifications.map((entry) => JSON.stringify(entry.params)).join("\n"),
+			(text) =>
+				text.includes("Connectors in Your Organization") && text.includes("No organization connector tools available"),
+		)
 		expect(notifications).not.toContain("No MCP servers configured")
 	} finally {
 		await fixture.stop()

@@ -12,6 +12,7 @@ import {
 } from "@earendil-works/pi-tui"
 import { readSurveySeenAt, writeSurveySeenAt } from "../../config.js"
 import { truncateLinesToWidth } from "../../truncate-lines.js"
+import { logTuiNotice } from "../../tui-console.js"
 import { setTipWidgetLocation } from "../tips/index.js"
 
 export const INITIAL_SURVEY = {
@@ -74,7 +75,7 @@ export async function showInitialSurvey(ctx: ExtensionContext, options: ShowInit
 		try {
 			markInitialSurveySeen({ configPath: options.configPath, now: options.now })
 		} catch (err) {
-			ctx.ui.notify(`Could not save survey state: ${err instanceof Error ? err.message : String(err)}`, "warning")
+			logTuiNotice(`could not save survey state: ${err instanceof Error ? err.message : String(err)}`)
 		}
 		options.onShown?.(options.trigger)
 	}

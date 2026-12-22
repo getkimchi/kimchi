@@ -172,12 +172,14 @@ def invalid_reason(
         if not all(type(r) is int for r in reps) or sorted(reps) != list(range(NIGHTLY_REPS)):
             return f"incomplete reps in {sc}: got {_sorted_reps(reps)}, want {NIGHTLY_REPS}"
 
-    # The ledger profile is generation-scoped, like the gate's own comparison.
-    expected_generation = meta.get("ledger_generation")
-    for rec in night.records.get("ledger", []):
-        if rec.get("fixture_generation") != expected_generation:
-            return (f"ledger generation {rec.get('fixture_generation')!r}, "
-                    f"budgets use {expected_generation!r}")
+    # The ledger profiles are generation-scoped, like the gate's own comparison.
+    for scenario, meta_key in (("ledger", "ledger_generation"),
+                               ("ledger_work", "ledger_work_generation")):
+        expected_generation = meta.get(meta_key)
+        for rec in night.records.get(scenario, []):
+            if rec.get("fixture_generation") != expected_generation:
+                return (f"{scenario} generation {rec.get('fixture_generation')!r}, "
+                        f"budgets use {expected_generation!r}")
 
     # A rep that reconciled in a different implementation than the one
     # requested measures a different system, so its numbers cannot inform a

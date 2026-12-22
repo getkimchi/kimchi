@@ -32,6 +32,14 @@ import uuid
 NS = uuid.UUID("b3a1c0de-0000-4000-8000-000000000000")
 BASE_MS = 1793232000000  # 2026-10-29T00:00:00Z: deterministic, within the current billing window
 LEDGER_GENERATION = "ledger-heavy-v2"
+# Fixed-work ledger view: the same retained outbox history and a smaller record/
+# journal profile whose reconcile passes fit the product's 3 s pass budget on
+# the slower CI CPU. Its own generation so its budgets stay separate.
+# v2: the batch sampler now flushes before each batch boundary, so the
+# completed pass lands inside its batch instead of leaking into the next one;
+# per-batch instruction counts rose accordingly and the v1 budgets no longer
+# describe this measurement.
+LEDGER_WORK_GENERATION = "ledger-work-v2"
 
 LEDGER_SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -116,11 +124,32 @@ def js(obj):
 INITIAL_SURVEY_ID = "019e87cc-5033-0000-d9bd-5e6501640b6e"
 
 
+def seed_managed_tools(agent):
+    """Pre-install the managed search tools the TUI ensures on startup.
+
+    The TUI ensures fd and ripgrep on startup and downloads them when they
+    are missing from the agent bin dir and PATH (the download leaves the two
+    binaries behind in harness/bin). That network path is nondeterministic:
+    its writes are only counted when a sample catches the short-lived tar
+    child, so the session disk_w budget moved by up to a third between runs.
+    The scripted model never calls the grep/find tools, so placeholder
+    binaries in the agent bin dir short-circuit the lookup with a fixed, tiny
+    footprint."""
+    bin_dir = os.path.join(agent, "bin")
+    os.makedirs(bin_dir, exist_ok=True)
+    for name in ("fd", "rg"):
+        path = os.path.join(bin_dir, name)
+        with open(path, "w") as handle:
+            handle.write("#!/bin/sh\nexit 0\n")
+        os.chmod(path, 0o755)
+
+
 def seed_clean_home(home, base_url):
     """A minimal, migration-complete kimchi HOME against the fake provider."""
     cfg_dir = os.path.join(home, ".config", "kimchi")
     agent = os.path.join(cfg_dir, "harness")
     os.makedirs(agent, exist_ok=True)
+    seed_managed_tools(agent)
     with open(os.path.join(home, ".gitconfig"), "w") as g:
         g.write("[user]\n\tname = bench\n\temail = bench@example.com\n[init]\n\tdefaultBranch = main\n")
     cfg = {"apiKey": "fake", "llmEndpoint": base_url, "skillPaths": [], "migrationState": "done",

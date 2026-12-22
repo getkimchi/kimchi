@@ -175,6 +175,8 @@ export interface SearchStrategyConfig {
 
 export interface OnboardingConfig {
 	sessionModeWizardSeenAt?: string
+	tmuxKeyboardWarningSeenAt?: string
+	tmuxKeyboardWarningSeenText?: string
 	hideSessionModeDialog?: boolean
 	studioOnboardingSeenAt?: string
 	claudeCodeInstructionsNoticeSeenAt?: string
@@ -750,6 +752,14 @@ function parseOnboardingConfig(value: unknown): OnboardingConfig | undefined {
 		typeof raw.sessionModeWizardSeenAt === "string" && raw.sessionModeWizardSeenAt.length > 0
 			? raw.sessionModeWizardSeenAt
 			: undefined
+	const tmuxKeyboardWarningSeenAt =
+		typeof raw.tmuxKeyboardWarningSeenAt === "string" && raw.tmuxKeyboardWarningSeenAt.length > 0
+			? raw.tmuxKeyboardWarningSeenAt
+			: undefined
+	const tmuxKeyboardWarningSeenText =
+		typeof raw.tmuxKeyboardWarningSeenText === "string" && raw.tmuxKeyboardWarningSeenText.length > 0
+			? raw.tmuxKeyboardWarningSeenText
+			: undefined
 	const hideSessionModeDialog = typeof raw.hideSessionModeDialog === "boolean" ? raw.hideSessionModeDialog : undefined
 	const studioOnboardingSeenAt =
 		typeof raw.studioOnboardingSeenAt === "string" && raw.studioOnboardingSeenAt.length > 0
@@ -762,6 +772,8 @@ function parseOnboardingConfig(value: unknown): OnboardingConfig | undefined {
 
 	return {
 		...(sessionModeWizardSeenAt ? { sessionModeWizardSeenAt } : {}),
+		...(tmuxKeyboardWarningSeenAt ? { tmuxKeyboardWarningSeenAt } : {}),
+		...(tmuxKeyboardWarningSeenText ? { tmuxKeyboardWarningSeenText } : {}),
 		...(hideSessionModeDialog !== undefined ? { hideSessionModeDialog } : {}),
 		...(studioOnboardingSeenAt ? { studioOnboardingSeenAt } : {}),
 		...(claudeCodeInstructionsNoticeSeenAt ? { claudeCodeInstructionsNoticeSeenAt } : {}),
@@ -1299,6 +1311,31 @@ export function writeSessionModeWizardSeenAt(seenAt: string, configPath?: string
 	updateOnboardingConfig(path, (onboarding) => {
 		onboarding.sessionModeWizardSeenAt = seenAt
 	})
+}
+
+export function readTmuxKeyboardWarningSeenAt(configPath?: string): string | undefined {
+	return readConfigExtras(configPath ?? KIMCHI_CONFIG_PATH).onboarding?.tmuxKeyboardWarningSeenAt
+}
+
+export function readTmuxKeyboardWarningSeenText(configPath?: string): string | undefined {
+	return readConfigExtras(configPath ?? KIMCHI_CONFIG_PATH).onboarding?.tmuxKeyboardWarningSeenText
+}
+
+export function writeTmuxKeyboardWarningSeenAt(seenAt: string, seenText: string, configPath?: string): void {
+	const path = configPath ?? KIMCHI_CONFIG_PATH
+	updateConfigFile(
+		path,
+		(raw) => {
+			const onboarding =
+				raw.onboarding && typeof raw.onboarding === "object" && !Array.isArray(raw.onboarding)
+					? { ...(raw.onboarding as Record<string, unknown>) }
+					: {}
+			onboarding.tmuxKeyboardWarningSeenAt = seenAt
+			onboarding.tmuxKeyboardWarningSeenText = seenText
+			raw.onboarding = onboarding
+		},
+		{ strictJson: true },
+	)
 }
 
 export function readStudioOnboardingSeenAt(configPath?: string): string | undefined {

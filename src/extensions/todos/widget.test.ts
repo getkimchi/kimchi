@@ -1,12 +1,13 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent"
 import { visibleWidth } from "@earendil-works/pi-tui"
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest"
 import { createContext } from "../__mocks__/context.js"
 import { __resetTodoStore, applyWriteTodos } from "./store.js"
 import {
 	__resetTodoCrowding,
 	__test_buildTodoLines,
 	__test_summarizeTodos,
+	buildTodoChristmasTree,
 	buildTodoHeaderLine,
 	claimTodoCrowding,
 	clearTodoCrowding,
@@ -65,6 +66,7 @@ type TestUiContext = ExtensionContext & {
 	ui: ExtensionContext["ui"] & {
 		setWidget: ReturnType<typeof vi.fn>
 		setStatus: ReturnType<typeof vi.fn>
+		notify: ReturnType<typeof vi.fn>
 	}
 }
 
@@ -1250,11 +1252,168 @@ describe("remountTodosWidget", () => {
 function createUiContext(sessionId: string, setWidget: ReturnType<typeof vi.fn>): TestUiContext {
 	return {
 		hasUI: true,
+		mode: "tui",
 		sessionManager: { getSessionId: () => sessionId },
 		ui: {
 			theme,
 			setWidget,
 			setStatus: vi.fn(),
+			notify: vi.fn(),
 		},
 	} as TestUiContext
 }
+
+describe("christmas todo celebration", () => {
+	beforeEach(() => {
+		process.env.KIMCHI_XMAS = "on"
+		__resetTodoStore()
+		__resetTodoCrowding()
+		resetTodoWidgetState(createContext({ sessionManager: { getSessionId: () => TEST_SESSION_ID } }))
+	})
+
+	afterEach(() => {
+		delete process.env.KIMCHI_XMAS
+	})
+
+	it("builds the balanced small tree with ornaments in every slot", () => {
+		const lines = buildTodoChristmasTree(theme, 2)
+		// Four rows: star, crown, ornament tier, trunk — all at one width.
+		expect(lines).toHaveLength(4)
+		expect(new Set(lines.map((line) => visibleWidth(line))).size).toBe(1)
+		expect(lines[0]).toContain("★")
+		expect(lines[1]).toContain("▲▲▲")
+		expect(lines[3]).toContain("┃")
+		expect((lines.join("").match(/●/g) ?? []).length).toBe(2)
+		// Three completed todos still use the small tree.
+		expect(buildTodoChristmasTree(theme, 3)).toHaveLength(4)
+	})
+
+	it("scales to the large tree past three todos with all five slots ornamented", () => {
+		const ornamentColors: string[] = []
+		const colorTheme = {
+			fg: (color: string, text: string) => {
+				if (text === "●") ornamentColors.push(color)
+				return text
+			},
+		} as Theme
+		for (const count of [4, 7, 12]) {
+			const large = buildTodoChristmasTree(colorTheme, count)
+			expect(large).toHaveLength(5)
+			expect(new Set(large.map((line) => visibleWidth(line))).size).toBe(1)
+			expect((large.join("").match(/●/g) ?? []).length).toBe(5)
+			expect(large[4]).toContain("┃")
+		}
+		// Every ornament slot is filled, cycling the palette.
+		expect(ornamentColors.slice(0, 5)).toEqual(["mdLink", "error", "mdLink", "mdLink", "error"])
+	})
+
+	it("keeps the todo items visible and puts the tree beside them when every todo is completed", () => {
+		const setWidget = vi.fn()
+		const ctx = createUiContext(TEST_SESSION_ID, setWidget)
+		applyWriteTodos(
+			{
+				todos: [
+					{ content: "wrap", status: "completed" },
+					{ content: "deliver", status: "completed" },
+				],
+			},
+			TEST_SESSION_ID,
+		)
+		syncTodoWidget(ctx)
+
+		const component = setWidget.mock.calls[0][1]
+		const instance = component({ requestRender: vi.fn() }, theme)
+		const lines = instance.render(80)
+		const text = lines.join("\n")
+		expect(lines[0]).toContain("2/2 ✓")
+		// Items share rows with the tree (left of them): same strip height.
+		expect(lines[1]).toContain("★")
+		expect(lines[1]).toContain("wrap")
+		expect(lines[1].indexOf("★")).toBeLessThan(lines[1].indexOf("wrap"))
+		expect(lines[2]).toContain("deliver")
+		expect(text).toContain("●")
+		// Header + small tree's four rows; the tree is not stacked below.
+		expect(lines).toHaveLength(1 + buildTodoChristmasTree(theme, 2).length)
+	})
+
+	it("drops the tree on narrow terminals and keeps the rows inside the width", () => {
+		const setWidget = vi.fn()
+		const ctx = createUiContext(TEST_SESSION_ID, setWidget)
+		applyWriteTodos(
+			{
+				todos: [
+					{ content: "wrap", status: "completed" },
+					{ content: "deliver", status: "completed" },
+				],
+			},
+			TEST_SESSION_ID,
+		)
+		syncTodoWidget(ctx)
+		const component = setWidget.mock.calls[0][1]
+		const instance = component({ requestRender: vi.fn() }, theme)
+
+		expect(instance.render(80).join("")).toContain("★")
+		const narrow = instance.render(24)
+		const text = narrow.join("")
+		expect(text).not.toContain("★")
+		expect(text).toContain("wrap")
+		for (const line of narrow) expect(visibleWidth(line)).toBeLessThanOrEqual(20)
+	})
+
+	it("keeps the strip visible on all-done instead of auto-hiding", () => {
+		const setWidget = vi.fn()
+		const ctx = createUiContext(TEST_SESSION_ID, setWidget)
+		const tui = { requestRender: vi.fn() }
+		applyWriteTodos({ todos: [{ content: "finish", status: "pending" }] }, TEST_SESSION_ID)
+		syncTodoWidget(ctx)
+		const component = setWidget.mock.calls[0][1]
+		const instance = component(tui, theme)
+
+		applyWriteTodos({ todos: [{ id: 1, content: "finish", status: "completed" }] }, TEST_SESSION_ID)
+		syncTodoWidget(ctx)
+
+		// Christmas mode: the celebration tree stays up (non-empty render)…
+		expect(instance.render(80)).not.toEqual([])
+		// …and the one-time notify fired.
+		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("All 1 todos wrapped"), "info")
+	})
+
+	it("notifies exactly once for the all-done transition", () => {
+		const setWidget = vi.fn()
+		const ctx = createUiContext(TEST_SESSION_ID, setWidget)
+		applyWriteTodos({ todos: [{ content: "only", status: "completed" }] }, TEST_SESSION_ID)
+		syncTodoWidget(ctx)
+		syncTodoWidget(ctx)
+		syncTodoWidget(ctx)
+		expect(ctx.ui.notify).toHaveBeenCalledTimes(1)
+	})
+
+	it("auto-hides on all-done outside the season", () => {
+		process.env.KIMCHI_XMAS = "off"
+		const setWidget = vi.fn()
+		const ctx = createUiContext(TEST_SESSION_ID, setWidget)
+		// Mount while a todo is still active, then complete it.
+		applyWriteTodos({ todos: [{ content: "finish", status: "pending" }] }, TEST_SESSION_ID)
+		syncTodoWidget(ctx)
+		const component = setWidget.mock.calls[0][1]
+		const instance = component({ requestRender: vi.fn() }, theme)
+
+		applyWriteTodos({ todos: [{ id: 1, content: "finish", status: "completed" }] }, TEST_SESSION_ID)
+		syncTodoWidget(ctx)
+
+		expect(instance.render(80)).toEqual([])
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+	})
+
+	it("does not celebrate in non-TUI modes (ACP wire stays silent)", () => {
+		// ACP always binds a uiContext, so hasUI is true there — only the mode
+		// gate keeps the seasonal celebration notify off the wire for clients
+		// that opted into nothing (docs/acp-compat.md).
+		const setWidget = vi.fn()
+		const tuiCtx = createUiContext(TEST_SESSION_ID, setWidget)
+		const ctx = { ...tuiCtx, mode: "rpc" } as typeof tuiCtx
+		applyWriteTodos({ todos: [{ content: "only", status: "completed" }] }, TEST_SESSION_ID)
+		syncTodoWidget(ctx)
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+	})
+})

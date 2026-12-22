@@ -673,16 +673,18 @@ describe("handleRemoteCompletion — PR intent", () => {
 		mockCollectCompletionDiff.mockRejectedValueOnce(abort).mockResolvedValueOnce({ ...STAT })
 		const pi = makePi()
 		const ctx = makeCtx()
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
 		;(ctx.ui.select as ReturnType<typeof vi.fn>).mockResolvedValue("Done")
 
 		await handleRemoteCompletion(pi, ctx, "remote result", "plan", { remoteSession: REMOTE, gitWorkflow: GIT })
 
-		// Retry surfaced as an info line with the honest timeout wording --
-		// never Node's raw "The operation was aborted".
-		expect(ctx.ui.notify).toHaveBeenCalledWith(
+		// Retry logs the honest timeout wording without spending a conversation line.
+		expect(warning).toHaveBeenCalledWith("kimchi: diff collection stalled (connection timed out) — retrying once…")
+		expect(ctx.ui.notify).not.toHaveBeenCalledWith(
 			"Diff collection stalled (connection timed out) — retrying once…",
 			"info",
 		)
+		warning.mockRestore()
 		// The retry landed in the PR dropdown, not the degraded menu.
 		const [, options] = (ctx.ui.select as ReturnType<typeof vi.fn>).mock.calls[0] as [string, string[]]
 		expect(options).toContain("Push remote changes, pull and continue locally")
@@ -874,6 +876,51 @@ describe("handleRemoteCompletion — PR intent", () => {
 
 		await handleRemoteCompletion(pi2, ctx2, "remote result", "plan", { remoteSession: REMOTE, gitWorkflow: GIT })
 		expect(mockDeleteRemoteSession).not.toHaveBeenCalled()
+	})
+
+	it.each([
+		{ choice: "Pull the changes to my machine and finish", sync: true },
+		{ choice: "Done", sync: false },
+	])("logs remote deletion failure without notifying ($choice)", async ({ choice, sync }) => {
+		if (sync) {
+			vi.mocked(authenticateWorkspace).mockResolvedValue({
+				connectToken: "fresh-token",
+				expiresAt: "",
+				wsUrl: "wss://worker.example.com",
+				host: "worker.example.com",
+			})
+			vi.mocked(runRsync).mockResolvedValue({ fileCount: 1, totalBytes: 10, durationMs: 5 })
+		}
+		mockDeleteRemoteSession.mockRejectedValueOnce(new Error("delete unavailable"))
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
+		const pi = makePi()
+		const ctx = makeCtx()
+		vi.mocked(ctx.ui.select).mockResolvedValue(choice)
+
+		await handleRemoteCompletion(pi, ctx, "remote result", "plan", { remoteSession: REMOTE, gitWorkflow: GIT })
+
+		expect(ctx.ui.notify).not.toHaveBeenCalledWith(
+			expect.stringContaining("remote session could not be deleted"),
+			"warning",
+		)
+		expect(warning).toHaveBeenCalledWith("kimchi: remote session could not be deleted: delete unavailable")
+		warning.mockRestore()
+	})
+
+	it("honestly reports Done when the remote session cannot be deleted", async () => {
+		mockDeleteRemoteSession.mockRejectedValueOnce(new Error("delete unavailable"))
+		vi.spyOn(console, "warn").mockImplementation(() => {})
+		const pi = makePi()
+		const ctx = makeCtx()
+		vi.mocked(ctx.ui.select).mockResolvedValue("Done")
+
+		await handleRemoteCompletion(pi, ctx, "remote result", "plan", { remoteSession: REMOTE, gitWorkflow: GIT })
+
+		expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("was deleted"), "info")
+		expect(ctx.ui.notify).toHaveBeenCalledExactlyOnceWith(
+			"Done. The remote session could not be deleted; it expires on its own. Unpushed work on kimchi/fix-login is discarded when the workspace expires.",
+			"info",
+		)
 	})
 
 	it("declining push consent invokes neither the sandbox push nor the local fallback", async () => {

@@ -470,9 +470,9 @@ describe("buildRowView", () => {
 
 describe("row text with thinking time", () => {
 	const plainTheme = { fg: (_key: string, value: string) => value }
-	function finishedRun(): object[] {
+	function finishedRun(now = Date.now()): object[] {
 		const run = [mockToolFull("read", { path: "a.ts" }), mockToolFull("read", { path: "b.ts" })]
-		;(run[1] as any).rendererState = { _executionStartedAt: Date.now() - 5000, _executionEndedAt: Date.now() }
+		;(run[1] as any).rendererState = { _executionStartedAt: now - 5000, _executionEndedAt: now }
 		return run
 	}
 	const header = (segment: FoldSegment) => buildRowView(segment, plainTheme, HINT).render(120)[0] ?? ""
@@ -490,7 +490,7 @@ describe("row text with thinking time", () => {
 	it("spans the row time over its thinking too", () => {
 		const now = Date.now()
 		const segment = {
-			...segmentOf(finishedRun()),
+			...segmentOf(finishedRun(now)),
 			thought: { durationMs: 3_000, startedAt: now - 9_000, endedAt: now - 6_000 },
 		}
 		expect(header(segment)).toContain("✓ Worked for 9s · thought 3s, read 2 files")
@@ -499,7 +499,7 @@ describe("row text with thinking time", () => {
 	it("ends the row time at thinking that comes after its tools", () => {
 		const now = Date.now()
 		const segment = {
-			...segmentOf(finishedRun()),
+			...segmentOf(finishedRun(now)),
 			thought: { durationMs: 2_000, startedAt: now + 1_000, endedAt: now + 3_000 },
 		}
 		expect(header(segment)).toContain("✓ Worked for 8s")

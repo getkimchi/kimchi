@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { expect, test } from "@microsoft/tui-test"
-import { STARTUP_TIMEOUT_MS, waitForText } from "./support/assertions.js"
+import { fullText, STARTUP_TIMEOUT_MS, waitForText } from "./support/assertions.js"
 import { runKimchiSession, runMcpKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 
 test.use(TUI_TEST_CONFIG)
@@ -45,8 +45,8 @@ test("does not execute an untrusted repository MCP server during startup", async
 		async (_fixture, trace) => {
 			await delay(500)
 			expect(existsSync(sentinel)).toBe(false)
-			await waitForText(terminal, "Project MCP configuration is not trusted")
-			trace.step("repository MCP process remained stopped after trust was denied")
+			expect(fullText(terminal)).not.toContain("Project MCP configuration is not trusted")
+			trace.step("repository MCP process remained stopped after trust was denied, without a repeated warning")
 		},
 	)
 })

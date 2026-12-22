@@ -1,5 +1,12 @@
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent"
-import { Key, type TuiMouseEvent, type TuiMouseEventResult, truncateToWidth } from "@earendil-works/pi-tui"
+import {
+	Key,
+	type TuiMouseEvent,
+	type TuiMouseEventResult,
+	truncateToWidth,
+	visibleWidth,
+} from "@earendil-works/pi-tui"
+import { isChristmasActive } from "../../config/christmas-config.js"
 import { readE2eSeam } from "../e2e-seam.js"
 import { BRAILLE_FRAMES } from "../spinner.js"
 import { hasEffectivePendingCheckin } from "./checkin-gate.js"
@@ -446,7 +453,12 @@ function headerScopeLabel(groups: WidgetScopeGroup[]): string | undefined {
 	return formatScopeLabel(groups[0].scope)
 }
 
-function buildTodoWidgetLines(theme: Theme, state: TodoWidgetState, sessionId: string): string[] {
+function buildTodoWidgetLines(
+	theme: Theme,
+	state: TodoWidgetState,
+	sessionId: string,
+	availableWidth: number,
+): string[] {
 	const groups = collectWidgetScopes(sessionId)
 
 	if (groups.length === 0) {
@@ -467,15 +479,91 @@ function buildTodoWidgetLines(theme: Theme, state: TodoWidgetState, sessionId: s
 		]
 	}
 
+	const headerLine = buildTodoHeaderLine(theme, counts, false, {
+		scopeLabel,
+		spinnerFrame: state.spinnerFrame,
+		agentActive: state.agentActive,
+	})
+
+	// All done in season: the list stays visible, with the tree beside it.
+	const allDone = counts.total > 0 && counts.completed === counts.total
 	const body = buildTodoBodyLines(theme, groups, state, terminalRows)
-	return [
-		buildTodoHeaderLine(theme, counts, false, {
-			scopeLabel,
-			spinnerFrame: state.spinnerFrame,
-			agentActive: state.agentActive,
-		}),
-		...body,
-	]
+	if (allDone && isChristmasActive()) {
+		return [headerLine, ...placeTreeBesideList(body, buildTodoChristmasTree(theme, counts.completed), availableWidth)]
+	}
+
+	return [headerLine, ...body]
+}
+
+// ── Christmas celebration tree ─────────────────────────────────────────────
+
+/** Ornament colors for the completed-todos tree, cycled like fairy lights. */
+const TREE_ORNAMENT_COLORS = ["mdLink", "error", "mdLink"] as const
+
+interface TreeRow {
+	/** Row template: `o` marks an ornament slot, `▲` a tree cell, `★` the star. */
+	text: string
+}
+
+// Star, crown, ornament tier, trunk — four rows small / five rows large.
+const TREE_SMALL_ROWS: TreeRow[] = [{ text: "   ★   " }, { text: "  ▲▲▲  " }, { text: " ▲o▲o▲ " }]
+const TREE_LARGE_ROWS: TreeRow[] = [
+	{ text: "    ★    " },
+	{ text: "   ▲▲▲   " },
+	{ text: "  ▲o▲o▲  " },
+	{ text: " ▲o▲o▲o▲ " },
+]
+
+/** Celebration tree: every slot is an ornament, cycling the shared colors.
+ *  Small tree for up to three todos, large for more. */
+export function buildTodoChristmasTree(theme: Theme, completedCount: number): string[] {
+	const rows = completedCount > 3 ? TREE_LARGE_ROWS : TREE_SMALL_ROWS
+	let ornamentIndex = 0
+	const lines = rows.map(({ text }) => {
+		let line = ""
+		for (const ch of text) {
+			if (ch === "o") {
+				line += theme.fg(TREE_ORNAMENT_COLORS[ornamentIndex % TREE_ORNAMENT_COLORS.length], "●")
+				ornamentIndex++
+			} else if (ch === "★") {
+				line += theme.fg("warning", ch)
+			} else if (ch === "▲") {
+				line += theme.fg("success", ch)
+			} else {
+				line += ch
+			}
+		}
+		return line
+	})
+	const trunk = theme.fg("dim", "┃")
+	const pad = " ".repeat(rows === TREE_LARGE_ROWS ? 4 : 3)
+	lines.push(`${pad}${trunk}${pad}`)
+	return lines
+}
+
+/** Narrowest list column a tree may squeeze into; below it the tree is dropped. */
+const MIN_SIDE_BY_SIDE_LIST_WIDTH = 20
+const TREE_LIST_GAP = "  "
+
+/** Tree on the left, list to its right, sharing rows so the strip does not
+ *  grow by the tree's height. Too narrow for both columns: list alone. */
+function placeTreeBesideList(list: string[], tree: string[], maxWidth: number): string[] {
+	const treeWidth = Math.max(0, ...tree.map((line) => visibleWidth(line)))
+	const listBudget = maxWidth - TREE_LIST_GAP.length - treeWidth
+	if (listBudget < MIN_SIDE_BY_SIDE_LIST_WIDTH) return list
+	const rows = Math.max(list.length, tree.length)
+	const lines: string[] = []
+	for (let row = 0; row < rows; row++) {
+		const left = tree[row] ?? ""
+		const right = list[row]
+		if (right === undefined) {
+			lines.push(left)
+			continue
+		}
+		const pad = " ".repeat(Math.max(0, treeWidth - visibleWidth(left)))
+		lines.push(`${left}${pad}${TREE_LIST_GAP}${truncateToWidth(right, listBudget)}`)
+	}
+	return lines
 }
 
 function stopSpinner(state: TodoWidgetState): void {
@@ -526,6 +614,7 @@ export function resetTodoWidgetState(ctx: ExtensionContext): void {
 	const state = todoWidgetStates.get(sessionId)
 	if (state) stopSpinner(state)
 	todoWidgetStates.delete(sessionId)
+	celebratedAllDoneSessions.delete(sessionId)
 }
 
 function requestTodoRender(ctx: ExtensionContext): void {
@@ -607,8 +696,9 @@ function mountTodoWidget(
 		return {
 			render(width: number): string[] {
 				if (!state.visible) return []
-				return buildTodoWidgetLines(theme, state, sessionId).map((line) =>
-					truncateToWidth(line, Math.max(1, width - 4)),
+				const contentWidth = Math.max(1, width - 4)
+				return buildTodoWidgetLines(theme, state, sessionId, contentWidth).map((line) =>
+					truncateToWidth(line, contentWidth),
 				)
 			},
 			invalidate: unregister,
@@ -719,9 +809,36 @@ export function syncTodoWidget(ctx: ExtensionContext): void {
 	const sessionId = ctx.sessionManager.getSessionId()
 	const counts = countAllActiveTodos(sessionId)
 	const state = getTodoWidgetState(ctx)
-	if (!state.hidden && hasActiveTodos(counts)) showTodoWidget(ctx)
+	maybeCelebrateAllDone(ctx, sessionId, counts)
+	// Christmas: an all-done list keeps its strip visible as the celebration
+	// tree instead of auto-hiding.
+	const allDone = counts.total > 0 && counts.completed === counts.total
+	const keepVisible = allDone && isChristmasActive()
+	if (!state.hidden && (hasActiveTodos(counts) || keepVisible)) showTodoWidget(ctx)
 	else clearTodoWidget(ctx)
 	setTodosStatus(ctx)
+}
+
+/** Sessions whose all-done celebration has already fired; cleared when a new
+ *  active todo appears so the next full completion celebrates again. */
+const celebratedAllDoneSessions = new Set<string>()
+
+/** Fire the one-time "all wrapped" celebration on the transition into an
+ *  all-completed list (Christmas season only). TUI-only: ACP clients that
+ *  opted into nothing must not newly receive notify emissions for a
+ *  calendar-dependent celebration (see docs/acp-compat.md). */
+function maybeCelebrateAllDone(ctx: ExtensionContext, sessionId: string, counts: TodoCounts): void {
+	if (ctx.mode !== "tui") return
+	const allDone = counts.total > 0 && counts.completed === counts.total
+	if (!allDone) {
+		// Re-arm regardless of season: the next full completion celebrates again.
+		celebratedAllDoneSessions.delete(sessionId)
+		return
+	}
+	if (!isChristmasActive()) return
+	if (celebratedAllDoneSessions.has(sessionId)) return
+	celebratedAllDoneSessions.add(sessionId)
+	ctx.ui.notify(`🎄 All ${counts.total} todos wrapped — the elves are proud!`, "info")
 }
 
 export function disposeTodoWidget(ctx: ExtensionContext): void {
@@ -737,6 +854,7 @@ export function disposeTodoWidget(ctx: ExtensionContext): void {
 		state.ctx = undefined
 	}
 	todoWidgetStates.delete(sessionId)
+	celebratedAllDoneSessions.delete(sessionId)
 }
 
 export function registerTodoShortcut(pi: ExtensionAPI): void {

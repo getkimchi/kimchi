@@ -19,7 +19,8 @@ import { writeConfigSetting } from "../config/settings.js"
 import type { ModelRequestMetadata } from "../http/instrument-fetch.js"
 import { isResourceEnabled } from "../resources/store.js"
 import { isDefaultToolEnabled } from "../settings-watcher.js"
-import { readPlanWorkId, savePlanMarkdown, UNRETAINED_PLAN_NOTICE } from "../shared/planning/plan-markdown.js"
+import { readPlanWorkId, savePlanMarkdown } from "../shared/planning/plan-markdown.js"
+import { logTuiNotice } from "../tui-console.js"
 import { notifyUser } from "../utils/notify-user.js"
 import { getVersion } from "../utils.js"
 import { derefToolArgsForExecution } from "./pii-redaction/vault.js"
@@ -550,9 +551,9 @@ function hasWorkOutput(ctx: ExtensionContext, workId: string): boolean {
 	}
 	return ledgerHasWorkOutput(getAgentDir(), workId)
 }
-/** Visible, non-fatal warning shared by every attribution caller. */
-export function warnWorkAttribution(ctx: Pick<ExtensionContext, "hasUI" | "ui">, error: unknown): void {
-	notifyUser(ctx, `Work attribution unavailable: ${error instanceof Error ? error.message : String(error)}`, "warning")
+/** Non-fatal diagnostic shared by every attribution caller. */
+export function warnWorkAttribution(error: unknown): void {
+	logTuiNotice(`work attribution unavailable: ${error instanceof Error ? error.message : String(error)}`)
 }
 /** A null identity denotes a child whose parent attribution was unavailable. */
 export function createWorkAttributionExtension(
@@ -615,7 +616,7 @@ export function createWorkAttributionExtension(
 			try {
 				bind(ctx)
 			} catch (error) {
-				warnWorkAttribution(ctx, error)
+				warnWorkAttribution(error)
 			}
 			if (!isChild && !stopReconciliation) stopReconciliation = subscribeFileReconciliation()
 			pi.registerTool(createCommitTrackingBashTool(ctx))
@@ -761,7 +762,7 @@ export function createWorkAttributionExtension(
 				const captured = await captureWorkScope(cwd)
 				if (ctx.cwd === cwd && getWorkId(ctx) === workId) saveFirstScope(workId, credential, captured)
 			} catch (error) {
-				warnWorkAttribution(ctx, error)
+				warnWorkAttribution(error)
 			}
 		})
 		pi.on("message_start", async (event, ctx) => {
@@ -901,7 +902,7 @@ export function createWorkAttributionExtension(
 							history ?? readContinuationHistory(getAgentDir()),
 						)
 					} catch (error) {
-						warnWorkAttribution(ctx, error)
+						warnWorkAttribution(error)
 					}
 					if (model && matchingOn) await rememberWorkIntent(ctx.cwd, found.workId, event.text)
 					return
@@ -1027,7 +1028,7 @@ export function createWorkAttributionExtension(
 					})
 			} catch (error) {
 				matchingOutcome = "failed"
-				warnWorkAttribution(ctx, error)
+				warnWorkAttribution(error)
 			} finally {
 				if (!started && generation === inputGeneration)
 					trackPRCostMetric({
@@ -1047,7 +1048,7 @@ export function createWorkAttributionExtension(
 				activeRequests.set(workLedgerPath(ctx), identity)
 			} catch (error) {
 				activeRequests.delete(workLedgerPath(ctx))
-				warnWorkAttribution(ctx, error)
+				warnWorkAttribution(error)
 			}
 		})
 		pi.on("turn_start", (_event, ctx) => {
@@ -1249,7 +1250,11 @@ export function createWorkAttributionExtension(
 						staleWarning ? "warning" : "info",
 					)
 				} catch (error) {
-					warnWorkAttribution(ctx, error)
+					notifyUser(
+						ctx,
+						`Work attribution unavailable: ${error instanceof Error ? error.message : String(error)}`,
+						"warning",
+					)
 				}
 			},
 		})
@@ -1284,8 +1289,6 @@ export function saveToolPlan(
 	const workId = tryWorkAttribution(() => origin?.workId ?? getWorkId(work))
 	try {
 		const saved = savePlanMarkdown({ cwd: work.cwd, ...plan, workId })
-		// The log has the cause; a missing retained copy also changes how the plan can continue.
-		if (workId && !saved.snapshotPath && ctx.hasUI) ctx.ui.notify(`${label}: ${UNRETAINED_PLAN_NOTICE}`, "warning")
 		if (workId)
 			tryWorkAttribution(() =>
 				appendWorkRecord(work, { type: "plan", ...saved, ...(origin && { requestId: origin.requestId }) }, workId),

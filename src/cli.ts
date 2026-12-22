@@ -103,6 +103,7 @@ import branchCommandExtension from "./extensions/branch-command.js"
 import bugReportDestinationExtension from "./extensions/bug-report.js"
 import buildInfoExtension from "./extensions/build-info.js"
 import cacheSummaryExtension from "./extensions/cache-summary.js"
+import christmasExtension from "./extensions/christmas/index.js"
 import claudeCodeHooksAdapter from "./extensions/claude-code-hook-adapter/index.js"
 import claudeCodeSkillsExtension from "./extensions/claude-code-skills/index.js"
 import clipboardImageExtension from "./extensions/clipboard-image.js"
@@ -218,6 +219,8 @@ import toolRenderingExtension from "./extensions/tool-rendering.js"
 import traceIdExtension from "./extensions/trace-id.js"
 import uiExtension from "./extensions/ui.js"
 import undecodableImageSanitizerExtension from "./extensions/undecodable-image-sanitizer.js"
+import usageCommandExtension from "./extensions/usage-breakdown/command.js"
+import usageBreakdownExtension from "./extensions/usage-breakdown/index.js"
 import { installKimchiHostPorts } from "./extensions/work-attribution/host-ports.js"
 import { installNativeUsageCapture } from "./extensions/work-attribution/native-usage.js"
 import {
@@ -969,7 +972,7 @@ async function cliMain(): Promise<void> {
 						] satisfies ManagedExtensionFactory[]),
 					]
 				: []
-			// Config-derived skill paths resolve lazily: the trust prompt is answered
+			// Config-derived skill paths resolve lazily: the trust prompt is resolved
 			// inside pi's main() (after this point), and resource discovery re-runs
 			// post-trust — a frozen array here would keep a newly trusted project's
 			// configured skills invisible until a restart even after trusting.
@@ -1046,6 +1049,7 @@ async function cliMain(): Promise<void> {
 				reviewCommandExtension,
 				statsExtension,
 				statusExtension,
+				usageCommandExtension,
 				budgetCommandExtension,
 				branchCommandExtension,
 				...terminalUiExtensionFactories,
@@ -1152,6 +1156,7 @@ async function cliMain(): Promise<void> {
 				] satisfies ManagedExtensionFactory[]),
 				hideThinkingExtension,
 				thinkingStepsExtension,
+				christmasExtension,
 				assistantPrefixExtension,
 				clipboardImageExtension,
 				// Binary document intake: read-tool redirect + @file stubbing. Runs in
@@ -1216,6 +1221,7 @@ async function cliMain(): Promise<void> {
 				contextAssemblyExtension,
 				cacheSummaryExtension,
 				prReportingPolicyStartupExtension,
+				usageBreakdownExtension,
 				...policyManagedExtensionFactories([
 					{ id: COST_PER_PR_RESOURCE_ID, factory: createWorkAttributionExtension() },
 					{ id: COST_PER_PR_RESOURCE_ID, factory: pullRequestStatusExtension },

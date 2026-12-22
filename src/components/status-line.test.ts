@@ -18,6 +18,7 @@ import {
 	buildControlsLineSegments,
 	buildScriptPayload,
 	buildStatusLineSegments,
+	contextBarFilled,
 	entriesAssistantUsageTotals,
 	renderFittedLine,
 	type SegmentId,
@@ -2034,5 +2035,39 @@ describe("remote workspace badge", () => {
 			})
 			expect(segs[0].id).toBe("remote")
 		})
+	})
+})
+
+describe("christmas candy-cane context bar", () => {
+	afterEach(() => {
+		delete process.env.KIMCHI_XMAS
+	})
+
+	it("stripes red and white during the season", () => {
+		process.env.KIMCHI_XMAS = "on"
+		const theme = createMockTheme()
+		const bar = contextBarFilled(theme as Theme, 5)
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI assertions on real SGR output
+		const reds = bar.match(/\x1b\[38;(?:2;211;47;47|5;196)m/g)?.length ?? 0
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI assertions on real SGR output
+		const whites = bar.match(/\x1b\[38;(?:2;245;245;245|5;231)m/g)?.length ?? 0
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI assertions on real SGR output
+		const greens = bar.match(/\x1b\[38;2;74;150;125m|\x1b\[38;5;35m/g)?.length ?? 0
+		expect(reds).toBe(3) // even indices 0, 2, 4
+		expect(whites).toBe(2) // odd indices 1, 3
+		expect(greens).toBe(0)
+	})
+
+	it("stays success-green outside the season", () => {
+		process.env.KIMCHI_XMAS = "off"
+		const theme = createMockTheme()
+		const bar = contextBarFilled(theme as Theme, 5)
+		// The theme's own success color (the mock's \\x1b[39m fallback) wraps a
+		// solid run of blocks — no red/white stripes anywhere.
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI assertions on real SGR output
+		expect(bar).not.toMatch(/\x1b\[38;(?:2;211;47;47|5;196)m/)
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI assertions on real SGR output
+		expect(bar).not.toMatch(/\x1b\[38;(?:2;245;245;245|5;231)m/)
+		expect(bar).toContain("█".repeat(5))
 	})
 })

@@ -79,8 +79,7 @@ describe("ModelSwitchComponent", () => {
 	})
 
 	it("digits are ordinary text in the reason field", () => {
-		// Unlike the rating dialog there are no predefined options here, so a
-		// digit is never a jump key.
+		// There are no predefined options here, so a digit is never a jump key.
 		const { component, done } = makeComponent()
 		for (const ch of "3x slower") {
 			component.handleInput(ch)
