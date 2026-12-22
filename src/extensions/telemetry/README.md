@@ -287,6 +287,16 @@ Guard and nudge extensions publish semantic facts on the `steer:fired` / `steer:
 >
 > **Turn indexing:** `turn_index` is 1-based, session-scoped, and strictly increasing — one LLM round-trip per turn, never reset across prompts. `0` appears only on records emitted before the session's first LLM turn (treat as pre-turn). `user_message` records carry the turn their run starts in, so depth-into-run is derivable: `turn_index − (the run's user_message turn_index) + 1`.
 
+## Language Drift Events
+
+The language-drift extension publishes `language_drift:detected` when a finished main-session reply is classified as unwanted Chinese. `handlers/language-drift.ts` validates the closed-vocabulary payload and forwards only the allowlisted fields below; reply text, user text, file paths and the pinned language value are never sent. `user_script` is a coarse script category, `han_letters` counts the reply's own Chinese prose, and `model` / `routed_model` allow the rate to be measured by requested and routed model.
+
+| Record | When | Attributes |
+|---|---|---|
+| `language_drift.detected` | A reply receives a `drift` or `unsure` outcome | `outcome`, `pinned`, `user_script`, `han_letters`, optional `routed_model`, `turn_index`, optional `model`, `after_tool_result`, optional `thinking_level`, `is_subagent`, `interactive` |
+
+The server stores this record as a `kimchi.language_drift.detected` metric row. The receiver must be deployed before clients send the record.
+
 ## Workflow Events
 
 Published by `@kimchi-dev/kimchi-workflows` on the **single** pi.events channel `workflow:telemetry` (an envelope: every payload carries an `event` discriminator), translated here by one handler (`handlers/workflows.ts`). The OTLP name is a mechanical derivation — `workflow.` + `event` with `_` → `.` — and payload fields pass through as attributes unchanged (minus `event`). Object-valued fields are flattened generically, one level, into dotted attributes: the error envelope `error: { message }` becomes `error.message`, and envelope fields the producer adds later (`error.retryable`, `error.kind`) ship with no change here. Unknown `event` values are forwarded the same way, so producer-side additions ship without a change here. The canonical contract (channel, event types, payload shapes) lives in the producer's `src/host/telemetry-events.ts`; `workflow-events.ts` here is a mirror.
