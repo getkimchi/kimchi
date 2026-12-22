@@ -12,7 +12,8 @@ const MAX_FUTURE_MS = 24 * 60 * 60 * 1000
 const MAX_CLAIM_AGE_MS = 10 * 60 * 1000
 const MAX_TMP_AGE_MS = 60 * 60 * 1000
 const ACCOUNT = /^[A-Za-z0-9]{0,128}$/
-const REPORT_FILE = /^(\d+)-\d+-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json(\.claim)?$/i
+const REPORT_FILE =
+	/^(\d+)-\d+-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json(?:\.(\d+)\.claim|(\.claim)?)$/i
 
 export interface PendingEntry {
 	account: string
@@ -63,6 +64,19 @@ function readEntries(path: string, now: number): PendingEntry[] {
 function reportFileTime(name: string): number | undefined {
 	const match = REPORT_FILE.exec(name)
 	return match ? Number(match[1]) : undefined
+}
+
+function reportClaimTime(name: string): number | undefined {
+	const match = REPORT_FILE.exec(name)
+	const value = match?.[2] === undefined ? Number.NaN : Number(match[2])
+	return Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
+
+function originalReportName(name: string): string | undefined {
+	const match = REPORT_FILE.exec(name)
+	if (!match?.[2] && !match?.[3]) return undefined
+	const suffix = match[2] === undefined ? ".claim" : `.${match[2]}.claim`
+	return name.slice(0, -suffix.length)
 }
 
 function enforceFileLimit(dir: string): void {
@@ -119,9 +133,13 @@ function cleanup(dir: string, now: number): void {
 					rmSync(path, { force: true })
 					continue
 				}
-				if (timestamp !== undefined && name.endsWith(".claim") && timestamp < now - MAX_CLAIM_AGE_MS) {
-					// A crashed sender releases its claim; the records are taken again below.
-					renameSync(path, join(dir, name.slice(0, -".claim".length)))
+				if (name.endsWith(".claim")) {
+					const originalName = originalReportName(name)
+					const claimed = reportClaimTime(name)
+					if (originalName !== undefined && (claimed === undefined || claimed < now - MAX_CLAIM_AGE_MS)) {
+						// A crashed sender releases its claim; the records are taken again below.
+						renameSync(path, join(dir, originalName))
+					}
 				}
 			} catch {
 				// Another process may have claimed or removed this file first.
@@ -131,10 +149,6 @@ function cleanup(dir: string, now: number): void {
 	} catch {
 		// A missing or unreadable pending directory simply has no work.
 	}
-}
-
-function claimName(name: string): string {
-	return name.endsWith(".claim") ? name : `${name}.claim`
 }
 
 export function takePending(dir: string, account: string, now: number = Date.now()): PendingTake {
@@ -147,8 +161,9 @@ export function takePending(dir: string, account: string, now: number = Date.now
 			.sort()
 			.reverse()
 		for (const name of names) {
+			if (newest.length >= MAX_PENDING) break
 			const original = join(dir, name)
-			const claim = join(dir, claimName(name))
+			const claim = `${original}.${now}.claim`
 			try {
 				// Renaming gives exactly one process ownership of this file.
 				renameSync(original, claim)
@@ -162,14 +177,27 @@ export function takePending(dir: string, account: string, now: number = Date.now
 			for (const entry of batch) (entry.account === account ? own : other).push(entry)
 			// Foreign reports become independently waitable before this sender finishes.
 			if (other.length > 0) appendPending(dir, other, now)
-			// Rollback restores only this account's entries; foreign entries now have a new home.
+			const queued = new Set<PendingEntry>()
+			const retained: PendingEntry[] = []
+			for (const entry of [...own].reverse()) {
+				if (newest.length < MAX_PENDING) {
+					newest.push(entry)
+					queued.add(entry)
+				} else {
+					retained.push(entry)
+				}
+			}
+			// Reports outside this batch retain an independent waiting-file home.
+			if (retained.length > 0) appendPending(dir, retained.reverse(), now)
+			// Rollback restores only queued entries; all others now have a new home.
 			try {
-				writeJson(claim, { v: 1, reports: own.map((entry) => ({ account: entry.account, report: entry.record })) })
+				const reports = own.filter((entry) => queued.has(entry))
+				writeJson(claim, {
+					v: 1,
+					reports: reports.map((entry) => ({ account: entry.account, report: entry.record })),
+				})
 			} catch {
 				// A failed rewrite leaves the original claim safe on disk.
-			}
-			for (const entry of [...own].reverse()) {
-				if (newest.length < MAX_PENDING) newest.push(entry)
 			}
 		}
 	} catch {

@@ -245,7 +245,7 @@ import {
 import { getAcpClientInfo, IS_ACP_MODE } from "./modes/acp/state.js"
 import { injectOllamaProvider, readOllamaModelMetadata, resolveOllamaHost } from "./ollama.js"
 import { syncPiAuth } from "./pi-auth.js"
-import { sendWaitingReports } from "./reporting/report.js"
+import { markSessionRun, sendWaitingReports } from "./reporting/report.js"
 import { startReporting } from "./reporting/start.js"
 import resourcesExtension from "./resources/extension.js"
 import {
@@ -566,6 +566,7 @@ async function cliMain(): Promise<void> {
 		} else {
 			// Once per session run (terminal, ACP, print, JSON, or RPC); never for
 			// dispatched subcommands or help/version exits.
+			markSessionRun()
 			void sendWaitingReports()
 			const sessionLaunch = startSessionLaunch(startBashParserInit)
 			const experimentalFeatures = isExperimentalFeaturesArg(originalArgs)

@@ -38,11 +38,14 @@ interface ClaimedFile {
 const HOUR_MS = 60 * 60 * 1000
 const MAX_RUN_FILES = 2_000
 const RUN_MAX_AGE_MS = 30 * 24 * HOUR_MS
+const COUNTS_ONLY_INTERVAL_MS = 24 * HOUR_MS
 const MAX_CLAIM_AGE_MS = 10 * 60 * 1000
 const MAX_TMP_AGE_MS = HOUR_MS
 const ACCOUNT = /^[A-Za-z0-9]{0,128}$/
 const VERSION = /^[\w.+-]{1,64}$/
-const RUN_FILE = /^(\d+)-\d+-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json(\.claim)?$/i
+const RUN_FILE =
+	/^(\d+)-\d+-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json(?:\.(\d+)\.claim|(\.claim)?)$/i
+const COUNTS_ATTEMPT_SUFFIX = ".counts-attempt"
 const CHANNELS = new Set<Channel>(["release", "canary", "dev", "unknown"])
 const OUTCOMES = new Set<RunOutcome>(["exited", "errored", "crashed"])
 const STORED_KEYS = "account,channel,hour,outcome,release,v"
@@ -95,6 +98,34 @@ function runFileTime(name: string): number | undefined {
 	return match ? Number(match[1]) : undefined
 }
 
+function runClaimTime(name: string): number | undefined {
+	const match = RUN_FILE.exec(name)
+	const value = match?.[2] === undefined ? Number.NaN : Number(match[2])
+	return Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
+
+function originalRunName(name: string): string | undefined {
+	const match = RUN_FILE.exec(name)
+	if (!match?.[2] && !match?.[3]) return undefined
+	const suffix = match[2] === undefined ? ".claim" : `.${match[2]}.claim`
+	return name.slice(0, -suffix.length)
+}
+
+function attemptMarker(dir: string, account: string): string {
+	return join(dir, `${account}${COUNTS_ATTEMPT_SUFFIX}`)
+}
+
+function readCountsOnlyAttempt(dir: string, account: string): number | undefined {
+	try {
+		const marker: unknown = JSON.parse(readFileSync(attemptMarker(dir, account), "utf8"))
+		if (typeof marker !== "object" || marker === null) return undefined
+		const at = (marker as { at?: unknown }).at
+		return typeof at === "number" && Number.isSafeInteger(at) && at >= 0 ? at : undefined
+	} catch {
+		return undefined
+	}
+}
+
 function enforceFileLimit(dir: string): void {
 	try {
 		const files = readdirSync(dir)
@@ -122,8 +153,20 @@ function cleanup(dir: string, now: number): void {
 					rmSync(path, { force: true })
 					continue
 				}
-				if (name.endsWith(".claim") && statSync(path).mtimeMs < now - MAX_CLAIM_AGE_MS) {
-					renameSync(path, join(dir, name.slice(0, -".claim".length)))
+				if (name.endsWith(COUNTS_ATTEMPT_SUFFIX)) {
+					const parsed: unknown = JSON.parse(readFileSync(path, "utf8"))
+					const at = typeof parsed === "object" && parsed !== null ? (parsed as { at?: unknown }).at : undefined
+					if (typeof at !== "number" || !Number.isSafeInteger(at) || at < now - RUN_MAX_AGE_MS) {
+						rmSync(path, { force: true })
+					}
+					continue
+				}
+				if (name.endsWith(".claim")) {
+					const originalName = originalRunName(name)
+					const claimed = runClaimTime(name)
+					if (originalName !== undefined && (claimed === undefined || claimed < now - MAX_CLAIM_AGE_MS)) {
+						renameSync(path, join(dir, originalName))
+					}
 				}
 			} catch {
 				// Another process may have claimed or removed this file first.
@@ -193,23 +236,62 @@ export function peekRunCounts(
 	}
 }
 
+/** Delete this account's waiting run files without touching other accounts. */
+export function discardRunCounts(dir: string, account: string, now: number = Date.now()): void {
+	try {
+		cleanup(dir, now)
+		for (const name of readdirSync(dir)) {
+			if (runFileTime(name) === undefined || name.endsWith(".claim")) continue
+			const original = join(dir, name)
+			try {
+				if (readRun(original).account !== account) continue
+				const claim = `${original}.${now}.claim`
+				renameSync(original, claim)
+				rmSync(claim, { force: true })
+			} catch {
+				// Another process may have claimed or removed this file first.
+			}
+		}
+	} catch {
+		// Policy cleanup is best-effort.
+	}
+}
+
+/** Whether a counts-only attempt for this account is more than a day old. */
+export function runCountsOnlyAttemptDue(dir: string, account: string, now: number = Date.now()): boolean {
+	const attempted = readCountsOnlyAttempt(dir, account)
+	return attempted === undefined || attempted < now - COUNTS_ONLY_INTERVAL_MS
+}
+
+/** Record every counts-only attempt, successful or not. */
+export function noteRunCountsOnlyAttempt(dir: string, account: string, now: number = Date.now()): void {
+	try {
+		if (!validAccount(account) || !Number.isSafeInteger(now) || now < 0) return
+		mkdirSync(dir, { recursive: true, mode: 0o700 })
+		writeJson(attemptMarker(dir, account), { at: now })
+	} catch {
+		// Attempt tracking is best-effort and must not affect reporting.
+	}
+}
+
 /** Claim the buckets of this account that are complete (their hour is over). Never throws. */
 export function takeRunCounts(
 	dir: string,
 	account: string,
 	now: number = Date.now(),
+	cleanFiles = true,
 ): { buckets: RunBucket[]; oldestAgeMs: number; done(delivered: boolean): void } {
 	const claims: ClaimedFile[] = []
 	const grouped = new Map<string, RunBucket>()
 	try {
-		cleanup(dir, now)
+		if (cleanFiles) cleanup(dir, now)
 		const currentHour = Math.floor(now / HOUR_MS) * HOUR_MS
 		const names = readdirSync(dir)
 			.filter((name) => runFileTime(name) !== undefined && !name.endsWith(".claim"))
 			.sort()
 		for (const name of names) {
 			const original = join(dir, name)
-			const claim = `${original}.claim`
+			const claim = `${original}.${now}.claim`
 			try {
 				const candidate = readRun(original)
 				if (

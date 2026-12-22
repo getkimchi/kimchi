@@ -608,11 +608,15 @@ type RunAggregate = AggregationCounts & { did?: string }
 interface RequestOutcome {
 	complete: boolean
 	succeeded: boolean
+	runCounts: boolean
+	done: Promise<void>
+	finish(): void
 }
 
 interface InFlightRequest {
 	controller: AbortController
 	deadline: number
+	runCounts: boolean
 	timer?: NodeJS.Timeout
 	done: Promise<void>
 	finish(): void
@@ -623,22 +627,30 @@ const REQUEST_TIMEOUT_MS = 30_000
 export function createSentryDestination(options: SentryDestinationOptions): SentryDestination {
 	let outcomes: RequestOutcome[] = []
 	const inFlight = new Set<InFlightRequest>()
+	const countOutcomeCollectors = new Set<RequestOutcome[]>()
 	let flushDeadline: number | undefined
 
 	function armRequest(request: InFlightRequest): void {
 		if (request.timer !== undefined) clearTimeout(request.timer)
-		const deadline = flushDeadline === undefined ? request.deadline : Math.min(request.deadline, flushDeadline)
+		const deadline =
+			request.runCounts || flushDeadline === undefined ? request.deadline : Math.min(request.deadline, flushDeadline)
 		request.timer = setTimeout(() => request.controller.abort(), Math.max(0, deadline - Date.now()))
 		request.timer.unref()
 	}
 
-	function beginRequest(): InFlightRequest {
+	function beginRequest(runCounts: boolean): InFlightRequest {
 		const controller = new AbortController()
 		let finish!: () => void
 		const done = new Promise<void>((resolve) => {
 			finish = resolve
 		})
-		const request: InFlightRequest = { controller, deadline: Date.now() + REQUEST_TIMEOUT_MS, done, finish }
+		const request: InFlightRequest = {
+			controller,
+			deadline: Date.now() + REQUEST_TIMEOUT_MS,
+			runCounts,
+			done,
+			finish,
+		}
 		inFlight.add(request)
 		armRequest(request)
 		return request
@@ -650,67 +662,93 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 		request.finish()
 	}
 
-	function abortInFlight(): void {
-		for (const request of inFlight) request.controller.abort()
+	function reportRequests(): InFlightRequest[] {
+		return [...inFlight].filter((request) => !request.runCounts)
+	}
+
+	function abortReports(): void {
+		for (const request of reportRequests()) request.controller.abort()
 	}
 
 	try {
-		const client = new ServerRuntimeClient({
-			dsn: options.dsn,
-			release: options.release,
-			environment: options.environment,
-			_metadata: { sdk: SENTRY_SDK },
-			integrations: [],
-			sendClientReports: false,
-			// Reports carry only our allowlisted fields, never SDK-collected user information.
-			dataCollection: { userInfo: false },
-			maxBreadcrumbs: 0,
-			beforeSend: (event) => {
-				const cleaned = scrubEvent(event)
-				return cleaned === null ? null : { ...cleaned, type: event.type }
-			},
-			beforeSendLog: scrubLog,
-			stackParser: () => [],
-			transport: (transportOptions) =>
-				createTransport(transportOptions, async (request): Promise<TransportMakeRequestResponse> => {
-					const outcome: RequestOutcome = { complete: false, succeeded: false }
-					outcomes.push(outcome)
-					const active = beginRequest()
-					try {
-						if (!options.canSend()) return {}
-						if (options.sinkPath !== undefined) {
-							const body = typeof request.body === "string" ? request.body : new TextDecoder().decode(request.body)
-							appendFileSync(options.sinkPath, `${JSON.stringify({ body })}\n`, { mode: 0o600 })
-							outcome.succeeded = true
-							return { statusCode: 200 }
-						}
-						const response = await globalThis.fetch(transportOptions.url, {
-							method: "POST",
-							headers: transportOptions.headers,
-							body: typeof request.body === "string" ? request.body : new TextDecoder().decode(request.body),
-							signal: active.controller.signal,
+		const createClient = (runCounts: boolean) =>
+			new ServerRuntimeClient({
+				dsn: options.dsn,
+				release: options.release,
+				environment: options.environment,
+				_metadata: { sdk: SENTRY_SDK },
+				integrations: [],
+				sendClientReports: false,
+				// Reports carry only our allowlisted fields, never SDK-collected user information.
+				dataCollection: { userInfo: false },
+				maxBreadcrumbs: 0,
+				beforeSend: (event) => {
+					const cleaned = scrubEvent(event)
+					return cleaned === null ? null : { ...cleaned, type: event.type }
+				},
+				beforeSendLog: scrubLog,
+				stackParser: () => [],
+				transport: (transportOptions) =>
+					createTransport(transportOptions, async (request): Promise<TransportMakeRequestResponse> => {
+						let finish!: () => void
+						const done = new Promise<void>((resolve) => {
+							finish = resolve
 						})
-						outcome.succeeded = response.status >= 200 && response.status < 300
-						return {
-							statusCode: response.status,
-							headers: {
-								"x-sentry-rate-limits": response.headers.get("x-sentry-rate-limits"),
-								"retry-after": response.headers.get("retry-after"),
-							},
+						const outcome: RequestOutcome = {
+							complete: false,
+							succeeded: false,
+							runCounts,
+							done,
+							finish,
 						}
-					} catch {
-						return {}
-					} finally {
-						outcome.complete = true
-						endRequest(active)
-					}
-				}),
-		})
+						outcomes.push(outcome)
+						if (runCounts) {
+							for (const collector of countOutcomeCollectors) collector.push(outcome)
+						}
+						const active = beginRequest(runCounts)
+						try {
+							if (!options.canSend()) return {}
+							if (options.sinkPath !== undefined) {
+								const body = typeof request.body === "string" ? request.body : new TextDecoder().decode(request.body)
+								appendFileSync(options.sinkPath, `${JSON.stringify({ body })}\n`, { mode: 0o600 })
+								outcome.succeeded = true
+								return { statusCode: 200 }
+							}
+							const response = await globalThis.fetch(transportOptions.url, {
+								method: "POST",
+								headers: transportOptions.headers,
+								body: typeof request.body === "string" ? request.body : new TextDecoder().decode(request.body),
+								signal: active.controller.signal,
+							})
+							outcome.succeeded = response.status >= 200 && response.status < 300
+							return {
+								statusCode: response.status,
+								headers: {
+									"x-sentry-rate-limits": response.headers.get("x-sentry-rate-limits"),
+									"retry-after": response.headers.get("retry-after"),
+								},
+							}
+						} catch {
+							return {}
+						} finally {
+							outcome.complete = true
+							endRequest(active)
+							outcome.finish()
+						}
+					}),
+			})
+		const client = createClient(false)
+		const runCountClient = createClient(true)
 		const scope = new Scope()
 		scope.setClient(client)
 		client.init()
+		runCountClient.init()
 		return {
-			sendRunCounts(buckets) {
+			async sendRunCounts(buckets) {
+				const requests: RequestOutcome[] = []
+				let groupsSent = 0
+				let captureFailed = false
+				countOutcomeCollectors.add(requests)
 				try {
 					let organizationId: string | undefined
 					try {
@@ -753,16 +791,27 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 					}
 					for (const group of groups.values()) {
 						try {
-							client.sendSession({
+							runCountClient.sendSession({
 								attrs: { release: group.release, environment: group.environment },
 								aggregates: group.aggregates,
 							})
+							groupsSent++
 						} catch {
-							// A failed session group does not affect the other groups.
+							captureFailed = true
 						}
 					}
+					if (groupsSent === 0) return !captureFailed
+					await Promise.resolve(runCountClient.flush(REQUEST_TIMEOUT_MS)).catch(() => false)
+					await Promise.allSettled(requests.map((request) => request.done))
+					return (
+						!captureFailed &&
+						requests.length === groupsSent &&
+						requests.every((request) => request.complete && request.succeeded)
+					)
 				} catch {
-					// A failed session capture does not affect the observed run.
+					return false
+				} finally {
+					countOutcomeCollectors.delete(requests)
 				}
 			},
 			send(record) {
@@ -787,24 +836,30 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 			async flush(timeoutMs) {
 				const budget = Math.max(0, timeoutMs)
 				flushDeadline = Date.now() + budget
-				for (const request of inFlight) armRequest(request)
+				for (const request of reportRequests()) armRequest(request)
 				let timer: NodeJS.Timeout | undefined
 				const expired = new Promise<false>((resolve) => {
 					timer = setTimeout(() => {
-						abortInFlight()
+						abortReports()
 						resolve(false)
 					}, budget)
 					timer.unref()
 				})
 				try {
 					const flushed = await Promise.race([Promise.resolve(client.flush(budget)).catch(() => false), expired])
-					if (!flushed || inFlight.size > 0) abortInFlight()
-					if (inFlight.size > 0) {
-						await Promise.race([Promise.allSettled([...inFlight].map((request) => request.done)), expired])
+					if (!flushed || reportRequests().length > 0) abortReports()
+					if (reportRequests().length > 0) {
+						await Promise.race([Promise.allSettled(reportRequests().map((request) => request.done)), expired])
 					}
-					return flushed && outcomes.every((outcome) => outcome.complete && outcome.succeeded) && inFlight.size === 0
+					return (
+						flushed &&
+						outcomes
+							.filter((outcome) => !outcome.runCounts)
+							.every((outcome) => outcome.complete && outcome.succeeded) &&
+						reportRequests().length === 0
+					)
 				} catch {
-					abortInFlight()
+					abortReports()
 					return false
 				} finally {
 					if (timer !== undefined) clearTimeout(timer)
