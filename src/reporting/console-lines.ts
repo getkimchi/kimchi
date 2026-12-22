@@ -25,6 +25,22 @@ function remember(level: ConsoleLogLevel, args: readonly unknown[], at = Date.no
 	}
 }
 
+/** Remember one line through the same bounded buffer used by the console wrappers. */
+export function rememberConsoleLine(level: ConsoleLogLevel, args: readonly unknown[]): void {
+	remember(level, args)
+}
+
+/** Emit an already remembered line without recording it again through an instrumented console. */
+export function withoutConsoleLineCapture(operation: () => void): void {
+	const previous = remembering
+	remembering = true
+	try {
+		operation()
+	} finally {
+		remembering = previous
+	}
+}
+
 /** Keep the console's original behavior while observing its five level-bearing methods. */
 export function instrumentConsoleLines(target: ConsoleTarget): void {
 	if (target[instrumented]) return
