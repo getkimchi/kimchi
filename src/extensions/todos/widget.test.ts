@@ -1275,7 +1275,7 @@ describe("christmas todo celebration", () => {
 		delete process.env.KIMCHI_XMAS
 	})
 
-	it("builds a balanced small tree with one ornament per completed todo", () => {
+	it("builds the balanced small tree with ornaments in every slot", () => {
 		const lines = buildTodoChristmasTree(theme, 2)
 		// Four rows: star, crown, ornament tier, trunk — all at one width.
 		expect(lines).toHaveLength(4)
@@ -1288,7 +1288,7 @@ describe("christmas todo celebration", () => {
 		expect(buildTodoChristmasTree(theme, 3)).toHaveLength(4)
 	})
 
-	it("scales to the large tree past three todos without an overflow counter", () => {
+	it("scales to the large tree past three todos with all five slots ornamented", () => {
 		const ornamentColors: string[] = []
 		const colorTheme = {
 			fg: (color: string, text: string) => {
@@ -1296,20 +1296,15 @@ describe("christmas todo celebration", () => {
 				return text
 			},
 		} as Theme
-		const large = buildTodoChristmasTree(colorTheme, 7)
-		expect(large).toHaveLength(5)
-		expect(new Set(large.map((line) => visibleWidth(line))).size).toBe(1)
-		expect((large.join("").match(/●/g) ?? []).length).toBe(5)
-		// The final tier has two blue ornaments followed by a red one.
-		expect(ornamentColors).toEqual(["mdLink", "error", "mdLink", "mdLink", "error"])
-		expect(large[4]).toContain("┃")
-		expect(large.join("")).not.toContain("+")
-
-		const overflowing = buildTodoChristmasTree(theme, 12)
-		expect(overflowing).toHaveLength(5)
-		expect((overflowing.join("").match(/●/g) ?? []).length).toBe(5)
-		expect(overflowing[4]).toContain("┃")
-		expect(overflowing.join("")).not.toContain("+")
+		for (const count of [4, 7, 12]) {
+			const large = buildTodoChristmasTree(colorTheme, count)
+			expect(large).toHaveLength(5)
+			expect(new Set(large.map((line) => visibleWidth(line))).size).toBe(1)
+			expect((large.join("").match(/●/g) ?? []).length).toBe(5)
+			expect(large[4]).toContain("┃")
+		}
+		// Every ornament slot is filled, cycling the palette.
+		expect(ornamentColors.slice(0, 5)).toEqual(["mdLink", "error", "mdLink", "mdLink", "error"])
 	})
 
 	it("keeps the todo items visible and puts the tree beside them when every todo is completed", () => {

@@ -514,8 +514,8 @@ const TREE_LARGE_ROWS: TreeRow[] = [
 	{ text: " ▲o▲o▲o▲ " },
 ]
 
-/** Celebration tree: one ornament per completed todo, cycling the shared
- *  colors. Small tree for up to three todos, large for more. */
+/** Celebration tree: every slot is an ornament, cycling the shared colors.
+ *  Small tree for up to three todos, large for more. */
 export function buildTodoChristmasTree(theme: Theme, completedCount: number): string[] {
 	const rows = completedCount > 3 ? TREE_LARGE_ROWS : TREE_SMALL_ROWS
 	let ornamentIndex = 0
@@ -523,12 +523,8 @@ export function buildTodoChristmasTree(theme: Theme, completedCount: number): st
 		let line = ""
 		for (const ch of text) {
 			if (ch === "o") {
-				if (ornamentIndex < completedCount) {
-					line += theme.fg(TREE_ORNAMENT_COLORS[ornamentIndex % TREE_ORNAMENT_COLORS.length], "●")
-					ornamentIndex++
-				} else {
-					line += theme.fg("success", "▲")
-				}
+				line += theme.fg(TREE_ORNAMENT_COLORS[ornamentIndex % TREE_ORNAMENT_COLORS.length], "●")
+				ornamentIndex++
 			} else if (ch === "★") {
 				line += theme.fg("warning", ch)
 			} else if (ch === "▲") {
