@@ -462,6 +462,11 @@ export async function replyOnReviewThread(
 	const thread = reviewThreadId(feedbackId)
 	if (!thread) return false
 	const deadline = Date.now() + REQUEST_BUDGET_MS
+	// The bridge strips provider tokens from the CLI environment, so a token held in Kimchi's own
+	// storage (or the user's shell) never reaches gh/glab. Re-inject the host-scoped credential;
+	// with none, the CLIs fall back to their own logins as before.
+	const token = await credential(remote, signal, deadline, new Map())
+	const auth = token ? (remote.provider === "github" ? { GH_TOKEN: token } : { GITLAB_TOKEN: token }) : {}
 	const output =
 		remote.provider === "github"
 			? await command(
@@ -479,7 +484,7 @@ export async function replyOnReviewThread(
 					cwd,
 					signal,
 					deadline,
-					{ GH_HOST: remote.host },
+					{ GH_HOST: remote.host, ...auth },
 				)
 			: await command(
 					"glab",
@@ -496,7 +501,7 @@ export async function replyOnReviewThread(
 					cwd,
 					signal,
 					deadline,
-					{ GITLAB_HOST: remote.host },
+					{ GITLAB_HOST: remote.host, ...auth },
 				)
 	return output !== undefined
 }
@@ -512,6 +517,9 @@ export async function resolveReviewThread(
 	const thread = reviewThreadId(feedbackId)
 	if (!thread) return false
 	const deadline = Date.now() + REQUEST_BUDGET_MS
+	// Same as the reply: re-inject the credential the bridge strips from the CLI environment.
+	const token = await credential(remote, signal, deadline, new Map())
+	const auth = token ? (remote.provider === "github" ? { GH_TOKEN: token } : { GITLAB_TOKEN: token }) : {}
 	const output =
 		remote.provider === "github"
 			? await command(
@@ -527,7 +535,7 @@ export async function resolveReviewThread(
 					cwd,
 					signal,
 					deadline,
-					{ GH_HOST: remote.host },
+					{ GH_HOST: remote.host, ...auth },
 				)
 			: await command(
 					"glab",
@@ -542,7 +550,7 @@ export async function resolveReviewThread(
 					cwd,
 					signal,
 					deadline,
-					{ GITLAB_HOST: remote.host },
+					{ GITLAB_HOST: remote.host, ...auth },
 				)
 	return output !== undefined
 }

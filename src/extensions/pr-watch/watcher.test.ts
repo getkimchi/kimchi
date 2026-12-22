@@ -13,7 +13,7 @@ import {
 	syncManagedCheckout,
 } from "./checkout.js"
 import { readPRSnapshot, replyOnReviewThread, resolveReviewThread } from "./providers.js"
-import { readPRWatchPreference } from "./settings.js"
+import { readPRWatchPreference, readPRWatchReplies } from "./settings.js"
 import type { PRFeedback, PRSnapshot } from "./types.js"
 import { PLAN_MODE_MESSAGE, PRWatcher, SETTLE_GRACE_MS } from "./watcher.js"
 
@@ -519,6 +519,58 @@ describe("PR watcher", () => {
 		)
 		await watcher.refresh()
 		expect(resolveReviewThread).toHaveBeenCalledOnce()
+	})
+
+	it("lets a newer comment on a green thread drive a repair before settling", async () => {
+		vi.mocked(readPRSnapshot).mockResolvedValue(pr({ checks: [], feedback: [review(true)] }))
+		const { watcher, watchHere, repairs } = setup()
+		await watchHere(true, "reviews")
+		// The reviewer adds a follow-up while CI turns green: settling now would resolve it unanswered.
+		vi.mocked(readPRSnapshot).mockResolvedValue(
+			pr({
+				headSha: "b".repeat(40),
+				checks: [{ id: "check:1", name: "Tests", state: "passed", url: null, summary: "OK" }],
+				feedback: [review(true, "thread-1", "comment-2", "2")],
+			}),
+		)
+		await watcher.settled(false)
+		expect(replyOnReviewThread).not.toHaveBeenCalled()
+		expect(resolveReviewThread).not.toHaveBeenCalled()
+		// The follow-up comment is a new failure on the same thread: it repairs first.
+		expect(repairs()).toHaveLength(2)
+		// Green again with no newer feedback: the thread settles, naming the newer fix.
+		vi.mocked(readPRSnapshot).mockResolvedValue(
+			pr({
+				headSha: "c".repeat(40),
+				checks: [{ id: "check:1", name: "Tests", state: "passed", url: null, summary: "OK" }],
+				feedback: [review(true, "thread-1", "comment-2", "2")],
+			}),
+		)
+		await watcher.settled(false)
+		expect(replyOnReviewThread).toHaveBeenCalledOnce()
+		expect(resolveReviewThread).toHaveBeenCalledOnce()
+		expect(watcher.snapshot.targets[0].pending).toEqual([])
+	})
+
+	it("keeps the threads queued when answering is switched off", async () => {
+		vi.mocked(readPRWatchReplies).mockReturnValue(false)
+		vi.mocked(readPRSnapshot).mockResolvedValue(pr({ checks: [], feedback: [review(true)] }))
+		const { watcher, watchHere } = setup()
+		await watchHere(true, "reviews")
+		vi.mocked(readPRSnapshot).mockResolvedValue(
+			pr({
+				headSha: "b".repeat(40),
+				checks: [{ id: "check:1", name: "Tests", state: "passed", url: null, summary: "OK" }],
+				feedback: [review(true)],
+			}),
+		)
+		await watcher.settled(false)
+		expect(replyOnReviewThread).not.toHaveBeenCalled()
+		expect(resolveReviewThread).not.toHaveBeenCalled()
+		// The queued thread stays for the user instead of silently wedging or writing anyway.
+		expect(watcher.snapshot.targets[0].pending).toEqual([
+			{ thread: "thread-1", event: "review:thread-1:comment-1:1", url: URL7, sha: "b".repeat(40) },
+		])
 	})
 
 	it("leaves review threads alone while checks are cancelled", async () => {

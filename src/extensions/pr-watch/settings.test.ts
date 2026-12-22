@@ -3,7 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { getAgentDir } from "@earendil-works/pi-coding-agent"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { readPRWatchPreference, writePRWatchPreference } from "./settings.js"
+import { readPRWatchPreference, readPRWatchReplies, writePRWatchPreference } from "./settings.js"
 
 vi.mock("@earendil-works/pi-coding-agent", () => ({ getAgentDir: vi.fn() }))
 
@@ -35,5 +35,27 @@ describe("general PR watching preference", () => {
 		expect(readPRWatchPreference()).toBeUndefined()
 		expect(() => writePRWatchPreference(true)).toThrow()
 		expect(readFileSync(path, "utf8")).toBe('{"enabled":')
+	})
+})
+
+describe("review thread reply preference", () => {
+	let directory: string
+	beforeEach(() => {
+		directory = mkdtempSync(join(tmpdir(), "pr-watch-replies-"))
+		vi.mocked(getAgentDir).mockReturnValue(directory)
+	})
+	afterEach(() => rmSync(directory, { recursive: true, force: true }))
+
+	it("answers by default and honours an explicit opt-out", () => {
+		expect(readPRWatchReplies()).toBe(true)
+		writeFileSync(join(directory, "pr-watch.json"), '{"replies":false}')
+		expect(readPRWatchReplies()).toBe(false)
+		writeFileSync(join(directory, "pr-watch.json"), '{"replies":true}')
+		expect(readPRWatchReplies()).toBe(true)
+	})
+
+	it("fails closed on corruption instead of answering on a broken file", () => {
+		writeFileSync(join(directory, "pr-watch.json"), '{"replies":')
+		expect(readPRWatchReplies()).toBe(false)
 	})
 })

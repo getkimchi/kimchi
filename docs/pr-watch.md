@@ -69,7 +69,9 @@ stops being watched.
 When a repair lands green, the watcher itself — not the agent — answers the review
 threads it fixed: it replies naming the pushed commit and resolves each thread. Threads
 wait until the PR's checks are green, a cancelled check is never green, and a thread the
-watcher could not settle is left open for you. Set `"replies": false` in `pr-watch.json`
+watcher could not settle is left open for you. The replies post through the provider CLI
+with the same signed-in account the watcher already reads with — no separate login. Set
+`"replies": false` in `pr-watch.json`
 in the Kimchi agent directory to keep answering threads to yourself; `ci` mode never
 answers threads.
 

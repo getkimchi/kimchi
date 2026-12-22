@@ -332,7 +332,7 @@ describe("review thread writes", () => {
 			here,
 			signal,
 			expect.any(Number),
-			{ GH_HOST: "github.com" },
+			{ GH_HOST: "github.com", GH_TOKEN: "fixture-token" },
 		)
 		expect(await replyOnReviewThread(glab, 7, "review:d1:n1:now", "Fixed in abc.", here, signal)).toBe(true)
 		expect(vi.mocked(command)).toHaveBeenLastCalledWith(
@@ -350,7 +350,7 @@ describe("review thread writes", () => {
 			here,
 			signal,
 			expect.any(Number),
-			{ GITLAB_HOST: "gitlab.fixture.test" },
+			{ GITLAB_HOST: "gitlab.fixture.test", GITLAB_TOKEN: "fixture-token" },
 		)
 	})
 
@@ -370,7 +370,7 @@ describe("review thread writes", () => {
 			here,
 			signal,
 			expect.any(Number),
-			{ GH_HOST: "github.com" },
+			{ GH_HOST: "github.com", GH_TOKEN: "fixture-token" },
 		)
 		expect(await resolveReviewThread(glab, 7, "review:d1:n1:now", here, signal)).toBe(true)
 		expect(vi.mocked(command)).toHaveBeenLastCalledWith(
@@ -386,8 +386,19 @@ describe("review thread writes", () => {
 			here,
 			signal,
 			expect.any(Number),
-			{ GITLAB_HOST: "gitlab.fixture.test" },
+			{ GITLAB_HOST: "gitlab.fixture.test", GITLAB_TOKEN: "fixture-token" },
 		)
+	})
+
+	it("writes without a token override when no credential is held", async () => {
+		vi.mocked(credential).mockResolvedValue(undefined)
+		vi.mocked(command).mockResolvedValue("{}")
+		expect(await replyOnReviewThread(remote, 7, "review:thread-1:comment-1:1", "Fixed in abc.", here, signal)).toBe(
+			true,
+		)
+		expect(vi.mocked(command)).toHaveBeenLastCalledWith("gh", expect.any(Array), here, signal, expect.any(Number), {
+			GH_HOST: "github.com",
+		})
 	})
 
 	it("refuses feedback ids that do not name a thread and reports CLI failures as false", async () => {

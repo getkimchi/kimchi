@@ -558,6 +558,17 @@ export class PRWatcher {
 		const settled: PendingReply[] = []
 		for (const item of pending) {
 			if (!target.enabled || signal.aborted) break
+			// A reviewer may comment again while CI turns green: settling now would resolve their
+			// words unanswered and quiet the thread for good. Leave the thread to a repair instead;
+			// that repair re-queues the thread with the newer comment.
+			const followUp = pr.feedback.find(
+				(feedback) =>
+					feedback.trusted &&
+					reviewThreadId(feedback.id) === item.thread &&
+					feedback.id !== item.event &&
+					!target.handled.includes(feedback.id),
+			)
+			if (followUp) continue
 			const url =
 				item.url ?? pr.feedback.find((feedback) => reviewThreadId(feedback.id) === item.thread)?.url ?? item.thread
 			try {
