@@ -470,9 +470,17 @@ def run_selfcheck():
 
     problems = []
     committed = json.load(open(os.path.join(HERE, "budgets.json")))
-    committed_generation = generation_mismatch([rec_tpl["ledger"]], committed)
-    if committed_generation is not None:
-        problems.append(f"committed budgets: {committed_generation}")
+    # The committed budgets may legitimately lag the harness between a
+    # generation bump and its CI-measured recalibration: gate mode refuses to
+    # run against a stale generation and calibration re-baselines one. The
+    # selfcheck validates structure, so a stale value is reported, not fatal;
+    # a missing key is structural and stays fatal.
+    for scenario, (expected_const, meta_key) in LEDGER_GENERATIONS.items():
+        if meta_key not in committed.get("_meta", {}):
+            problems.append(f"committed budgets: missing {meta_key}")
+        elif committed["_meta"][meta_key] != expected_const:
+            print(f"[selfcheck] committed budgets carry a stale {meta_key} "
+                  f"({committed['_meta'][meta_key]!r}); recalibration is required before gate runs")
     for scenario, metrics in EXTRACTORS.items():
         if set(metrics) != set(committed.get(scenario, {})):
             missing = sorted(set(metrics) - set(committed.get(scenario, {})))
