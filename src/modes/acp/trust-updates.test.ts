@@ -98,7 +98,7 @@ describe("buildProjectTrustUpdate", () => {
 
 	it("reports no persisted or session decision when neither exists", () => {
 		mkdirSync(join(dir, ".kimchi", "skills"), { recursive: true })
-		expect(buildProjectTrustUpdate("s1", { cwd: dir, projectTrustAnswered: false }, store)).toEqual({
+		expect(buildProjectTrustUpdate("s1", { cwd: dir, hasSessionDecision: false }, store)).toEqual({
 			sessionId: "s1",
 			trusted: false,
 			hasPersistedDecision: false,
@@ -111,7 +111,7 @@ describe("buildProjectTrustUpdate", () => {
 		mkdirSync(join(dir, ".kimchi", "skills"), { recursive: true })
 		store.set(dir, true)
 		setProjectScopeTrusted(dir, true)
-		expect(buildProjectTrustUpdate("s2", { cwd: dir, projectTrustAnswered: false }, store)).toEqual({
+		expect(buildProjectTrustUpdate("s2", { cwd: dir, hasSessionDecision: false }, store)).toEqual({
 			sessionId: "s2",
 			trusted: true,
 			hasPersistedDecision: true,
@@ -124,7 +124,7 @@ describe("buildProjectTrustUpdate", () => {
 		mkdirSync(join(dir, ".kimchi", "skills"), { recursive: true })
 		store.set(dir, false)
 		setProjectScopeTrusted(dir, false)
-		expect(buildProjectTrustUpdate("s3", { cwd: dir, projectTrustAnswered: true }, store)).toEqual({
+		expect(buildProjectTrustUpdate("s3", { cwd: dir, hasSessionDecision: true }, store)).toEqual({
 			sessionId: "s3",
 			trusted: false,
 			hasPersistedDecision: true,
@@ -138,7 +138,7 @@ describe("buildProjectTrustUpdate", () => {
 		const nested = join(dir, "packages", "app")
 		mkdirSync(nested, { recursive: true })
 		setProjectScopeTrusted(nested, false)
-		expect(buildProjectTrustUpdate("s4", { cwd: nested, projectTrustAnswered: false }, store)).toEqual({
+		expect(buildProjectTrustUpdate("s4", { cwd: nested, hasSessionDecision: false }, store)).toEqual({
 			sessionId: "s4",
 			trusted: false,
 			hasPersistedDecision: true,
@@ -152,7 +152,7 @@ describe("buildProjectTrustUpdate", () => {
 		{ decision: "deny", trusted: false },
 	])("$decision sets hasSessionDecision without fabricating hasPersistedDecision", ({ trusted }) => {
 		setProjectScopeTrusted(dir, trusted)
-		expect(buildProjectTrustUpdate("s5", { cwd: dir, projectTrustAnswered: true }, store)).toEqual({
+		expect(buildProjectTrustUpdate("s5", { cwd: dir, hasSessionDecision: true }, store)).toEqual({
 			sessionId: "s5",
 			trusted,
 			hasPersistedDecision: false,
@@ -170,7 +170,7 @@ describe("buildProjectTrustUpdateForNotification", () => {
 			writeFileSync(join(agentDir, "trust.json"), '{"secret-store-content":')
 			const update = buildProjectTrustUpdateForNotification(
 				"s1",
-				{ cwd: agentDir, projectTrustAnswered: false },
+				{ cwd: agentDir, hasSessionDecision: false },
 				new ProjectTrustStore(agentDir),
 				agentDir,
 			)

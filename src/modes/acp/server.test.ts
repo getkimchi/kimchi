@@ -18405,7 +18405,7 @@ const agent = new KimchiAcpAgent(
 	{ notify: async () => {}, request: async () => ({ outcome: "cancelled" }) },
 	{ extensionFactories: [], agentDir: ${JSON.stringify(agentDir)} },
 );
-Reflect.get(agent, "sessions").set("s1", { cwd: ${JSON.stringify(parentDir)}, projectTrustAnswered: false });
+Reflect.get(agent, "sessions").set("s1", { cwd: ${JSON.stringify(parentDir)}, hasSessionDecision: false });
 Reflect.get(agent, "scheduleProjectTrustUpdate").call(agent, "s1");
 setImmediate(() => {
 	process.stdout.write("alive");
@@ -18647,7 +18647,7 @@ setImmediate(() => {
 		setProjectScopeTrusted(parentDir, trustedBefore)
 		setProjectWorkspaceCodeAllowed(parentDir, trustedBefore)
 		const { sessions } = agent as unknown as {
-			sessions: ReadonlyMap<string, { projectTrustAnswered: boolean }>
+			sessions: ReadonlyMap<string, { hasSessionDecision: boolean }>
 		}
 
 		let release: (() => void) | undefined
@@ -18670,13 +18670,13 @@ setImmediate(() => {
 
 		expect(isProjectScopeAllowed(parentDir)).toBe(trustedBefore)
 		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(trustedBefore)
-		expect(sessions.get(res.sessionId)?.projectTrustAnswered).toBe(false)
+		expect(sessions.get(res.sessionId)?.hasSessionDecision).toBe(false)
 	})
 
 	it("malformed decisions and unknown sessions leave the live session-decision state untouched", async () => {
 		makeTrustAgent()
 		const res = await agent.newSession({ cwd: parentDir, mcpServers: [] })
-		const { sessions } = agent as unknown as { sessions: ReadonlyMap<string, { projectTrustAnswered: boolean }> }
+		const { sessions } = agent as unknown as { sessions: ReadonlyMap<string, { hasSessionDecision: boolean }> }
 
 		await expect(
 			agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, { sessionId: res.sessionId, decision: "maybe" }),
@@ -18684,13 +18684,13 @@ setImmediate(() => {
 		await expect(
 			agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, { sessionId: "missing", decision: "trust" }),
 		).rejects.toThrow()
-		expect(sessions.get(res.sessionId)?.projectTrustAnswered).toBe(false)
+		expect(sessions.get(res.sessionId)?.hasSessionDecision).toBe(false)
 
 		await agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, {
 			sessionId: res.sessionId,
 			decision: "trust_session",
 		})
-		expect(sessions.get(res.sessionId)?.projectTrustAnswered).toBe(true)
+		expect(sessions.get(res.sessionId)?.hasSessionDecision).toBe(true)
 	})
 
 	it("notifications preserve each affected session's own hasSessionDecision state", async () => {

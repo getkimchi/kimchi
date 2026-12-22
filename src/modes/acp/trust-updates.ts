@@ -125,7 +125,7 @@ export function computeBlockedTrustCategories(
 /** The push payload for a session cwd under the *current* gate and live-record state. */
 export function buildProjectTrustUpdate(
 	sessionId: string,
-	session: { readonly cwd: string; readonly projectTrustAnswered: boolean },
+	session: { readonly cwd: string; readonly hasSessionDecision: boolean },
 	store: Pick<ProjectTrustStore, "getEntry">,
 ): ProjectTrustUpdate {
 	const trusted = isProjectScopeAllowed(session.cwd)
@@ -133,7 +133,7 @@ export function buildProjectTrustUpdate(
 		sessionId,
 		trusted,
 		hasPersistedDecision: store.getEntry(session.cwd) !== null,
-		hasSessionDecision: session.projectTrustAnswered,
+		hasSessionDecision: session.hasSessionDecision,
 		blocked: trusted ? [] : computeBlockedTrustCategories(session.cwd),
 	}
 }
@@ -146,7 +146,7 @@ export function buildProjectTrustUpdate(
  */
 export function buildProjectTrustUpdateForNotification(
 	sessionId: string,
-	session: { readonly cwd: string; readonly projectTrustAnswered: boolean },
+	session: { readonly cwd: string; readonly hasSessionDecision: boolean },
 	store: Pick<ProjectTrustStore, "getEntry">,
 	agentDir: string,
 ): ProjectTrustUpdate | undefined {

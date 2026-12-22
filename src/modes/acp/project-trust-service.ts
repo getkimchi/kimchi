@@ -92,15 +92,15 @@ export class ProjectTrustService {
 		root: string,
 		grant: boolean,
 		inMemoryOverride?: { cwd: string; trusted: boolean },
-		answeredRecord?: SessionRecord,
+		sessionDecisionRecord?: SessionRecord,
 	): Promise<void> {
 		repinTrustAffectedSessions(this.deps.sessions.values(), store, root, inMemoryOverride)
 		try {
 			// Denial is pinned above before this first await. The trust-write
 			// response completes only after every TypeScript tree has exited.
 			if (!grant) await terminateWorkspaceTypeScriptClients()
-			// Only accepted session-bound answers change live record state.
-			if (answeredRecord) answeredRecord.projectTrustAnswered = true
+			// Only an accepted session-bound decision changes live record state.
+			if (sessionDecisionRecord) sessionDecisionRecord.hasSessionDecision = true
 		} finally {
 			for (const [id, other] of this.deps.sessions) {
 				if (!isPathWithin(other.cwd, root)) continue

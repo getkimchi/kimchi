@@ -1,5 +1,5 @@
 // ACP extension method handler for the `_kimchi.dev/set_project_trust`
-// trust-survey answer (LLM-3628). Extracted verbatim from server.ts — the
+// trust-survey decision (LLM-3628). Extracted verbatim from server.ts — the
 // server wires in its session map and the shared
 // refreshTrustAffectedSessions tail via a host object.
 
@@ -36,12 +36,12 @@ export interface ProjectTrustHost {
 		root: string,
 		grant: boolean,
 		inMemoryOverride?: { cwd: string; trusted: boolean },
-		answeredRecord?: SessionRecord,
+		sessionDecisionRecord?: SessionRecord,
 	) => Promise<void>
 }
 
 /**
- * `_kimchi.dev/set_project_trust` — record the client's trust-survey answer
+ * `_kimchi.dev/set_project_trust` — record the client's trust-survey decision
  * for the session's project (LLM-3628).
  *
  * - "trust" / "deny_persist" persist via pi's ProjectTrustStore (canonical

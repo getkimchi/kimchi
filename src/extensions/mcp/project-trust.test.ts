@@ -98,7 +98,7 @@ describe("MCP project trust", () => {
 		expect(declined.ui.select).not.toHaveBeenCalled()
 
 		// A trusted session short-circuits through the trust-requiring scan
-		// (pi's own prompt already answered Trust) — the legacy servers load.
+		// (pi's own prompt already resolved to Trust) — the legacy servers load.
 		const trusted = context()
 		await expect(
 			resolveMcpProjectTrust(trusted, { projectConfig: PROJECT_CONFIG, userConfig: USER_CONFIG, agentDir }),

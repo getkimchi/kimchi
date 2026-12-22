@@ -3,7 +3,7 @@
 // A session in an untrusted project must (1) push a
 // `_kimchi.dev/project_trust_update` extNotification with trusted=false and
 // the coarse blocked categories, (2) omit the project skill from the palette,
-// and (3) after the client answers the survey via
+// and (3) after the client submits the trust decision via
 // `_kimchi.dev/set_project_trust`, refresh the palette live — no session
 // restart — while persisting the decision to trust.json.
 
@@ -168,7 +168,7 @@ describe("ACP integration — project trust surfacing", () => {
 			)
 			expect(commandNames(fixture, sessionId)).not.toContain("skill:e2e-gated-skill")
 
-			// 3. The client answers the survey; trust lands and is persisted.
+			// 3. The client submits the trust decision; trust lands and is persisted.
 			const result = await fixture.conn.request(SET_PROJECT_TRUST, { sessionId, decision: "trust" })
 			expect(result).toEqual({ trusted: true, hasPersistedDecision: true, hasSessionDecision: true, blocked: [] })
 
@@ -366,7 +366,7 @@ describe("ACP integration — project trust surfacing", () => {
 
 			// Hand-craft a persisted session in the workDir; loading it (rather
 			// than creating a new one) must still push the trust state — a
-			// client resuming a conversation needs the gate answer as much as
+			// client resuming a conversation needs the gate decision as much as
 			// one starting fresh.
 			const sessionId = "trust-load-session"
 			const cwd = fixture.workDir

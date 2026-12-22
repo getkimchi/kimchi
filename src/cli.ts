@@ -969,7 +969,7 @@ async function cliMain(): Promise<void> {
 						] satisfies ManagedExtensionFactory[]),
 					]
 				: []
-			// Config-derived skill paths resolve lazily: the trust prompt is answered
+			// Config-derived skill paths resolve lazily: the trust prompt is resolved
 			// inside pi's main() (after this point), and resource discovery re-runs
 			// post-trust — a frozen array here would keep a newly trusted project's
 			// configured skills invisible until a restart even after trusting.

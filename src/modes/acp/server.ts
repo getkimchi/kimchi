@@ -1185,7 +1185,7 @@ export class KimchiAcpAgent {
 				// Stamped with the captured epoch; the in-gate reconciliation below
 				// re-stamps it after recovery, else the session rejects via auth-required.
 				credentialEpoch,
-				projectTrustAnswered: false,
+				hasSessionDecision: false,
 				nextBlockId: 0,
 				contentIndexToBlockId: new Map(),
 				streamDesanitizers: new Map(),
@@ -1912,7 +1912,7 @@ export class KimchiAcpAgent {
 				cwd: session.sessionManager.getCwd(),
 				// Stamped with the captured epoch; re-stamped in-gate after recovery when usable auth remains.
 				credentialEpoch,
-				projectTrustAnswered: false,
+				hasSessionDecision: false,
 				nextBlockId: 0,
 				contentIndexToBlockId: new Map(),
 				streamDesanitizers: new Map(),
@@ -2660,15 +2660,15 @@ export class KimchiAcpAgent {
 				// the file watcher re-advertises palettes on its own.
 				return { ...handleImportApply({ agentDir: this.agentDir }, params) }
 			case AVAILABLE_EXT_METHODS.set_project_trust:
-				// Session-scoped trust survey answer (LLM-3628): persists the
+				// Session-scoped trust survey decision (LLM-3628): persists the
 				// decision, opens the kimchi project-scope gate, and (on grant)
 				// live-refreshes skills. See ext-methods/project-trust.ts.
 				return handleSetProjectTrust(
 					{
 						agentDir: this.agentDir,
 						sessions: this.sessions,
-						refreshAffectedSessions: (store, root, grant, inMemoryOverride, answeredRecord) =>
-							this.refreshTrustAffectedSessions(store, root, grant, inMemoryOverride, answeredRecord),
+						refreshAffectedSessions: (store, root, grant, inMemoryOverride, sessionDecisionRecord) =>
+							this.refreshTrustAffectedSessions(store, root, grant, inMemoryOverride, sessionDecisionRecord),
 					},
 					params,
 				)
@@ -4088,9 +4088,9 @@ export class KimchiAcpAgent {
 		root: string,
 		grant: boolean,
 		inMemoryOverride?: { cwd: string; trusted: boolean },
-		answeredRecord?: SessionRecord,
+		sessionDecisionRecord?: SessionRecord,
 	): Promise<void> {
-		return this.projectTrustService.refreshAffectedSessions(store, root, grant, inMemoryOverride, answeredRecord)
+		return this.projectTrustService.refreshAffectedSessions(store, root, grant, inMemoryOverride, sessionDecisionRecord)
 	}
 
 	private emitUsageUpdate(session: AgentSession, lifetime: TurnUsage): void {
