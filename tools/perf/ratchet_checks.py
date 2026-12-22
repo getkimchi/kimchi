@@ -1885,9 +1885,19 @@ class ReconcileModeChecks(unittest.TestCase):
                 f.write(json.dumps(self._ledger(reconcile_mode_requested="worker",
                                                reconcile_mode="inline",
                                                reconcile_mode_observation="current-process-status")) + "\n")
+            # Hermetic budgets: the committed file legitimately lags the harness
+            # between a generation bump and its recalibration, and this test
+            # gates on the mode check, not on generation staleness.
+            budgets = os.path.join(tmp, "budgets.json")
+            with open(_COMMITTED_BUDGETS, encoding="utf-8") as f:
+                committed = json.load(f)
+            committed["_meta"]["ledger_generation"] = fixtures.LEDGER_GENERATION
+            committed["_meta"]["ledger_work_generation"] = fixtures.LEDGER_WORK_GENERATION
+            with open(budgets, "w") as f:
+                json.dump(committed, f)
             proc = subprocess.run(
                 [sys.executable, os.path.join(os.path.dirname(__file__), "gate.py"),
-                 "--dry-run", "--scenarios", "ledger", "--runs", runs],
+                 "--dry-run", "--scenarios", "ledger", "--runs", runs, "--budgets", budgets],
                 capture_output=True, text=True, check=False)
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("reconcile-mode", proc.stdout)
