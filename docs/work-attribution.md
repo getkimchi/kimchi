@@ -527,7 +527,7 @@ The matching and upload described above normally run in a separate process, off 
 
 Kimchi does the work inside its own process instead only in a run from source, in the e2e inline seam, or when the ledger's write lock could not be taken for a reason other than a busy ledger. In those cases the work can delay typing, as it did before the worker existed. The result is the same either way. An installed binary whose worker cannot be used does not do the work in its own process; see below.
 
-After each pass, the process holding the reconciliation lease writes `work-attribution/worker-status.json` in the agent directory. The file records which process wrote it, whether reconciliation used the worker, ran inline, or was deferred, and why, the live worker's pid and build, and when the last pass finished. `/pr-reporting status` shows this in a `Reconciliation` row. `/pr-reporting status` and `/work` warn when no reconciliation pass has finished for three minutes.
+After each pass, the process holding the reconciliation lease writes `work-attribution/worker-status.json` in the agent directory. The file records which process wrote it, whether reconciliation used the worker, ran inline, or was deferred, and why, the live worker's pid and build, when the last pass completed without a failed channel, and any failed channels with their errors. `/pr-reporting status` shows this in a `Reconciliation` row, and names a failed channel and its error under delivery problems. `/pr-reporting status` and `/work` warn when no reconciliation pass has completed successfully for three minutes.
 
 A source run, the e2e inline seam, or a ledger that cannot grant a writer epoch reconciles in the session (`inline`). An installed binary whose worker is missing, belongs to another release, fails to start, or crashes three times in fifteen minutes does not: running a pass on the input thread is the stall the worker removes. It records `deferred` with the reason and skips the pass. Durable results already in the ledger keep displaying while passes are deferred, and the stale-data warning appears after three minutes.
 
@@ -536,7 +536,7 @@ What happens next depends on the reason:
 - A worker that failed to start or crashed repeatedly is retried on the first scheduled pass after a delay of 30 seconds, then 60, doubling up to 10 minutes. The delay resets when a worker pass completes. Because the delay is measured from the failure and passes are scheduled every 30 seconds, the first retry usually lands on the second scheduled pass.
 - A missing, mismatched or unpinned worker file is checked again on every scheduled pass. It recovers once the install is complete (for example after an update finishes). If it never does, the install needs repair: the status row keeps saying the session is waiting for the worker.
 
-`lastPassOutcome` is `canceled` for a deferred pass: no pass ran to its end, and `lastPassAt` keeps the time of the last pass that did.
+`lastPassOutcome` is `canceled` for a deferred pass: no pass ran to its end, and `lastPassAt` keeps the time of the last pass that completed without a failed channel.
 
 The worker's health is kept once per Kimchi process, not per agent directory, because it depends on the installed binary and its worker file. Its state moves like this:
 

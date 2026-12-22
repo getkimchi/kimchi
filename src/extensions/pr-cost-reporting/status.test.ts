@@ -119,7 +119,7 @@ describe("/pr-reporting status", () => {
 		expect(status.text).not.toContain("Reconciliation")
 	})
 
-	it("warns when no reconciliation pass has finished", () => {
+	it("warns when no reconciliation pass has completed successfully", () => {
 		const status = statusText(state([]), undefined, now, [], undefined, {
 			running: true,
 			stale: true,
@@ -127,8 +127,25 @@ describe("/pr-reporting status", () => {
 		})
 		expect(status.warning).toBe(true)
 		expect(status.text.replace(/\n\s+/g, " ")).toContain(
-			"Work and PR data may be out of date: no reconciliation pass has finished for 3 minutes.",
+			"Work and PR data may be out of date: no reconciliation pass has completed successfully for 3 minutes.",
 		)
+	})
+
+	it("names the failed reconciliation channel and its error", () => {
+		const status = statusText(state([]), undefined, now, [], undefined, {
+			running: true,
+			stale: false,
+			status: reconciliationStatus({
+				lastPassOutcome: "failed",
+				failedChannels: [{ channel: "files", error: "Work attribution reconciliation time limit exceeded" }],
+			}),
+		})
+		expect(status.warning).toBe(true)
+		const text = status.text.replace(/\n\s+/g, " ")
+		expect(text).toContain(
+			"Reconciliation failed in files reconciliation: Work attribution reconciliation time limit exceeded",
+		)
+		expect(text).toContain("Last pass failed: files reconciliation")
 	})
 
 	it("keeps event delivery, retry failures and legacy repository counts separate", () => {

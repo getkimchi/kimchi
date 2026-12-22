@@ -1731,7 +1731,7 @@ describe("issue selection", () => {
 		const notification = vi.mocked(ctx.ui.notify).mock.lastCall
 		expect(notification?.[1]).toBe("warning")
 		expect(notification?.[0]).toMatch(
-			/^Work and PR data may be out of date: no reconciliation pass has finished for 3 minutes\.\nWork ID: /,
+			/^Work and PR data may be out of date: no reconciliation pass has completed successfully for 3 minutes\.\nWork ID: /,
 		)
 	})
 
@@ -1744,7 +1744,7 @@ describe("issue selection", () => {
 		await mock.getRegisteredCommand("work").handler("", ctx)
 
 		expect(ctx.ui.notify).toHaveBeenCalledWith(
-			"Work and PR data may be out of date: no reconciliation pass has finished for 3 minutes.",
+			"Work and PR data may be out of date: no reconciliation pass has completed successfully for 3 minutes.",
 			"warning",
 		)
 	})
