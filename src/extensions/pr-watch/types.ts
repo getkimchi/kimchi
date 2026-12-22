@@ -40,6 +40,8 @@ export interface WatchTarget {
 	instructions: string
 	attempts: number
 	handled: string[]
+	/** Identity of the failure the current budget is spent on; a different failure resets `attempts`. */
+	failure?: string
 }
 
 export interface TargetState extends WatchTarget {

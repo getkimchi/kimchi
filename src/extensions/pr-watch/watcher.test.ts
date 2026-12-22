@@ -48,8 +48,8 @@ const pr = (overrides: Partial<PRSnapshot> = {}): PRSnapshot => ({
 	feedback: [],
 	...overrides,
 })
-const review = (trusted: boolean): PRFeedback => ({
-	id: "review:1",
+const review = (trusted: boolean, thread = "thread-1", comment = "comment-1", updated = "1"): PRFeedback => ({
+	id: `review:${thread}:${comment}:${updated}`,
 	author: "owner",
 	body: "REVIEW_TEXT",
 	path: null,
@@ -247,10 +247,209 @@ describe("PR watcher", () => {
 		expect(repairs()).toHaveLength(3)
 		expect(watcher.snapshot.targets[0]).toMatchObject({
 			autoFix: false,
-			message: expect.stringContaining("3 attempts"),
+			message: "Auto-fix stopped after 3 attempts. Still failing: Tests. Review the result before enabling it again.",
 		})
 		await watchHere()
 		expect(repairs()).toHaveLength(4)
+	})
+
+	it("resets the attempt budget when the failure changes", async () => {
+		const { watcher, watchHere, repairs } = setup()
+		await watchHere()
+		const failing = (sha: string) =>
+			pr({
+				headSha: sha.repeat(40),
+				checks: [{ id: "check:2", name: "Lint", state: "failed", url: null, summary: "Broken" }],
+			})
+		for (const sha of ["b", "c", "d", "e"]) {
+			vi.mocked(readPRSnapshot).mockResolvedValue(failing(sha))
+			await watcher.settled(false)
+		}
+		expect(repairs()).toHaveLength(4)
+		expect(watcher.snapshot.targets[0]).toMatchObject({
+			autoFix: false,
+			message: "Auto-fix stopped after 3 attempts. Still failing: Lint. Review the result before enabling it again.",
+		})
+	})
+
+	it("starts a fresh check budget after a fully green head", async () => {
+		const { watcher, watchHere, repairs } = setup()
+		await watchHere()
+		const green = (sha: string) =>
+			pr({
+				headSha: sha.repeat(40),
+				checks: [{ id: "check:1", name: "Tests", state: "passed", url: null, summary: "Passed" }],
+			})
+		vi.mocked(readPRSnapshot).mockResolvedValue(green("b"))
+		await watcher.settled(false)
+		// Passing checks end the failure episode instead of keeping its spent attempts around.
+		expect(watcher.snapshot.targets[0].attempts).toBe(0)
+		for (const char of ["c", "d", "e", "f"]) {
+			vi.mocked(readPRSnapshot).mockResolvedValue(pr({ headSha: char.repeat(40) }))
+			await watcher.settled(false)
+		}
+		// One initial repair, a full fresh budget of three, then the give-up.
+		expect(repairs()).toHaveLength(4)
+		expect(watcher.snapshot.targets[0]).toMatchObject({
+			autoFix: false,
+			message: "Auto-fix stopped after 3 attempts. Still failing: Tests. Review the result before enabling it again.",
+		})
+	})
+
+	it("keeps a stored failure budget across a session restore", async () => {
+		vi.mocked(readPRWatchPreference).mockReturnValue(true)
+		vi.mocked(readPRSnapshot).mockResolvedValue(pr({}))
+		const target = {
+			url: URL7,
+			cwd: HERE,
+			enabled: true,
+			autoFix: true,
+			attempts: 2,
+			failure: JSON.stringify([["Tests"], []]),
+		}
+		const entry = { type: "custom", customType: "pr_watch", data: { targets: [target] } }
+		const { watcher, repairs } = setup([entry])
+		await watcher.refresh()
+		// The restored grant keeps its spent attempts: the same failure gets exactly one more try.
+		expect(watcher.snapshot.targets[0]).toMatchObject({ autoFix: true, failure: JSON.stringify([["Tests"], []]) })
+		expect(repairs()).toHaveLength(1)
+		vi.mocked(readPRSnapshot).mockResolvedValue(pr({ headSha: "b".repeat(40) }))
+		await watcher.settled(false)
+		expect(watcher.snapshot.targets[0]).toMatchObject({
+			autoFix: false,
+			message: "Auto-fix stopped after 3 attempts. Still failing: Tests. Review the result before enabling it again.",
+		})
+	})
+
+	it("starts a fresh budget when a restored failure changed", async () => {
+		vi.mocked(readPRWatchPreference).mockReturnValue(true)
+		const target = {
+			url: URL7,
+			cwd: HERE,
+			enabled: true,
+			autoFix: true,
+			attempts: 2,
+			failure: JSON.stringify([["Lint"], []]),
+		}
+		const entry = { type: "custom", customType: "pr_watch", data: { targets: [target] } }
+		const { watcher, repairs } = setup([entry])
+		await watcher.refresh()
+		expect(repairs()).toHaveLength(1)
+		for (const char of ["b", "c", "d"]) {
+			vi.mocked(readPRSnapshot).mockResolvedValue(pr({ headSha: char.repeat(40) }))
+			await watcher.settled(false)
+		}
+		// Without the reset the restored two attempts would have allowed a single repair.
+		expect(repairs()).toHaveLength(3)
+		expect(watcher.snapshot.targets[0]).toMatchObject({
+			autoFix: false,
+			message: "Auto-fix stopped after 3 attempts. Still failing: Tests. Review the result before enabling it again.",
+		})
+	})
+
+	it("spends one review budget per thread and names its author on give-up", async () => {
+		const { watcher, watchHere, repairs } = setup()
+		await watchHere(true, "reviews")
+		for (const [char, updated] of [
+			["b", "2"],
+			["c", "3"],
+			["d", "4"],
+			["e", "5"],
+		] as const) {
+			vi.mocked(readPRSnapshot).mockResolvedValue(
+				pr({ headSha: char.repeat(40), checks: [], feedback: [review(true, "thread-1", "comment-1", updated)] }),
+			)
+			await watcher.settled(false)
+		}
+		// Follow-up comments on the same thread keep spending one budget.
+		expect(repairs()).toHaveLength(3)
+		expect(watcher.snapshot.targets[0]).toMatchObject({
+			autoFix: false,
+			message:
+				"Auto-fix stopped after 3 attempts. Unaddressed review feedback from owner. Review the result before enabling it again.",
+		})
+	})
+
+	it("starts a fresh review budget for a different thread", async () => {
+		const { watcher, watchHere, repairs } = setup()
+		await watchHere(true, "reviews")
+		for (const [char, thread, updated] of [
+			["b", "thread-1", "2"],
+			["c", "thread-1", "3"],
+			["d", "thread-2", "1"],
+		] as const) {
+			vi.mocked(readPRSnapshot).mockResolvedValue(
+				pr({ headSha: char.repeat(40), checks: [], feedback: [review(true, thread, `${thread}-comment`, updated)] }),
+			)
+			await watcher.settled(false)
+		}
+		expect(repairs()).toHaveLength(3)
+		expect(watcher.snapshot.targets[0]).toMatchObject({ autoFix: true, attempts: 1 })
+	})
+
+	it("keeps one budget when a handled review still shadows a failing check", async () => {
+		const { watcher, watchHere, repairs } = setup()
+		// The first attempt fixes against a check and a review; both land in handled. Every later
+		// head re-fails the check while the thread gains follow-up comments.
+		const mixed = (char: string, comment: string, updated: string) =>
+			pr({ headSha: char.repeat(40), feedback: [review(true, "thread-1", comment, updated)] })
+		// The thread exists before the first attempt, so the surface is check+thread from the start.
+		vi.mocked(readPRSnapshot).mockResolvedValue(mixed("a", "comment-1", "1"))
+		await watchHere(true, "all")
+		for (const [char, comment, updated] of [
+			["b", "comment-2", "2"],
+			["c", "comment-3", "3"],
+			["d", "comment-4", "4"],
+		] as const) {
+			vi.mocked(readPRSnapshot).mockResolvedValue(mixed(char, comment, updated))
+			await watcher.settled(false)
+		}
+		// The handled review and each follow-up comment are one failure, not fresh budgets.
+		expect(repairs()).toHaveLength(3)
+		expect(watcher.snapshot.targets[0]).toMatchObject({
+			autoFix: false,
+			message:
+				"Auto-fix stopped after 3 attempts. Still failing: Tests. Unaddressed review feedback from owner. Review the result before enabling it again.",
+		})
+	})
+
+	it("pauses a restored spent budget with the real failure instead of revoking the grant", async () => {
+		vi.mocked(readPRWatchPreference).mockReturnValue(true)
+		const target = {
+			url: URL7,
+			cwd: HERE,
+			enabled: true,
+			autoFix: true,
+			attempts: 3,
+			failure: JSON.stringify([["Tests"], []]),
+		}
+		const entry = { type: "custom", customType: "pr_watch", data: { targets: [target] } }
+		const { watcher, repairs } = setup([entry])
+		await watcher.refresh()
+		// The same failure stays spent: the give-up names it instead of the generic revoke notice.
+		expect(watcher.snapshot.targets[0]).toMatchObject({
+			autoFix: false,
+			message: "Auto-fix stopped after 3 attempts. Still failing: Tests. Review the result before enabling it again.",
+		})
+		expect(repairs()).toHaveLength(0)
+	})
+
+	it("resets a restored spent budget when the failure changed", async () => {
+		vi.mocked(readPRWatchPreference).mockReturnValue(true)
+		const target = {
+			url: URL7,
+			cwd: HERE,
+			enabled: true,
+			autoFix: true,
+			attempts: 3,
+			failure: JSON.stringify([["Lint"], []]),
+		}
+		const entry = { type: "custom", customType: "pr_watch", data: { targets: [target] } }
+		const { watcher, repairs } = setup([entry])
+		await watcher.refresh()
+		// The stored failure no longer matches, so the restart does not strand the grant.
+		expect(watcher.snapshot.targets[0]).toMatchObject({ autoFix: true, attempts: 1 })
+		expect(repairs()).toHaveLength(1)
 	})
 
 	it("pausing cancels the running repair and keeps watching", async () => {
