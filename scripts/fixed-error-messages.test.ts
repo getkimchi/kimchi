@@ -108,6 +108,22 @@ describe("collectConsoleLogTexts", () => {
 		])
 	})
 
+	it("collects Kimchi notices with prefixes and ignores dynamic or short text", () => {
+		const source = [
+			'logTuiNotice("credentials file is not readable")',
+			"logTuiNotice(`notice template text`)",
+			`logTuiNotice(\`could not read ${TEMPLATE_OPEN}path}\`)`,
+			"logTuiNotice(warningMessage)",
+			'logTuiNotice("short")',
+		].join("\n")
+
+		expect(collectConsoleLogTexts(source, "fixture.ts")).toEqual([
+			["kimchi: credentials file is not readable"],
+			["kimchi: notice template text"],
+			["kimchi: could not read ", ""],
+		])
+	})
+
 	it("skips test files and support directories and validates the real source list", async () => {
 		const root = temporaryDirectory()
 		const shadowedConsole = `const console = localConsole; console.warn(\`private test text ${TEMPLATE_OPEN}value}\`)`

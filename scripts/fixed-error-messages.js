@@ -89,12 +89,7 @@ function appendFixedConsolePart(parts, text) {
 	return substitutions
 }
 
-function consoleLogText(node) {
-	if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return undefined
-	if (!ts.isIdentifier(node.expression.expression) || node.expression.expression.text !== "console") return undefined
-	if (!CONSOLE_METHODS.has(node.expression.name.text)) return undefined
-	const firstArgument = node.arguments[0]
-	if (firstArgument === undefined) return undefined
+function fixedLogParts(firstArgument) {
 	let fixedChunks
 	if (ts.isStringLiteral(firstArgument) || ts.isNoSubstitutionTemplateLiteral(firstArgument)) {
 		fixedChunks = [firstArgument.text]
@@ -109,11 +104,33 @@ function consoleLogText(node) {
 		substitutions += appendFixedConsolePart(parts, chunk)
 		if (index < fixedChunks.length - 1) parts.push("")
 	}
-	if (node.arguments.length > substitutions + 1) parts.push("")
 	const fixedText = parts.join("")
 	const letters = fixedText.match(/[A-Za-z]/g)?.length ?? 0
 	if (letters < 8 || fixedText.length > 400) return undefined
-	return parts
+	return { parts, substitutions }
+}
+
+function consoleLogText(node) {
+	if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return undefined
+	if (!ts.isIdentifier(node.expression.expression) || node.expression.expression.text !== "console") return undefined
+	if (!CONSOLE_METHODS.has(node.expression.name.text)) return undefined
+	const firstArgument = node.arguments[0]
+	if (firstArgument === undefined) return undefined
+	const fixed = fixedLogParts(firstArgument)
+	if (fixed === undefined) return undefined
+	if (node.arguments.length > fixed.substitutions + 1) fixed.parts.push("")
+	return fixed.parts
+}
+
+function noticeLogText(node) {
+	if (!ts.isCallExpression(node) || !ts.isIdentifier(node.expression) || node.expression.text !== "logTuiNotice") {
+		return undefined
+	}
+	const firstArgument = node.arguments[0]
+	if (firstArgument === undefined) return undefined
+	const fixed = fixedLogParts(firstArgument)
+	if (fixed === undefined) return undefined
+	return [`kimchi: ${fixed.parts[0]}`, ...fixed.parts.slice(1)]
 }
 
 /** The fixed parts of one source file's own console log texts, in the order they appear. */
@@ -127,7 +144,7 @@ export function collectConsoleLogTexts(sourceText, fileName) {
 	)
 	const texts = []
 	function visit(node) {
-		const text = consoleLogText(node)
+		const text = consoleLogText(node) ?? noticeLogText(node)
 		if (text !== undefined) texts.push(text)
 		ts.forEachChild(node, visit)
 	}
