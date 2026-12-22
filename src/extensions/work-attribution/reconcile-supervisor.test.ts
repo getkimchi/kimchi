@@ -1576,17 +1576,22 @@ describe("worker mode", () => {
 		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
 	})
 
-	it("attributes a folded continuation failure to its own channel", async () => {
+	it("records files and continuation failures from one worker pass under their own channels", async () => {
 		enableWorker()
-		const error = "Work continuation reconciliation time limit exceeded"
 		workerResult = {
 			outcome: "failed",
-			channels: { files: { outcome: "failed", error } },
+			channels: {
+				files: { outcome: "failed", error: "Work attribution reconciliation time limit exceeded" },
+				continuations: { outcome: "failed", error: "Work continuation reconciliation time limit exceeded" },
+			},
 		}
 		const releases = trackPassReleases()
 		subscribe()
 		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
-		expect(readReconciliationStatus(directory)?.failedChannels).toEqual([{ channel: "continuations", error }])
+		expect(readReconciliationStatus(directory)?.failedChannels).toEqual([
+			{ channel: "files", error: "Work attribution reconciliation time limit exceeded" },
+			{ channel: "continuations", error: "Work continuation reconciliation time limit exceeded" },
+		])
 	})
 
 	it("drains durable pull-request updates after a worker pass", async () => {

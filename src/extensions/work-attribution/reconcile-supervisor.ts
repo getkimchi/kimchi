@@ -186,9 +186,7 @@ function channelFailures(channels: object | undefined): ReconciliationChannelFai
 		const outcome = value as { outcome?: unknown; error?: unknown } | undefined
 		if (outcome?.outcome !== "failed") continue
 		const error = typeof outcome.error === "string" ? outcome.error : undefined
-		let channel = wireName === "pullRequests" ? "pull-requests" : wireName
-		// The worker folds continuation repair into its files channel; the message names which one.
-		if (channel === "files" && error?.startsWith("Work continuation reconciliation")) channel = "continuations"
+		const channel = wireName === "pullRequests" ? "pull-requests" : wireName
 		if (!isReconciliationFailureChannel(channel)) continue
 		failures.push({ channel, ...(error === undefined ? {} : { error }) })
 	}
