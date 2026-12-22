@@ -134,6 +134,13 @@ other affected sessions preserve each session's own `answered` value. The
 `_kimchi.dev/set_project_trust` response contains the same `trusted`,
 `decided`, `answered`, and `blocked` fields, without `sessionId`.
 
+The two decision-state fields are opt-in. A client that sends
+`clientCapabilities._meta["kimchi.dev"].projectTrustDecisionState: 1` at
+`initialize` receives them; the agent advertises the same key and version in
+its `initialize` response. Clients that omit it keep the legacy
+`{ sessionId, trusted, blocked }` notification and `{ trusted, blocked }`
+response shape.
+
 ## TypeScript language-server execution
 
 The same trust decision gates both supported TypeScript configurations:

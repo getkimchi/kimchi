@@ -121,12 +121,13 @@ export function buildProjectTrustUpdate(
 	sessionId: string,
 	session: { readonly cwd: string; readonly projectTrustAnswered: boolean },
 	store: Pick<ProjectTrustStore, "getEntry">,
+	decidedOverride?: boolean,
 ): ProjectTrustUpdate {
 	const trusted = isProjectScopeAllowed(session.cwd)
 	return {
 		sessionId,
 		trusted,
-		decided: store.getEntry(session.cwd) !== null,
+		decided: decidedOverride ?? store.getEntry(session.cwd) !== null,
 		answered: session.projectTrustAnswered,
 		blocked: trusted ? [] : computeBlockedTrustCategories(session.cwd),
 	}
@@ -143,7 +144,18 @@ export function buildProjectTrustUpdateForNotification(
 	session: { readonly cwd: string; readonly projectTrustAnswered: boolean },
 	store: Pick<ProjectTrustStore, "getEntry">,
 	agentDir: string,
+	includeDecisionState: boolean,
 ): ProjectTrustUpdate | undefined {
+	if (!includeDecisionState) {
+		const trusted = isProjectScopeAllowed(session.cwd)
+		return {
+			sessionId,
+			trusted,
+			decided: false,
+			answered: session.projectTrustAnswered,
+			blocked: trusted ? [] : computeBlockedTrustCategories(session.cwd),
+		}
+	}
 	try {
 		return buildProjectTrustUpdate(sessionId, session, store)
 	} catch (error) {
@@ -155,12 +167,17 @@ export function buildProjectTrustUpdateForNotification(
 	}
 }
 
-/** The session-independent trust fields shared by the push and RPC response. */
-export function projectTrustResponse(update: ProjectTrustUpdate): Record<string, unknown> {
+/**
+ * The session-independent trust fields shared by the push and RPC response.
+ * `decided`/`answered` are opt-in so legacy clients keep the exact shape.
+ */
+export function projectTrustResponse(
+	update: ProjectTrustUpdate,
+	includeDecisionState: boolean,
+): Record<string, unknown> {
 	return {
 		trusted: update.trusted,
-		decided: update.decided,
-		answered: update.answered,
+		...(includeDecisionState ? { decided: update.decided, answered: update.answered } : {}),
 		blocked: [...update.blocked],
 	}
 }
@@ -171,10 +188,14 @@ export function projectTrustResponse(update: ProjectTrustUpdate): Record<string,
  * writes, so ordering against surrounding sessionUpdate calls is preserved
  * without awaiting. Unaware clients ignore unknown ext notifications.
  */
-export function notifyProjectTrustUpdate(conn: AgentContext, update: ProjectTrustUpdate): void {
+export function notifyProjectTrustUpdate(
+	conn: AgentContext,
+	update: ProjectTrustUpdate,
+	includeDecisionState: boolean,
+): void {
 	emitExtNotification(conn, AVAILABLE_EXT_NOTIFICATIONS.project_trust_update, {
 		sessionId: update.sessionId,
-		...projectTrustResponse(update),
+		...projectTrustResponse(update, includeDecisionState),
 	})
 }
 

@@ -23,9 +23,11 @@ import {
 	CATEGORY_PATHS,
 	computeBlockedTrustCategories,
 	isPathWithin,
+	notifyProjectTrustUpdate,
 	parentTrustPath,
 	parsePathTrustDecision,
 	parseProjectTrustDecision,
+	projectTrustResponse,
 	repinTrustAffectedSessions,
 	UNCLASSIFIED_TRUST_PATHS,
 } from "./trust-updates.js"
@@ -171,6 +173,7 @@ describe("buildProjectTrustUpdateForNotification", () => {
 				{ cwd: agentDir, projectTrustAnswered: false },
 				new ProjectTrustStore(agentDir),
 				agentDir,
+				true,
 			)
 
 			expect(update).toBeUndefined()
@@ -182,6 +185,70 @@ describe("buildProjectTrustUpdateForNotification", () => {
 			error.mockRestore()
 			rmSync(agentDir, { recursive: true, force: true })
 		}
+	})
+})
+
+describe("project trust wire compatibility", () => {
+	const update = {
+		sessionId: "s1",
+		trusted: true,
+		decided: true,
+		answered: true,
+		blocked: [],
+	} as const
+
+	it("omits decision state from legacy responses and notifications", () => {
+		expect(projectTrustResponse(update, false)).toEqual({ trusted: true, blocked: [] })
+
+		const notify = vi.fn(async () => {})
+		notifyProjectTrustUpdate({ notify } as never, update, false)
+		expect(notify).toHaveBeenCalledWith("_kimchi.dev/project_trust_update", {
+			sessionId: "s1",
+			trusted: true,
+			blocked: [],
+		})
+	})
+
+	it("includes decision state for opted-in responses and notifications", () => {
+		expect(projectTrustResponse(update, true)).toEqual({
+			trusted: true,
+			decided: true,
+			answered: true,
+			blocked: [],
+		})
+
+		const notify = vi.fn(async () => {})
+		notifyProjectTrustUpdate({ notify } as never, update, true)
+		expect(notify).toHaveBeenCalledWith("_kimchi.dev/project_trust_update", {
+			sessionId: "s1",
+			trusted: true,
+			decided: true,
+			answered: true,
+			blocked: [],
+		})
+	})
+
+	it("does not read the store for legacy notification payloads", () => {
+		const store = {
+			getEntry: vi.fn(() => {
+				throw new Error("legacy clients must not read the trust store")
+			}),
+		}
+		const update = buildProjectTrustUpdateForNotification(
+			"s1",
+			{ cwd: "/tmp/project", projectTrustAnswered: false },
+			store,
+			"/tmp/agent",
+			false,
+		)
+		expect(update).toEqual({
+			sessionId: "s1",
+			trusted: false,
+			decided: false,
+			answered: false,
+			blocked: [],
+		})
+		expect(store.getEntry).not.toHaveBeenCalled()
 	})
 })
 

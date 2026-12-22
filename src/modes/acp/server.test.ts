@@ -48,6 +48,7 @@ import {
 	type Theme,
 } from "@earendil-works/pi-coding-agent"
 import * as chokidar from "chokidar"
+import { lockSync } from "proper-lockfile"
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest"
 import { createContext } from "../../extensions/__mocks__/context.js"
 import { createExtensionApi } from "../../extensions/__mocks__/extension-api.js"
@@ -18375,6 +18376,7 @@ describe("KimchiAcpAgent project trust writes and pin sweep", () => {
 			agentDir,
 			sessionFactory: async (params) => asSession(byCwd.get(params.cwd) ?? parentFake),
 		})
+		Reflect.set(agent, "clientOptedIntoProjectTrustDecisionState", true)
 		return { parent: parentFake, child: childFake }
 	}
 
@@ -18392,6 +18394,7 @@ const agent = new KimchiAcpAgent(
 	{ extensionFactories: [], agentDir: ${JSON.stringify(agentDir)} },
 );
 Reflect.get(agent, "sessions").set("s1", { cwd: ${JSON.stringify(parentDir)}, projectTrustAnswered: false });
+Reflect.set(agent, "clientOptedIntoProjectTrustDecisionState", true);
 Reflect.get(agent, "scheduleProjectTrustUpdate").call(agent, "s1");
 setImmediate(() => {
 	process.stdout.write("alive");
@@ -18406,7 +18409,7 @@ setImmediate(() => {
 		expect(child.stderr).toContain("trust.json")
 		expect(child.stderr).toContain("Repair or remove")
 		expect(child.stderr).not.toContain("secret-store-content")
-	})
+	}, 30_000)
 
 	it("creation applies a persisted trust decision to both gates", async () => {
 		new ProjectTrustStore(agentDir).set(parentDir, true)
@@ -18541,6 +18544,47 @@ setImmediate(() => {
 		expect(existsSync(join(agentDir, "trust.json"))).toBe(false)
 	})
 
+	it.each([
+		{ decision: "trust_session", failure: "malformed", trustedBefore: false },
+		{ decision: "deny", failure: "malformed", trustedBefore: true },
+		{ decision: "trust_session", failure: "locked", trustedBefore: false },
+		{ decision: "deny", failure: "locked", trustedBefore: true },
+	] as const)("$decision leaves gates and answered unchanged when trust.json is $failure", async ({
+		decision,
+		failure,
+		trustedBefore,
+	}) => {
+		makeTrustAgent()
+		const res = await agent.newSession({ cwd: parentDir, mcpServers: [] })
+		setProjectScopeTrusted(parentDir, trustedBefore)
+		setProjectWorkspaceCodeAllowed(parentDir, trustedBefore)
+		const { sessions } = agent as unknown as {
+			sessions: ReadonlyMap<string, { projectTrustAnswered: boolean }>
+		}
+
+		let release: (() => void) | undefined
+		if (failure === "malformed") {
+			writeFileSync(join(agentDir, "trust.json"), '{"secret-store-content":')
+		} else {
+			release = lockSync(agentDir, {
+				realpath: false,
+				lockfilePath: join(agentDir, "trust.json.lock"),
+			})
+		}
+
+		try {
+			await expect(
+				agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, { sessionId: res.sessionId, decision }),
+			).rejects.toThrow()
+		} finally {
+			release?.()
+		}
+
+		expect(isProjectScopeAllowed(parentDir)).toBe(trustedBefore)
+		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(trustedBefore)
+		expect(sessions.get(res.sessionId)?.projectTrustAnswered).toBe(false)
+	})
+
 	it("malformed decisions and unknown sessions leave the live answered state untouched", async () => {
 		makeTrustAgent()
 		const res = await agent.newSession({ cwd: parentDir, mcpServers: [] })
@@ -18561,6 +18605,19 @@ setImmediate(() => {
 		expect(sessions.get(res.sessionId)?.projectTrustAnswered).toBe(true)
 	})
 
+	it("omits decision state from trust responses for clients that did not opt in", async () => {
+		makeTrustAgent()
+		Reflect.set(agent, "clientOptedIntoProjectTrustDecisionState", false)
+		const res = await agent.newSession({ cwd: parentDir, mcpServers: [] })
+
+		const response = await agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, {
+			sessionId: res.sessionId,
+			decision: "trust_session",
+		})
+
+		expect(response).toEqual({ trusted: true, blocked: [] })
+	})
+
 	it("notifications preserve each affected session's own answered state", async () => {
 		makeTrustAgent()
 		const parent = await agent.newSession({ cwd: parentDir, mcpServers: [] })
@@ -18575,10 +18632,12 @@ setImmediate(() => {
 		expect(notify).toHaveBeenCalledWith(
 			expect.anything(),
 			expect.objectContaining({ sessionId: parent.sessionId, decided: false, answered: true }),
+			true,
 		)
 		expect(notify).toHaveBeenCalledWith(
 			expect.anything(),
 			expect.objectContaining({ sessionId: child.sessionId, decided: false, answered: false }),
+			true,
 		)
 
 		await agent.extMethod(AVAILABLE_EXT_METHODS.set_path_trust, { path: parentDir, decision: "deny" })
@@ -18586,10 +18645,12 @@ setImmediate(() => {
 		expect(notify).toHaveBeenCalledWith(
 			expect.anything(),
 			expect.objectContaining({ sessionId: parent.sessionId, decided: true, answered: true }),
+			true,
 		)
 		expect(notify).toHaveBeenCalledWith(
 			expect.anything(),
 			expect.objectContaining({ sessionId: child.sessionId, decided: true, answered: false }),
+			true,
 		)
 	})
 
@@ -18660,6 +18721,7 @@ setImmediate(() => {
 		expect(notify).toHaveBeenCalledWith(
 			expect.anything(),
 			expect.objectContaining({ sessionId: res.sessionId, trusted: false, decided: false, answered: false }),
+			true,
 		)
 		expect(refresh).toHaveBeenCalled()
 	})

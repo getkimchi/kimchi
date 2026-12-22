@@ -223,6 +223,34 @@ describe("ACP integration — project trust surfacing", () => {
 	)
 
 	it(
+		"keeps decision state off the wire for clients that do not opt in",
+		async () => {
+			fixture = await startAcpFixture({
+				artifactName: "project-trust-legacy",
+				responses: [],
+				clientMeta: { "kimchi.dev": { projectTrustDecisionState: 0 } },
+			})
+			writeTestSkill(join(fixture.workDir, ".kimchi", "skills"), "e2e-legacy-skill", "E2E legacy skill")
+			const sessionId = await newSession(fixture, fixture.workDir)
+
+			const update = await waitFor(
+				() => lastTrustUpdate(fixture, sessionId),
+				(u) => u !== undefined,
+			)
+			expect(update).not.toHaveProperty("decided")
+			expect(update).not.toHaveProperty("answered")
+			expect(update).toMatchObject({ sessionId, trusted: false })
+
+			const result = await fixture.conn.request(SET_PROJECT_TRUST, {
+				sessionId,
+				decision: "trust_session",
+			})
+			expect(result).toEqual({ trusted: true, blocked: [] })
+		},
+		STARTUP_TIMEOUT_MS + WAIT_MS,
+	)
+
+	it(
 		"rejects an invalid decision with a JSON-RPC error and changes nothing",
 		async () => {
 			fixture = await startAcpFixture({ artifactName: "project-trust-invalid", responses: [] })

@@ -24,6 +24,7 @@ export interface ProjectTrustServiceDeps {
 	sessions: ReadonlyMap<string, SessionRecord>
 	refreshSkillWatcher: () => void
 	requestCommandsRefresh: () => void
+	includeDecisionState: () => boolean
 }
 
 /** Owns ACP project-trust writes and the resulting live-session refreshes. */
@@ -41,13 +42,15 @@ export class ProjectTrustService {
 			const record = this.deps.sessions.get(sessionId)
 			if (!record) return
 			try {
+				const includeDecisionState = this.deps.includeDecisionState()
 				const update = buildProjectTrustUpdateForNotification(
 					sessionId,
 					record,
 					new ProjectTrustStore(this.deps.agentDir),
 					this.deps.agentDir,
+					includeDecisionState,
 				)
-				if (update) notifyProjectTrustUpdate(this.deps.conn, update)
+				if (update) notifyProjectTrustUpdate(this.deps.conn, update, includeDecisionState)
 			} catch (error) {
 				const errorType = error instanceof Error ? error.name : typeof error
 				console.error(
@@ -104,8 +107,15 @@ export class ProjectTrustService {
 		} finally {
 			for (const [id, other] of this.deps.sessions) {
 				if (!isPathWithin(other.cwd, root)) continue
-				const update = buildProjectTrustUpdateForNotification(id, other, store, this.deps.agentDir)
-				if (update) notifyProjectTrustUpdate(this.deps.conn, update)
+				const includeDecisionState = this.deps.includeDecisionState()
+				const update = buildProjectTrustUpdateForNotification(
+					id,
+					other,
+					store,
+					this.deps.agentDir,
+					includeDecisionState,
+				)
+				if (update) notifyProjectTrustUpdate(this.deps.conn, update, includeDecisionState)
 			}
 			if (grant) {
 				// Re-derive watcher roots on grant: untrusted project skill roots were

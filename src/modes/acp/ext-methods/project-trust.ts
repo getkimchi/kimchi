@@ -26,6 +26,8 @@ export interface ProjectTrustHost {
 	agentDir: string
 	/** The server's live sessions, for sessionId -> record.cwd resolution. */
 	sessions: ReadonlyMap<string, SessionRecord>
+	/** Whether the client opted into `decided`/`answered` on trust payloads. */
+	includeDecisionState: boolean
 	/**
 	 * The server's shared trust-write tail: re-mirror every live session's
 	 * in-memory gate pin under `root` from `store`'s nearest-wins resolution,
@@ -84,6 +86,10 @@ export async function handleSetProjectTrust(
 	const decision = parseProjectTrustDecision(params.decision)
 	const trusted = decision === "trust" || decision === "trust_session" || decision === "trust_parent"
 	const cwd = record.cwd
+	const store = new ProjectTrustStore(host.agentDir)
+	// Validate the store before changing any live state. Persisted writes know
+	// their result on success; session-only decisions reuse this snapshot.
+	const persistedEntry = store.getEntry(cwd)
 
 	// The directory whose stored decision governs the requesting session —
 	// the cwd for every decision except trust_parent, which grants the
@@ -139,7 +145,6 @@ export async function handleSetProjectTrust(
 	// of a store lookup. Sessions AT affectedRoot are included: without
 	// them a session pinned untrusted at the parent would keep shadowing a
 	// trust_parent grant.
-	const store = new ProjectTrustStore(host.agentDir)
 	await host.refreshAffectedSessions(
 		store,
 		affectedRoot,
@@ -148,5 +153,6 @@ export async function handleSetProjectTrust(
 		record,
 	)
 
-	return projectTrustResponse(buildProjectTrustUpdate(sessionId, record, store))
+	const decided = decision === "trust_session" || decision === "deny" ? persistedEntry !== null : true
+	return projectTrustResponse(buildProjectTrustUpdate(sessionId, record, store, decided), host.includeDecisionState)
 }
