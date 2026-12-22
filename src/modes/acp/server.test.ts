@@ -1225,6 +1225,18 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 			expect(meta?.sso_cancel).toBe(true)
 		})
 
+		it('advertises the projectTrust capability flag in _meta["kimchi.dev"]', async () => {
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(fake),
+			})
+
+			const response = await testAgent.initialize({ protocolVersion: 1 })
+			const meta = response.agentCapabilities?._meta?.["kimchi.dev"] as Record<string, unknown> | undefined
+			expect(meta?.projectTrust).toBe(true)
+		})
+
 		it("declares terminal auth method when client supports terminal capability", async () => {
 			const testAgent = new KimchiAcpAgent(makeConn(), {
 				extensionFactories: [],
