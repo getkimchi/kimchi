@@ -18376,7 +18376,6 @@ describe("KimchiAcpAgent project trust writes and pin sweep", () => {
 			agentDir,
 			sessionFactory: async (params) => asSession(byCwd.get(params.cwd) ?? parentFake),
 		})
-		Reflect.set(agent, "clientOptedIntoProjectTrustDecisionState", true)
 		return { parent: parentFake, child: childFake }
 	}
 
@@ -18394,7 +18393,6 @@ const agent = new KimchiAcpAgent(
 	{ extensionFactories: [], agentDir: ${JSON.stringify(agentDir)} },
 );
 Reflect.get(agent, "sessions").set("s1", { cwd: ${JSON.stringify(parentDir)}, projectTrustAnswered: false });
-Reflect.set(agent, "clientOptedIntoProjectTrustDecisionState", true);
 Reflect.get(agent, "scheduleProjectTrustUpdate").call(agent, "s1");
 setImmediate(() => {
 	process.stdout.write("alive");
@@ -18449,7 +18447,7 @@ setImmediate(() => {
 			decision: "trust",
 		})
 
-		expect(result).toEqual({ trusted: true, decided: true, answered: true, blocked: [] })
+		expect(result).toEqual({ trusted: true, persisted: true, ignored: true, blocked: [] })
 		expect(isProjectScopeAllowed(parentDir)).toBe(true)
 		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(true)
 		expect(new ProjectTrustStore(agentDir).getEntry(parentDir)?.decision).toBe(true)
@@ -18475,7 +18473,7 @@ setImmediate(() => {
 
 		// its own fail-closed pin is nearer in the ancestor walk than the new
 		// grant and would otherwise keep shadowing it.
-		expect(result).toEqual({ trusted: true, decided: true, answered: true, blocked: [] })
+		expect(result).toEqual({ trusted: true, persisted: true, ignored: true, blocked: [] })
 		expect(isProjectScopeAllowed(parentDir)).toBe(true)
 		expect(isProjectScopeAllowed(childDir)).toBe(true)
 		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(true)
@@ -18501,7 +18499,7 @@ setImmediate(() => {
 		// In-memory grant for this connection; the store stays empty, so the
 		// decision is not persisted (nothing to assert on disk beyond the
 		// absence of trust.json).
-		expect(result).toEqual({ trusted: true, decided: false, answered: true, blocked: [] })
+		expect(result).toEqual({ trusted: true, persisted: false, ignored: true, blocked: [] })
 		expect(isProjectScopeAllowed(parentDir)).toBe(true)
 		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(true)
 		expect(existsSync(join(agentDir, "trust.json"))).toBe(false)
@@ -18519,7 +18517,7 @@ setImmediate(() => {
 
 		// The refusal is both in the store (future sessions) and mirrored to
 		// the live pin (this session).
-		expect(result).toEqual({ trusted: false, decided: true, answered: true, blocked: [] })
+		expect(result).toEqual({ trusted: false, persisted: true, ignored: true, blocked: [] })
 		expect(isProjectScopeAllowed(parentDir)).toBe(false)
 		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(false)
 		const store = new ProjectTrustStore(agentDir)
@@ -18538,7 +18536,7 @@ setImmediate(() => {
 
 		// In-memory refusal for this connection only: the gate is closed now,
 		// but nothing is persisted — the next session still re-asks.
-		expect(result).toEqual({ trusted: false, decided: false, answered: true, blocked: [] })
+		expect(result).toEqual({ trusted: false, persisted: false, ignored: true, blocked: [] })
 		expect(isProjectScopeAllowed(parentDir)).toBe(false)
 		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(false)
 		expect(existsSync(join(agentDir, "trust.json"))).toBe(false)
@@ -18549,7 +18547,7 @@ setImmediate(() => {
 		{ decision: "deny", failure: "malformed", trustedBefore: true },
 		{ decision: "trust_session", failure: "locked", trustedBefore: false },
 		{ decision: "deny", failure: "locked", trustedBefore: true },
-	] as const)("$decision leaves gates and answered unchanged when trust.json is $failure", async ({
+	] as const)("$decision leaves gates and ignored unchanged when trust.json is $failure", async ({
 		decision,
 		failure,
 		trustedBefore,
@@ -18585,7 +18583,7 @@ setImmediate(() => {
 		expect(sessions.get(res.sessionId)?.projectTrustAnswered).toBe(false)
 	})
 
-	it("malformed decisions and unknown sessions leave the live answered state untouched", async () => {
+	it("malformed decisions and unknown sessions leave the live ignored state untouched", async () => {
 		makeTrustAgent()
 		const res = await agent.newSession({ cwd: parentDir, mcpServers: [] })
 		const { sessions } = agent as unknown as { sessions: ReadonlyMap<string, { projectTrustAnswered: boolean }> }
@@ -18605,20 +18603,7 @@ setImmediate(() => {
 		expect(sessions.get(res.sessionId)?.projectTrustAnswered).toBe(true)
 	})
 
-	it("omits decision state from trust responses for clients that did not opt in", async () => {
-		makeTrustAgent()
-		Reflect.set(agent, "clientOptedIntoProjectTrustDecisionState", false)
-		const res = await agent.newSession({ cwd: parentDir, mcpServers: [] })
-
-		const response = await agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, {
-			sessionId: res.sessionId,
-			decision: "trust_session",
-		})
-
-		expect(response).toEqual({ trusted: true, blocked: [] })
-	})
-
-	it("notifications preserve each affected session's own answered state", async () => {
+	it("notifications preserve each affected session's own ignored state", async () => {
 		makeTrustAgent()
 		const parent = await agent.newSession({ cwd: parentDir, mcpServers: [] })
 		const child = await agent.newSession({ cwd: childDir, mcpServers: [] })
@@ -18631,26 +18616,22 @@ setImmediate(() => {
 
 		expect(notify).toHaveBeenCalledWith(
 			expect.anything(),
-			expect.objectContaining({ sessionId: parent.sessionId, decided: false, answered: true }),
-			true,
+			expect.objectContaining({ sessionId: parent.sessionId, persisted: false, ignored: true }),
 		)
 		expect(notify).toHaveBeenCalledWith(
 			expect.anything(),
-			expect.objectContaining({ sessionId: child.sessionId, decided: false, answered: false }),
-			true,
+			expect.objectContaining({ sessionId: child.sessionId, persisted: false, ignored: false }),
 		)
 
 		await agent.extMethod(AVAILABLE_EXT_METHODS.set_path_trust, { path: parentDir, decision: "deny" })
 
 		expect(notify).toHaveBeenCalledWith(
 			expect.anything(),
-			expect.objectContaining({ sessionId: parent.sessionId, decided: true, answered: true }),
-			true,
+			expect.objectContaining({ sessionId: parent.sessionId, persisted: true, ignored: true }),
 		)
 		expect(notify).toHaveBeenCalledWith(
 			expect.anything(),
-			expect.objectContaining({ sessionId: child.sessionId, decided: true, answered: false }),
-			true,
+			expect.objectContaining({ sessionId: child.sessionId, persisted: true, ignored: false }),
 		)
 	})
 
@@ -18680,8 +18661,8 @@ setImmediate(() => {
 		finishTermination()
 		await expect(request).resolves.toEqual({
 			trusted: false,
-			decided: decision === "deny_persist",
-			answered: true,
+			persisted: decision === "deny_persist",
+			ignored: true,
 			blocked: [],
 		})
 	})
@@ -18720,8 +18701,7 @@ setImmediate(() => {
 		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(false)
 		expect(notify).toHaveBeenCalledWith(
 			expect.anything(),
-			expect.objectContaining({ sessionId: res.sessionId, trusted: false, decided: false, answered: false }),
-			true,
+			expect.objectContaining({ sessionId: res.sessionId, trusted: false, persisted: false, ignored: false }),
 		)
 		expect(refresh).toHaveBeenCalled()
 	})

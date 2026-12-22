@@ -7,9 +7,9 @@
 // This module gives clients two things:
 //
 // 1. `project_trust_update` extNotifications (push after session creation and
-//    after any decision change): `{ sessionId, trusted, decided, answered, blocked }`
-//    where `decided` comes from the persisted store's nearest-wins resolution,
-//    `answered` is live session state, and `blocked` is a coarse category list,
+//    after any decision change): `{ sessionId, trusted, persisted, ignored, blocked }`
+//    where `persisted` comes from the persisted store's nearest-wins resolution,
+//    `ignored` is live session state, and `blocked` is a coarse category list,
 //    never per-file paths of the untrusted repo (info-leak footgun).
 // 2. The `_kimchi.dev/set_project_trust` ext method payload contract:
 //    `{ sessionId, decision: "trust" | "trust_session" | "trust_parent" | "deny" | "deny_persist" }`.
@@ -42,9 +42,9 @@ export interface ProjectTrustUpdate {
 	readonly sessionId: string
 	readonly trusted: boolean
 	/** Whether the persisted store resolves a decision for this cwd, including ancestors. */
-	readonly decided: boolean
-	/** Whether this live session record has accepted a project-trust answer. */
-	readonly answered: boolean
+	readonly persisted: boolean
+	/** Whether this live session has already handled the trust prompt. */
+	readonly ignored: boolean
 	readonly blocked: readonly BlockedTrustCategory[]
 }
 
@@ -121,14 +121,14 @@ export function buildProjectTrustUpdate(
 	sessionId: string,
 	session: { readonly cwd: string; readonly projectTrustAnswered: boolean },
 	store: Pick<ProjectTrustStore, "getEntry">,
-	decidedOverride?: boolean,
+	persistedOverride?: boolean,
 ): ProjectTrustUpdate {
 	const trusted = isProjectScopeAllowed(session.cwd)
 	return {
 		sessionId,
 		trusted,
-		decided: decidedOverride ?? store.getEntry(session.cwd) !== null,
-		answered: session.projectTrustAnswered,
+		persisted: persistedOverride ?? store.getEntry(session.cwd) !== null,
+		ignored: session.projectTrustAnswered,
 		blocked: trusted ? [] : computeBlockedTrustCategories(session.cwd),
 	}
 }
@@ -144,18 +144,7 @@ export function buildProjectTrustUpdateForNotification(
 	session: { readonly cwd: string; readonly projectTrustAnswered: boolean },
 	store: Pick<ProjectTrustStore, "getEntry">,
 	agentDir: string,
-	includeDecisionState: boolean,
 ): ProjectTrustUpdate | undefined {
-	if (!includeDecisionState) {
-		const trusted = isProjectScopeAllowed(session.cwd)
-		return {
-			sessionId,
-			trusted,
-			decided: false,
-			answered: session.projectTrustAnswered,
-			blocked: trusted ? [] : computeBlockedTrustCategories(session.cwd),
-		}
-	}
 	try {
 		return buildProjectTrustUpdate(sessionId, session, store)
 	} catch (error) {
@@ -167,17 +156,12 @@ export function buildProjectTrustUpdateForNotification(
 	}
 }
 
-/**
- * The session-independent trust fields shared by the push and RPC response.
- * `decided`/`answered` are opt-in so legacy clients keep the exact shape.
- */
-export function projectTrustResponse(
-	update: ProjectTrustUpdate,
-	includeDecisionState: boolean,
-): Record<string, unknown> {
+/** The session-independent trust fields shared by the push and RPC response. */
+export function projectTrustResponse(update: ProjectTrustUpdate): Record<string, unknown> {
 	return {
 		trusted: update.trusted,
-		...(includeDecisionState ? { decided: update.decided, answered: update.answered } : {}),
+		persisted: update.persisted,
+		ignored: update.ignored,
 		blocked: [...update.blocked],
 	}
 }
@@ -188,14 +172,10 @@ export function projectTrustResponse(
  * writes, so ordering against surrounding sessionUpdate calls is preserved
  * without awaiting. Unaware clients ignore unknown ext notifications.
  */
-export function notifyProjectTrustUpdate(
-	conn: AgentContext,
-	update: ProjectTrustUpdate,
-	includeDecisionState: boolean,
-): void {
+export function notifyProjectTrustUpdate(conn: AgentContext, update: ProjectTrustUpdate): void {
 	emitExtNotification(conn, AVAILABLE_EXT_NOTIFICATIONS.project_trust_update, {
 		sessionId: update.sessionId,
-		...projectTrustResponse(update, includeDecisionState),
+		...projectTrustResponse(update),
 	})
 }
 

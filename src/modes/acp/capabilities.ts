@@ -206,18 +206,11 @@ export function getClientOptedIntoModelThinking(capabilities: ClientCapabilities
 }
 
 /**
- * Versioned opt-in for the `decided`/`answered` fields on project-trust
- * responses and notifications. Clients that do not opt in keep the legacy
- * `{ trusted, blocked }` shape. No ACP v2 RFD covers project-trust state:
- * this is an own-design, no-spec-track surface.
+ * Agent capability for the full project-trust surface: the
+ * `_kimchi.dev/*project_trust*` methods and their complete payload schema.
+ * Clients that recognize it use the full schema.
  */
-export const PROJECT_TRUST_DECISION_STATE_CAPABILITY = "projectTrustDecisionState"
-export const PROJECT_TRUST_DECISION_STATE_VERSION = 1
-
-export function getClientOptedIntoProjectTrustDecisionState(capabilities: ClientCapabilities | undefined): boolean {
-	const flags = capabilities?._meta?.[CAPABILITIES_KEY] as Record<string, unknown> | undefined
-	return flags?.[PROJECT_TRUST_DECISION_STATE_CAPABILITY] === PROJECT_TRUST_DECISION_STATE_VERSION
-}
+export const PROJECT_TRUST_CAPABILITY = "projectTrust"
 
 /**
  * Client opt-in for messages between Kimchi sessions on one machine (docs/session-messages.md): the session

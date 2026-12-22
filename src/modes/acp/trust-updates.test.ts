@@ -96,44 +96,44 @@ describe("buildProjectTrustUpdate", () => {
 		resetProjectScopeTrustForTests()
 	})
 
-	it("reports undecided and unanswered when no persisted or live decision exists", () => {
+	it("reports unpersisted and unignored when no persisted or live decision exists", () => {
 		mkdirSync(join(dir, ".kimchi", "skills"), { recursive: true })
 		expect(buildProjectTrustUpdate("s1", { cwd: dir, projectTrustAnswered: false }, store)).toEqual({
 			sessionId: "s1",
 			trusted: false,
-			decided: false,
-			answered: false,
+			persisted: false,
+			ignored: false,
 			blocked: ["skills"],
 		})
 	})
 
-	it("reports a persisted grant independently of the live answered state", () => {
+	it("reports a persisted grant independently of the live ignored state", () => {
 		mkdirSync(join(dir, ".kimchi", "skills"), { recursive: true })
 		store.set(dir, true)
 		setProjectScopeTrusted(dir, true)
 		expect(buildProjectTrustUpdate("s2", { cwd: dir, projectTrustAnswered: false }, store)).toEqual({
 			sessionId: "s2",
 			trusted: true,
-			decided: true,
-			answered: false,
+			persisted: true,
+			ignored: false,
 			blocked: [],
 		})
 	})
 
-	it("reports a persisted denial without losing the live answered state", () => {
+	it("reports a persisted denial without losing the live ignored state", () => {
 		mkdirSync(join(dir, ".kimchi", "skills"), { recursive: true })
 		store.set(dir, false)
 		setProjectScopeTrusted(dir, false)
 		expect(buildProjectTrustUpdate("s3", { cwd: dir, projectTrustAnswered: true }, store)).toEqual({
 			sessionId: "s3",
 			trusted: false,
-			decided: true,
-			answered: true,
+			persisted: true,
+			ignored: true,
 			blocked: ["skills"],
 		})
 	})
 
-	it("inherits decided state from the nearest persisted ancestor entry", () => {
+	it("inherits persisted state from the nearest persisted ancestor entry", () => {
 		store.set(dir, false)
 		const nested = join(dir, "packages", "app")
 		mkdirSync(nested, { recursive: true })
@@ -141,8 +141,8 @@ describe("buildProjectTrustUpdate", () => {
 		expect(buildProjectTrustUpdate("s4", { cwd: nested, projectTrustAnswered: false }, store)).toEqual({
 			sessionId: "s4",
 			trusted: false,
-			decided: true,
-			answered: false,
+			persisted: true,
+			ignored: false,
 			blocked: [],
 		})
 	})
@@ -150,13 +150,13 @@ describe("buildProjectTrustUpdate", () => {
 	it.each([
 		{ decision: "trust_session", trusted: true },
 		{ decision: "deny", trusted: false },
-	])("$decision is answered without fabricating persisted decided state", ({ trusted }) => {
+	])("$decision is ignored without fabricating persisted state", ({ trusted }) => {
 		setProjectScopeTrusted(dir, trusted)
 		expect(buildProjectTrustUpdate("s5", { cwd: dir, projectTrustAnswered: true }, store)).toEqual({
 			sessionId: "s5",
 			trusted,
-			decided: false,
-			answered: true,
+			persisted: false,
+			ignored: true,
 			blocked: [],
 		})
 	})
@@ -173,7 +173,6 @@ describe("buildProjectTrustUpdateForNotification", () => {
 				{ cwd: agentDir, projectTrustAnswered: false },
 				new ProjectTrustStore(agentDir),
 				agentDir,
-				true,
 			)
 
 			expect(update).toBeUndefined()
@@ -188,67 +187,32 @@ describe("buildProjectTrustUpdateForNotification", () => {
 	})
 })
 
-describe("project trust wire compatibility", () => {
+describe("project trust payload", () => {
 	const update = {
 		sessionId: "s1",
 		trusted: true,
-		decided: true,
-		answered: true,
+		persisted: true,
+		ignored: true,
 		blocked: [],
 	} as const
 
-	it("omits decision state from legacy responses and notifications", () => {
-		expect(projectTrustResponse(update, false)).toEqual({ trusted: true, blocked: [] })
-
-		const notify = vi.fn(async () => {})
-		notifyProjectTrustUpdate({ notify } as never, update, false)
-		expect(notify).toHaveBeenCalledWith("_kimchi.dev/project_trust_update", {
-			sessionId: "s1",
+	it("shares the full state between responses and notifications", () => {
+		expect(projectTrustResponse(update)).toEqual({
 			trusted: true,
-			blocked: [],
-		})
-	})
-
-	it("includes decision state for opted-in responses and notifications", () => {
-		expect(projectTrustResponse(update, true)).toEqual({
-			trusted: true,
-			decided: true,
-			answered: true,
+			persisted: true,
+			ignored: true,
 			blocked: [],
 		})
 
 		const notify = vi.fn(async () => {})
-		notifyProjectTrustUpdate({ notify } as never, update, true)
+		notifyProjectTrustUpdate({ notify } as never, update)
 		expect(notify).toHaveBeenCalledWith("_kimchi.dev/project_trust_update", {
 			sessionId: "s1",
 			trusted: true,
-			decided: true,
-			answered: true,
+			persisted: true,
+			ignored: true,
 			blocked: [],
 		})
-	})
-
-	it("does not read the store for legacy notification payloads", () => {
-		const store = {
-			getEntry: vi.fn(() => {
-				throw new Error("legacy clients must not read the trust store")
-			}),
-		}
-		const update = buildProjectTrustUpdateForNotification(
-			"s1",
-			{ cwd: "/tmp/project", projectTrustAnswered: false },
-			store,
-			"/tmp/agent",
-			false,
-		)
-		expect(update).toEqual({
-			sessionId: "s1",
-			trusted: false,
-			decided: false,
-			answered: false,
-			blocked: [],
-		})
-		expect(store.getEntry).not.toHaveBeenCalled()
 	})
 })
 

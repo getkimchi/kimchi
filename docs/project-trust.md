@@ -114,32 +114,29 @@ or load and after trust changes. Its payload is:
 {
   "sessionId": "...",
   "trusted": false,
-  "decided": false,
-  "answered": false,
+  "persisted": false,
+  "ignored": false,
   "blocked": ["skills", "project_config", "pi_settings"]
 }
 ```
 
-`decided` reports only persisted `ProjectTrustStore` state, using the same
+The agent advertises `projectTrust: true` in
+`agentCapabilities._meta["kimchi.dev"]`; clients that recognize it use the
+full trust schema.
+
+`persisted` reports only persisted `ProjectTrustStore` state, using the same
 nearest-wins ancestor resolution as the session gate. It therefore remains
 true for both persisted grants and persisted denials, including decisions
-inherited from an ancestor. `answered` is live `SessionRecord` state: it
+inherited from an ancestor. `ignored` is live `SessionRecord` state: it
 starts false for every new or loaded session and becomes true only after an
 accepted `_kimchi.dev/set_project_trust` decision. It is never persisted, so a
-new live session starts unanswered even when `decided` is true.
+new live session starts with `ignored` false even when `persisted` is true.
 
-Session-only `trust_session` and `deny` decisions set `answered` without
-creating a persisted entry or otherwise changing `decided`. Notifications for
-other affected sessions preserve each session's own `answered` value. The
+Session-only `trust_session` and `deny` decisions set `ignored` without
+creating a persisted entry or otherwise changing `persisted`. Notifications
+for other affected sessions preserve each session's own `ignored` value. The
 `_kimchi.dev/set_project_trust` response contains the same `trusted`,
-`decided`, `answered`, and `blocked` fields, without `sessionId`.
-
-The two decision-state fields are opt-in. A client that sends
-`clientCapabilities._meta["kimchi.dev"].projectTrustDecisionState: 1` at
-`initialize` receives them; the agent advertises the same key and version in
-its `initialize` response. Clients that omit it keep the legacy
-`{ sessionId, trusted, blocked }` notification and `{ trusted, blocked }`
-response shape.
+`persisted`, `ignored`, and `blocked` fields, without `sessionId`.
 
 ## TypeScript language-server execution
 

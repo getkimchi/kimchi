@@ -226,7 +226,6 @@ import {
 	getClientOptedIntoMcpOAuthTurn,
 	getClientOptedIntoModelThinking,
 	getClientOptedIntoPRMonitoring,
-	getClientOptedIntoProjectTrustDecisionState,
 	getClientOptedIntoSessionMessages,
 	getClientSupportsCompaction,
 	getClientSupportsMethod,
@@ -235,8 +234,7 @@ import {
 	MODEL_THINKING_CAPABILITY,
 	MODEL_THINKING_VERSION,
 	PR_MONITORING_CAPABILITY,
-	PROJECT_TRUST_DECISION_STATE_CAPABILITY,
-	PROJECT_TRUST_DECISION_STATE_VERSION,
+	PROJECT_TRUST_CAPABILITY,
 	SESSION_MESSAGES_CAPABILITY,
 } from "./capabilities.js"
 import { registerAcpChildInteraction, registerAcpRootUIContext } from "./child-interaction-registry.js"
@@ -602,8 +600,6 @@ export class KimchiAcpAgent {
 	 * (`_meta["_kimchi.dev/logout_outcome"] === true`). Default clients keep
 	 * the exact `{}` logout response. */
 	private clientOptedIntoLogoutOutcome = false
-	/** Client opted into `decided`/`answered` on project-trust payloads. */
-	private clientOptedIntoProjectTrustDecisionState = false
 	// Track non-text prompt block types we've already warned about so a
 	// misbehaving client that sends 1000 image blocks doesn't flood stderr.
 	private warnedBlockTypes = new Set<string>()
@@ -711,7 +707,6 @@ export class KimchiAcpAgent {
 			sessions: this.sessions,
 			refreshSkillWatcher: () => this.skillWatcher.refresh(),
 			requestCommandsRefresh: () => this.commandsRefresher.request(),
-			includeDecisionState: () => this.clientOptedIntoProjectTrustDecisionState,
 		})
 	}
 
@@ -720,9 +715,6 @@ export class KimchiAcpAgent {
 
 		this.clientCapabilities = request.clientCapabilities
 		this.clientOptedIntoLogoutOutcome = request.clientCapabilities?._meta?.[LOGOUT_OUTCOME_META_KEY] === true
-		this.clientOptedIntoProjectTrustDecisionState = getClientOptedIntoProjectTrustDecisionState(
-			request.clientCapabilities,
-		)
 		// One CLI process = one ACP client: the opt-in steers BOTH the wire
 		// (background_run_start/background_run_end emission below and in the
 		// session event subscriber) and the bash-background session policy for
@@ -817,7 +809,7 @@ export class KimchiAcpAgent {
 					[PR_MONITORING_CAPABILITY]: true,
 					[SESSION_MESSAGES_CAPABILITY]: true,
 					[MODEL_THINKING_CAPABILITY]: MODEL_THINKING_VERSION,
-					[PROJECT_TRUST_DECISION_STATE_CAPABILITY]: PROJECT_TRUST_DECISION_STATE_VERSION,
+					[PROJECT_TRUST_CAPABILITY]: true,
 					// Cast AI SSO login via the stepwise `_kimchi.dev/sso_*` ext
 					// methods. Clients gate their SSO UI on this flag.
 					sso: true,
@@ -2675,7 +2667,6 @@ export class KimchiAcpAgent {
 					{
 						agentDir: this.agentDir,
 						sessions: this.sessions,
-						includeDecisionState: this.clientOptedIntoProjectTrustDecisionState,
 						refreshAffectedSessions: (store, root, grant, inMemoryOverride, answeredRecord) =>
 							this.refreshTrustAffectedSessions(store, root, grant, inMemoryOverride, answeredRecord),
 					},

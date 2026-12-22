@@ -26,8 +26,6 @@ export interface ProjectTrustHost {
 	agentDir: string
 	/** The server's live sessions, for sessionId -> record.cwd resolution. */
 	sessions: ReadonlyMap<string, SessionRecord>
-	/** Whether the client opted into `decided`/`answered` on trust payloads. */
-	includeDecisionState: boolean
 	/**
 	 * The server's shared trust-write tail: re-mirror every live session's
 	 * in-memory gate pin under `root` from `store`'s nearest-wins resolution,
@@ -153,6 +151,6 @@ export async function handleSetProjectTrust(
 		record,
 	)
 
-	const decided = decision === "trust_session" || decision === "deny" ? persistedEntry !== null : true
-	return projectTrustResponse(buildProjectTrustUpdate(sessionId, record, store, decided), host.includeDecisionState)
+	const persisted = decision === "trust_session" || decision === "deny" ? persistedEntry !== null : true
+	return projectTrustResponse(buildProjectTrustUpdate(sessionId, record, store, persisted))
 }

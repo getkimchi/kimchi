@@ -734,7 +734,6 @@ function mergeCapabilities(
 	const meta = clientMeta ?? override?._meta
 	const kimchiDev = {
 		backgroundRuns: true,
-		projectTrustDecisionState: 1,
 		...((meta?.["kimchi.dev"] as Record<string, unknown> | undefined) ?? {}),
 	}
 	return {
