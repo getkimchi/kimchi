@@ -1,7 +1,10 @@
+import { dirname } from "node:path"
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { cleanName } from "./names.js"
 import { createUsagePanelComponent } from "./panel.js"
+import { fetchPriceList, gatewayBase } from "./prices.js"
 import { renderUsageDetails, renderUsageSummary } from "./render.js"
+import { collectSubagentUsage } from "./subagents.js"
 import { buildUsageView } from "./view-model.js"
 
 /** An error's message, cleaned for display; a fixed text when there is none. */
@@ -31,12 +34,34 @@ export default function usageCommandExtension(pi: ExtensionAPI): void {
 					ctx.ui.notify("Usage: /usage or /usage all", "warning")
 					return
 				}
+				const sessionEntries = ctx.sessionManager.getEntries()
+				const branchEntries = ctx.sessionManager.getBranch()
+				const contextUsage = ctx.getContextUsage()
+				const model = ctx.model?.id
+				const modelContextWindow = ctx.model?.contextWindow
+				const sessionFile = ctx.sessionManager.getSessionFile()
+				let availableModels: ReturnType<typeof ctx.modelRegistry.getAvailable> = []
+				try {
+					availableModels = ctx.modelRegistry.getAvailable()
+				} catch {
+					// An unavailable model registry does not prevent the token breakdown.
+				}
+				const base = gatewayBase([ctx.model, ...availableModels])
+				const prices = await fetchPriceList(base)
+				const subagents = await collectSubagentUsage(
+					sessionEntries,
+					{ baseDir: sessionFile ? dirname(sessionFile) : undefined },
+					prices,
+				)
 				const view = buildUsageView({
-					sessionEntries: ctx.sessionManager.getEntries(),
-					branchEntries: ctx.sessionManager.getBranch(),
-					contextUsage: ctx.getContextUsage(),
-					model: ctx.model?.id,
-					modelContextWindow: ctx.model?.contextWindow,
+					sessionEntries,
+					branchEntries,
+					contextUsage,
+					model,
+					modelContextWindow,
+					prices,
+					priceListRequested: base !== undefined,
+					subagents,
 				})
 				if (mode === "all") {
 					const columns = process.stdout.columns

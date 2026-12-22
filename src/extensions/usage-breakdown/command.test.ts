@@ -1,10 +1,32 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent"
 import { visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
 import { createCommandContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import type { UsageBreakdownEntry } from "./attribution.js"
 import usageCommandExtension, { errorText } from "./command.js"
+import { resetPriceCacheForTests } from "./prices.js"
+import { collectSubagentUsage, type SubagentTotals } from "./subagents.js"
+
+vi.mock("./subagents.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./subagents.js")>()
+	return { ...actual, collectSubagentUsage: vi.fn(actual.collectSubagentUsage) }
+})
+
+const temporaryDirectories: string[] = []
+
+beforeEach(() => {
+	resetPriceCacheForTests()
+})
+
+afterEach(async () => {
+	vi.unstubAllGlobals()
+	await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })))
+})
 
 const entry: UsageBreakdownEntry = {
 	schemaVersion: 1,
@@ -45,7 +67,84 @@ function setup(overrides?: Parameters<typeof createCommandContext>[0]) {
 	}
 }
 
+function priceListResponse(): Response {
+	return new Response(
+		JSON.stringify({
+			object: "list",
+			data: [
+				{
+					id: "test-model",
+					pricing: { currency: "USD", unit: "token", input: "0.001", output: "0.002", cached_input: "0.0005" },
+				},
+			],
+		}),
+		{ status: 200, headers: { "Content-Type": "application/json" } },
+	)
+}
+
 describe("usage command", () => {
+	it("shows estimated cost when the gateway price list is available", async () => {
+		const fetchMock = vi.fn<typeof fetch>(async () => priceListResponse())
+		vi.stubGlobal("fetch", fetchMock)
+		const pricedEntry = { ...entry, provider: KIMCHI_PROVIDER_ID }
+		const wrapped = {
+			id: "entry-1",
+			parentId: null,
+			timestamp: "1",
+			type: "custom" as const,
+			customType: "usage_breakdown",
+			data: pricedEntry,
+		}
+		const { ctx, run } = setup({
+			mode: "rpc",
+			model: {
+				id: "test-model",
+				provider: KIMCHI_PROVIDER_ID,
+				baseUrl: "https://gateway.example/openai/v1",
+				contextWindow: 1000,
+			},
+			sessionManager: { getEntries: () => [wrapped], getBranch: () => [wrapped] },
+		})
+
+		await run()
+
+		expect(fetchMock).toHaveBeenCalledWith("https://gateway.example/v1/model-prices", expect.anything())
+		expect(vi.mocked(ctx.ui.notify).mock.calls[0][0]).toContain("Estimated cost at list prices:")
+	})
+
+	it("falls back to tokens when the price request rejects", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn<typeof fetch>(async () => Promise.reject(new Error("offline"))),
+		)
+		const { ctx, run } = setup({
+			mode: "rpc",
+			model: {
+				id: "test-model",
+				provider: KIMCHI_PROVIDER_ID,
+				baseUrl: "https://gateway.example/openai/v1",
+				contextWindow: 1000,
+			},
+		})
+
+		await expect(run()).resolves.toBeUndefined()
+
+		expect(vi.mocked(ctx.ui.notify).mock.calls[0][0]).toContain("No price list available right now")
+	})
+
+	it("does not fetch prices without a gateway model", async () => {
+		const fetchMock = vi.fn<typeof fetch>(async () => priceListResponse())
+		vi.stubGlobal("fetch", fetchMock)
+		const { ctx, run } = setup({ mode: "rpc" })
+
+		await run()
+
+		expect(fetchMock).not.toHaveBeenCalled()
+		expect(vi.mocked(ctx.ui.notify).mock.calls[0][0]).toContain(
+			"List prices are available for gateway models only; showing tokens only.",
+		)
+	})
+
 	it("opens a panel in TUI mode without notifying", async () => {
 		const { ctx, run } = setup()
 
@@ -74,6 +173,138 @@ describe("usage command", () => {
 		const text = vi.mocked(ctx.ui.notify).mock.calls[0][0]
 		expect(text).toContain("Estimated tokens by category")
 		expect(text).not.toContain("■ ■")
+	})
+
+	it("snapshots session state before awaiting the subagent read", async () => {
+		const firstEntry = {
+			id: "entry-1",
+			parentId: null,
+			timestamp: "1",
+			type: "custom" as const,
+			customType: "usage_breakdown",
+			data: entry,
+		}
+		const secondEntry = { ...firstEntry, id: "entry-2", timestamp: "2" }
+		const calls: string[] = []
+		let branchReads = 0
+		const getEntries = vi.fn(() => {
+			calls.push("entries")
+			return [firstEntry]
+		})
+		const getBranch = vi.fn(() => {
+			calls.push("branch")
+			branchReads++
+			return branchReads === 1 ? [firstEntry] : [firstEntry, secondEntry]
+		})
+		const getContextUsage = vi.fn(() => {
+			calls.push("context")
+			return { tokens: 15, contextWindow: 1000 }
+		})
+		let releaseSubagentRead = () => {}
+		const subagentRead = new Promise<void>((resolve) => {
+			releaseSubagentRead = resolve
+		})
+		const subagentTotals: SubagentTotals = {
+			runs: [],
+			calls: 0,
+			input: 0,
+			cacheRead: 0,
+			output: 0,
+			cost: 0,
+			unpricedCalls: 0,
+			unpricedModels: [],
+			cacheWritesAsInput: false,
+			unreadable: 0,
+		}
+		const collect = vi.mocked(collectSubagentUsage)
+		collect.mockImplementationOnce(() => {
+			calls.push("subagents:start")
+			return subagentRead.then(() => {
+				calls.push("subagents:end")
+				return subagentTotals
+			})
+		})
+		const { ctx, run } = setup({
+			sessionManager: {
+				getEntries,
+				getBranch,
+				getSessionFile: () => {
+					calls.push("session-file")
+					return undefined
+				},
+			},
+			getContextUsage,
+		})
+
+		const pending = run("all")
+
+		await vi.waitFor(() => expect(calls).toContain("subagents:start"))
+		expect(getEntries).toHaveBeenCalledTimes(1)
+		expect(getBranch).toHaveBeenCalledTimes(1)
+		expect(getContextUsage).toHaveBeenCalledTimes(1)
+		expect(calls).toEqual(["entries", "branch", "context", "session-file", "subagents:start"])
+
+		releaseSubagentRead()
+		await pending
+
+		expect(calls).toEqual(["entries", "branch", "context", "session-file", "subagents:start", "subagents:end"])
+		expect(vi.mocked(ctx.ui.notify).mock.calls[0][0]).toContain("15 of 1.0k tokens in context")
+		expect(getBranch).toHaveBeenCalledTimes(1)
+		expect(getContextUsage).toHaveBeenCalledTimes(1)
+	})
+
+	it("shows subagent details from the session log in /usage all", async () => {
+		const directory = await mkdtemp(join(tmpdir(), "usage-subagents-"))
+		temporaryDirectories.push(directory)
+		const child = join(directory, "child.jsonl")
+		await writeFile(child, `${JSON.stringify({ type: "custom", customType: "usage_breakdown", data: entry })}\n`)
+		const { ctx, run } = setup({
+			sessionManager: {
+				getEntries: () => [
+					{
+						id: "subagent-review",
+						parentId: null,
+						timestamp: "1",
+						type: "custom",
+						customType: "subagents:record",
+						data: { id: "review", type: "Reviewer", status: "completed", sessionFile: child },
+					},
+				],
+				getSessionFile: () => join(directory, "parent.jsonl"),
+			},
+		})
+
+		await run("all")
+
+		const text = vi.mocked(ctx.ui.notify).mock.calls[0][0]
+		expect(text).toContain("Subagents")
+		expect(text).toContain("Reviewer")
+	})
+
+	it("counts a relative log as unreadable when the parent session file is unavailable", async () => {
+		const { ctx, run } = setup({
+			sessionManager: {
+				getEntries: () => [
+					{
+						id: "subagent-review",
+						parentId: null,
+						timestamp: "1",
+						type: "custom",
+						customType: "subagents:record",
+						data: { id: "review", type: "Reviewer", status: "completed", sessionFile: "child.jsonl" },
+					},
+				],
+				getSessionFile: () => undefined,
+			},
+		})
+
+		await expect(run("all")).resolves.toBeUndefined()
+		// The sentence can wrap, so look for it in the visible text with line breaks removed.
+		const text = String(vi.mocked(ctx.ui.notify).mock.calls[0][0])
+			// biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape stripping
+			.replace(/\x1b\[[0-9;]*m/g, "")
+			.replace(/\s+/g, " ")
+		expect(text).toContain("1 without a readable log")
 	})
 
 	it("does nothing without a UI", async () => {

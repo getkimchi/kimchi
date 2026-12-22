@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
 import {
 	CONTEXT_ASSEMBLY_ENTRY_TYPE,
 	CONTEXT_ASSEMBLY_SCHEMA_VERSION,
@@ -6,6 +7,8 @@ import {
 	type ContextAssemblyToolSurface,
 } from "../context-assembly.js"
 import type { UsageBreakdownEntry, UsageBreakdownOutputRow, UsageBreakdownRow, UsageCategory } from "./attribution.js"
+import type { PriceList } from "./prices.js"
+import type { SubagentTotals } from "./subagents.js"
 import {
 	type BuildUsageViewInput,
 	buildUsageView,
@@ -13,6 +16,11 @@ import {
 	type UsageViewNode,
 	type UsageViewRow,
 } from "./view-model.js"
+
+const PRICES: PriceList = new Map([
+	["priced-model", { input: 0.000002, cachedInput: 0.0000005, output: 0.000004 }],
+	["Other-Priced-Model", { input: 0.001, cachedInput: 0.0005, output: 0.002 }],
+])
 
 function row(category: UsageCategory, input: number, name?: string): UsageBreakdownRow {
 	return { category, chars: input * 4, input, ...(name === undefined ? {} : { name }) }
@@ -279,7 +287,7 @@ describe("buildUsageView", () => {
 		expect(system.session).toBe(45)
 		expect(system.cached).toBe(10)
 		expect(view.session).toMatchObject({ calls: 2, input: 6, cacheRead: 10, cacheWrite: 12, output: 8 })
-		expect(view.output).toEqual([{ label: "Text", tokens: 101 }])
+		expect(view.output).toEqual([{ label: "Text", tokens: 101, cost: 0 }])
 	})
 
 	it("adds the last response's output to the current message context", () => {
@@ -484,6 +492,71 @@ describe("buildUsageView", () => {
 		expect(toolCalls?.children.map((child) => child.label)).toEqual(["a-equal", "z-equal", "middle"])
 	})
 
+	it("keeps Other last when it has more session tokens than every named skill", () => {
+		const first = wrapped(makeEntry({ input: [{ ...row("skills", 30, "catalogue"), chars: 100 }] }))
+		const context = wrappedContextAssembly(
+			compositionEntry({
+				components: [
+					{ kind: "skill", name: "alpha", chars: 50, tokensEstimated: 12 },
+					{ kind: "skill", name: "beta", chars: 50, tokensEstimated: 13 },
+				],
+			}),
+		)
+		const second = wrapped(makeEntry({ input: [{ ...row("skills", 20, "catalogue"), chars: 100 }] }))
+
+		const view = build([first, context, second], {}, [context, second])
+		const skills = child(group(view.rows, "skills"), "Skill list").children
+
+		expect(skills.map((node) => node.label)).toEqual(["alpha", "beta", "Other"])
+		expect(skills.map((node) => node.session)).toEqual([10, 10, 30])
+	})
+
+	it("passes subagent totals through without including them in session figures", () => {
+		const entry = wrapped(
+			makeEntry({
+				model: "priced-model",
+				provider: KIMCHI_PROVIDER_ID,
+				usage: { input: 10, output: 0, cacheRead: 0, cacheWrite: 0 },
+				input: [row("systemPrompt", 10)],
+			}),
+		)
+		const withoutSubagents = build([entry], { prices: PRICES })
+		const subagents: SubagentTotals = {
+			runs: [
+				{
+					id: "a",
+					label: "Reviewer",
+					description: undefined,
+					status: "completed",
+					readable: true,
+					nestedUnreadable: 0,
+					calls: 2,
+					input: 500,
+					cacheRead: 100,
+					output: 50,
+					cost: 0.12,
+					unpricedCalls: 0,
+					unpricedModels: [],
+					cacheWritesAsInput: false,
+				},
+			],
+			calls: 2,
+			input: 500,
+			cacheRead: 100,
+			output: 50,
+			cost: 0.12,
+			unpricedCalls: 0,
+			unpricedModels: [],
+			cacheWritesAsInput: false,
+			unreadable: 0,
+		}
+
+		const view = build([entry], { prices: PRICES, subagents })
+
+		expect(view.subagents).toBe(subagents)
+		expect({ ...view, subagents: undefined }).toEqual(withoutSubagents)
+	})
+
 	it("omits a messages child whose current and session figures are both zero", () => {
 		const entry = makeEntry({ output: [output("text", 0)] })
 		const messages = group(build([wrapped(entry)]).rows, "messages")
@@ -531,7 +604,7 @@ describe("buildUsageView", () => {
 		expect(mcpTools.children.map((node) => node.label)).toEqual(["github"])
 		expect(mcpTools.children[0].children.map((node) => node.label)).toEqual(["create_issue", "list_issues"])
 		const projectGuidelines = child(group(namedView.rows, "rules"), "Project guidelines")
-		expect(projectGuidelines.children.map((node) => node.label)).toEqual(["Other", "repo/AGENTS.md"])
+		expect(projectGuidelines.children.map((node) => node.label)).toEqual(["repo/AGENTS.md", "Other"])
 		const skillList = child(group(namedView.rows, "skills"), "Skill list")
 		expect(skillList.children.map((node) => node.label)).toEqual(["beta", "alpha"])
 
@@ -749,5 +822,289 @@ describe("buildUsageView", () => {
 
 		expect(() => build([malformed])).not.toThrow()
 		expect(build([malformed])).toMatchObject({ hasData: true, used: 0 })
+	})
+})
+
+describe("buildUsageView costs", () => {
+	it("prices uncached, cached, cache-write, and output tokens", () => {
+		const entry = makeEntry({
+			model: "priced-model",
+			provider: KIMCHI_PROVIDER_ID,
+			usage: { input: 1000, cacheRead: 2000, cacheWrite: 500, output: 100 },
+			input: [{ category: "systemPrompt", chars: 14_000, input: 1000, cacheRead: 2000, cacheWrite: 500 }],
+			output: [output("text", 100)],
+		})
+
+		const view = build([wrapped(entry)], { prices: PRICES })
+
+		expect(group(view.rows, "systemPrompt").cost).toBeCloseTo(0.004, 12)
+		expect(view.cost).toMatchObject({
+			input: 0.004,
+			unpricedCalls: 0,
+			unpricedModels: [],
+			cacheWritesAsInput: true,
+		})
+		expect(view.cost?.output).toBeCloseTo(0.0004, 12)
+		expect(view.cost?.total).toBeCloseTo(0.0044, 12)
+		expect(view.output[0].cost).toBeCloseTo(0.0004, 12)
+	})
+
+	it("prices a routed call by the model that served it", () => {
+		const entry = makeEntry({
+			model: "auto",
+			responseModel: "priced-model",
+			provider: KIMCHI_PROVIDER_ID,
+			usage: { input: 10, cacheRead: 0, cacheWrite: 0, output: 2 },
+			input: [row("systemPrompt", 10)],
+			output: [output("text", 2)],
+		})
+
+		const view = build([wrapped(entry)], { prices: PRICES })
+
+		expect(view.cost?.input).toBeCloseTo(0.00002, 12)
+		expect(view.cost?.output).toBeCloseTo(0.000008, 12)
+		expect(view.cost?.unpricedCalls).toBe(0)
+	})
+
+	it("falls back to the chosen model when the serving spelling is unlisted", () => {
+		const prices: PriceList = new Map([["alpha", { input: 0.002, cachedInput: 0.001, output: 0.004 }]])
+		const entry = makeEntry({
+			model: "alpha",
+			responseModel: "alpha-2026-01-01",
+			provider: KIMCHI_PROVIDER_ID,
+			usage: { input: 10, cacheRead: 0, cacheWrite: 0, output: 2 },
+			input: [row("systemPrompt", 10)],
+			output: [output("text", 2)],
+		})
+
+		const view = build([wrapped(entry)], { prices })
+
+		expect(view.cost?.input).toBeCloseTo(0.02, 12)
+		expect(view.cost?.output).toBeCloseTo(0.008, 12)
+		expect(view.cost?.unpricedCalls).toBe(0)
+	})
+
+	it("uses the serving model price when both spellings are listed", () => {
+		const prices: PriceList = new Map([
+			["alpha", { input: 0.002, cachedInput: 0.001, output: 0.004 }],
+			["alpha-2026-01-01", { input: 0.003, cachedInput: 0.0015, output: 0.006 }],
+		])
+		const entry = makeEntry({
+			model: "alpha",
+			responseModel: "alpha-2026-01-01",
+			provider: KIMCHI_PROVIDER_ID,
+			usage: { input: 10, cacheRead: 0, cacheWrite: 0, output: 2 },
+			input: [row("systemPrompt", 10)],
+			output: [output("text", 2)],
+		})
+
+		const view = build([wrapped(entry)], { prices })
+
+		expect(view.cost?.input).toBeCloseTo(0.03, 12)
+		expect(view.cost?.output).toBeCloseTo(0.012, 12)
+		expect(view.cost?.unpricedCalls).toBe(0)
+	})
+
+	it("names the serving model when a routed call has no list price", () => {
+		const entry = makeEntry({
+			model: "alpha",
+			responseModel: "alpha-2026-01-01",
+			provider: KIMCHI_PROVIDER_ID,
+			input: [row("systemPrompt", 10)],
+		})
+
+		expect(build([wrapped(entry)], { prices: PRICES }).cost).toMatchObject({
+			unpricedCalls: 1,
+			unpricedModels: ["alpha-2026-01-01"],
+		})
+	})
+
+	it("uses the chosen model for an entry without a response model", () => {
+		const entry = makeEntry({
+			model: "auto",
+			provider: KIMCHI_PROVIDER_ID,
+			input: [row("systemPrompt", 10)],
+		})
+
+		expect(build([wrapped(entry)], { prices: PRICES }).cost).toMatchObject({
+			unpricedCalls: 1,
+			unpricedModels: ["auto"],
+		})
+	})
+
+	it("counts and names unpriced calls without removing their token figures", () => {
+		const priced = makeEntry({
+			model: "priced-model",
+			provider: KIMCHI_PROVIDER_ID,
+			usage: { input: 10, cacheRead: 0, cacheWrite: 0, output: 2 },
+			input: [row("systemPrompt", 10)],
+			output: [output("text", 2)],
+		})
+		const unpriced = makeEntry({
+			model: "unlisted-model",
+			provider: KIMCHI_PROVIDER_ID,
+			usage: { input: 20, cacheRead: 0, cacheWrite: 0, output: 3 },
+			input: [row("systemPrompt", 20)],
+			output: [output("text", 3)],
+		})
+
+		const view = build([wrapped(priced), wrapped(unpriced)], { prices: PRICES })
+
+		expect(view.session).toMatchObject({ calls: 2, input: 30, output: 5 })
+		expect(group(view.rows, "systemPrompt")).toMatchObject({ session: 30 })
+		expect(view.cost).toMatchObject({ unpricedCalls: 1, unpricedModels: ["unlisted-model"] })
+		expect(view.cost?.input).toBeCloseTo(0.00002, 12)
+	})
+
+	it("prices all input-side tokens in an unattributed unmeasured entry", () => {
+		const entry = makeEntry({
+			model: "priced-model",
+			provider: KIMCHI_PROVIDER_ID,
+			measured: false,
+			charsPerToken: null,
+			usage: { input: 100, cacheRead: 20, cacheWrite: 5, output: 0 },
+			input: [{ category: "unattributed", chars: 0, input: 100, cacheRead: 20, cacheWrite: 5 }],
+		})
+
+		const view = build([wrapped(entry)], { prices: PRICES })
+
+		expect(view.cost?.input).toBeCloseTo(0.00022, 12)
+		expect(view.cost?.unpricedCalls).toBe(0)
+	})
+
+	it("does not price another provider that uses a listed model id", () => {
+		const entry = makeEntry({
+			model: "priced-model",
+			provider: "other",
+			usage: { input: 1000, cacheRead: 0, cacheWrite: 0, output: 0 },
+			input: [row("systemPrompt", 1000)],
+		})
+
+		const view = build([wrapped(entry)], { prices: PRICES })
+
+		expect(view.cost).toMatchObject({ input: 0, output: 0, total: 0, unpricedCalls: 1 })
+	})
+
+	it("leaves all costs at zero without a price list", () => {
+		const entry = makeEntry({
+			model: "priced-model",
+			provider: KIMCHI_PROVIDER_ID,
+			input: [row("systemPrompt", 1000), row("assistantToolCall", 10, "read")],
+		})
+
+		const view = build([wrapped(entry)])
+		const nodes = (node: UsageViewNode): UsageViewNode[] => [node, ...node.children.flatMap(nodes)]
+
+		expect(view.cost).toBeUndefined()
+		expect(view.rows.flatMap(nodes).every((node) => node.cost === 0)).toBe(true)
+		expect(view.output.every((item) => item.cost === 0)).toBe(true)
+	})
+
+	it("derives divided-row costs from each node's tokens without costing empty nodes", () => {
+		const tools = [toolSurface("read", 36), toolSurface("bash", 40), toolSurface("test", 36)]
+		const chars = tools.reduce((sum, tool) => sum + toolChars(tool), 0)
+		const usage = wrapped(
+			makeEntry({
+				model: "Other-Priced-Model",
+				provider: KIMCHI_PROVIDER_ID,
+				usage: { input: 2, output: 0, cacheRead: 0, cacheWrite: 0 },
+				input: [{ ...row("toolDefinitions", 2), chars }],
+			}),
+		)
+		const context = wrappedContextAssembly(prefixChangeEntry(tools))
+		const divided = build([context, usage], { prices: PRICES })
+		const undivided = build([usage], { prices: PRICES })
+		const nodes = (node: UsageViewNode): UsageViewNode[] => [node, ...node.children.flatMap(nodes)]
+
+		expect(group(divided.rows, "systemTools").children.reduce((sum, node) => sum + node.cost, 0)).toBeCloseTo(
+			group(undivided.rows, "systemTools").cost,
+			9,
+		)
+		expect(divided.rows.flatMap(nodes).every((node) => node.session > 0 || node.cost === 0)).toBe(true)
+	})
+
+	it("treats gateway sub-providers as unpriced because the list covers only gateway models", () => {
+		const entry = makeEntry({
+			model: "priced-model",
+			provider: `${KIMCHI_PROVIDER_ID}/something`,
+			usage: { input: 1000, cacheRead: 0, cacheWrite: 0, output: 0 },
+			input: [row("systemPrompt", 1000)],
+		})
+
+		expect(build([wrapped(entry)], { prices: PRICES }).cost).toMatchObject({ total: 0, unpricedCalls: 1 })
+	})
+
+	it.each([
+		undefined,
+		null,
+		42,
+		{ id: "priced-model" },
+	])("continues pricing other entries when a main-session model is %j", (model) => {
+		const priced = makeEntry({
+			model: "priced-model",
+			provider: KIMCHI_PROVIDER_ID,
+			usage: { input: 10, cacheRead: 0, cacheWrite: 0, output: 0 },
+			input: [row("systemPrompt", 10)],
+		})
+		const damaged = {
+			...makeEntry({
+				provider: KIMCHI_PROVIDER_ID,
+				usage: { input: 20, cacheRead: 0, cacheWrite: 0, output: 0 },
+				input: [row("systemPrompt", 20)],
+			}),
+			model,
+		}
+
+		const view = build([wrapped(damaged), wrapped(priced)], { prices: PRICES })
+
+		expect(view.cost).toMatchObject({ unpricedCalls: 1 })
+		expect(view.cost?.input).toBeCloseTo(0.00002, 12)
+		expect(group(view.rows, "systemPrompt").session).toBe(30)
+	})
+
+	it("splits named costs like their tokens, including an Other rest", () => {
+		const read = toolSurface("read", 36)
+		const bash = toolSurface("bash", 36)
+		const usage = wrapped(
+			makeEntry({
+				model: "Other-Priced-Model",
+				provider: KIMCHI_PROVIDER_ID,
+				input: [
+					{ ...row("toolDefinitions", 20), chars: toolChars(read) + toolChars(bash) },
+					{ ...row("rules", 100, "projectGuidelines"), chars: 100 },
+				],
+			}),
+		)
+		const context = wrappedContextAssembly(
+			compositionEntry({
+				components: [{ kind: "contextFile", name: "/workspace/repo/AGENTS.md", chars: 20, tokensEstimated: 5 }],
+			}),
+		)
+		const tools = wrappedContextAssembly(prefixChangeEntry([read, bash]))
+
+		const view = build([context, tools, usage], { prices: PRICES })
+		const systemTools = group(view.rows, "systemTools")
+		const guidelines = child(group(view.rows, "rules"), "Project guidelines")
+
+		expect(systemTools.children.reduce((sum, node) => sum + node.cost, 0)).toBeCloseTo(systemTools.cost, 9)
+		expect(guidelines.children.map((node) => node.label)).toContain("Other")
+		expect(guidelines.children.reduce((sum, node) => sum + node.cost, 0)).toBeCloseTo(guidelines.cost, 9)
+	})
+
+	it("does not change group token figures when prices are present", () => {
+		const entry = wrapped(
+			makeEntry({
+				model: "priced-model",
+				provider: KIMCHI_PROVIDER_ID,
+				input: [row("systemPrompt", 10), row("userPrompt", 20)],
+			}),
+		)
+
+		const unpriced = build([entry])
+		const priced = build([entry], { prices: PRICES })
+
+		expect(priced.rows.map(({ now, session, cached, group: name }) => ({ now, session, cached, group: name }))).toEqual(
+			unpriced.rows.map(({ now, session, cached, group: name }) => ({ now, session, cached, group: name })),
+		)
 	})
 })
