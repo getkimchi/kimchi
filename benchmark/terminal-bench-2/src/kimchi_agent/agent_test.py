@@ -601,6 +601,19 @@ def test_auto_router_bypass_marks_contaminated_or_incomplete_trials_invalid(
     assert reason in context.metadata["invalid_reason"]
 
 
+def test_auto_router_bypass_random_source_has_only_random_invalidation_reason(tmp_path: Path) -> None:
+    logs_dir = tmp_path / "jobs" / "run-1" / "task__trial" / "agent"
+    sessions_dir = logs_dir / "sessions"
+    sessions_dir.mkdir(parents=True)
+    (sessions_dir / "main.jsonl").write_text(_router_audit_entry(source="random") + "\n")
+
+    context = AgentContext()
+    Kimchi(logs_dir=logs_dir, model_name="kimchi-dev/auto").populate_context_post_run(context)
+
+    assert context.metadata["random_assignment_count"] == 1
+    assert context.metadata["invalid_reason"] == "1 provider response(s) reported random assignment"
+
+
 def test_auto_router_bypass_fails_closed_without_sessions_or_valid_entries(tmp_path: Path) -> None:
     agent = Kimchi(logs_dir=tmp_path / "missing", model_name="kimchi-dev/auto")
     missing_context = AgentContext()

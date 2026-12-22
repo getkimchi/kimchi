@@ -1042,7 +1042,7 @@ class Kimchi(HarborCompatMixin, BaseInstalledAgent):
         random_count = sum(audit.get("source") == "random" for audit in audits)
         if random_count:
             reasons.append(f"{random_count} provider response(s) reported random assignment")
-        if any(audit.get("source") != "router" for audit in audits):
+        if any(audit.get("source") not in ("router", "random") for audit in audits):
             reasons.append("one or more provider responses had a missing or unknown assignment source")
         if any(audit.get("bypassApplied") is not True for audit in audits):
             reasons.append("one or more provider responses did not acknowledge the bypass as applied")
