@@ -175,11 +175,14 @@ function summaryBody(view: UsageView, theme: Theme, width: number, grid: boolean
 	return lines
 }
 
-function emptyMessage(view: UsageView): string {
-	return view.hasData || view.session.assistantMessages === 0 ? EMPTY_MESSAGE : EARLIER_CALLS_MESSAGE
+function emptyMessage(view: UsageView, hints = true): string {
+	if (view.hasData || view.session.assistantMessages === 0) {
+		return hints ? EMPTY_MESSAGE : "No model calls recorded in this session yet."
+	}
+	return hints ? EARLIER_CALLS_MESSAGE : "No breakdown is recorded for this session's earlier model calls."
 }
 
-function sessionFooter(view: UsageView, theme: Theme, allUnpricedModels = false): string[] {
+function sessionFooter(view: UsageView, theme: Theme, allUnpricedModels = false, hints = true): string[] {
 	const input = view.session.input + view.session.cacheRead + view.session.cacheWrite
 	const cachePercent = Math.round(ratioPercent(view.session.cacheRead, input))
 	const calls = view.session.calls === 1 ? "1 model call" : `${view.session.calls} model calls`
@@ -231,9 +234,12 @@ function sessionFooter(view: UsageView, theme: Theme, allUnpricedModels = false)
 			),
 		)
 	}
+	const billedCost = hints
+		? "Billed cost of the session: /session-costs"
+		: "The billed cost of the session is shown by the /session-costs command."
 	const subagents = view.subagents
 	if (subagents === undefined || subagents.runs.length === 0) {
-		lines.push(theme.fg("muted", "Billed cost of the session: /session-costs"))
+		lines.push(theme.fg("muted", billedCost))
 		return lines
 	}
 	const runCount = subagents.runs.length === 1 ? "1 run" : `${subagents.runs.length} runs`
@@ -251,8 +257,17 @@ function sessionFooter(view: UsageView, theme: Theme, allUnpricedModels = false)
 			"text",
 			`Subagents: ${runCount} · ${formatTokenCount(subagents.input)} input tokens (${Math.round(ratioPercent(subagents.cacheRead, subagents.input))}% read from cache) · ${formatTokenCount(subagents.output)} output tokens${estimatedCost}${unpriced}${unreadable}`,
 		),
-		theme.fg("muted", "Subagent tokens are not in the table above. Billed cost of the session: /session-costs"),
+		theme.fg("muted", `Subagent tokens are not in the table above. ${billedCost}`),
 	)
+	return lines
+}
+
+function findingsSection(view: UsageView, theme: Theme, width: number): string[] {
+	if (view.findings.length === 0) return []
+	const lines = ["", theme.bold("Worth a look")]
+	for (const finding of view.findings) {
+		lines.push(...wrapTextWithAnsi(theme.fg("text", `• ${finding.title}: ${finding.detail} ${finding.advice}`), width))
+	}
 	return lines
 }
 
@@ -266,6 +281,7 @@ export function renderUsageSummary(view: UsageView, theme: Theme, width: number,
 		lines.push(...summaryBody(view, theme, safeWidth, options.grid), "")
 	}
 	for (const line of sessionFooter(view, theme)) lines.push(...wrapTextWithAnsi(line, safeWidth))
+	lines.push(...findingsSection(view, theme, safeWidth))
 	return truncateLinesToWidth(lines, safeWidth)
 }
 
@@ -396,11 +412,16 @@ function subagentDetailsSection(view: UsageView, theme: Theme, showCost: boolean
 	return [`${heading}${" ".repeat(Math.max(2, 38 - visibleWidth(heading)))}${heads}`, ...lines]
 }
 
-export function renderUsageDetails(view: UsageView, theme: Theme, width: number): string[] {
+export function renderUsageDetails(
+	view: UsageView,
+	theme: Theme,
+	width: number,
+	options: { hints: boolean } = { hints: true },
+): string[] {
 	const safeWidth = Math.max(1, width)
 	const lines = [...wrapTextWithAnsi(headerLine(view, theme), safeWidth), ""]
 	if (!view.hasData) {
-		lines.push(...wrapTextWithAnsi(theme.fg("muted", emptyMessage(view)), safeWidth), "")
+		lines.push(...wrapTextWithAnsi(theme.fg("muted", emptyMessage(view, options.hints)), safeWidth), "")
 	} else {
 		if (view.stale) lines.push(...wrapTextWithAnsi(theme.fg("muted", STALE_MESSAGE), safeWidth), "")
 		const showCost = isPricedView(view) && safeWidth >= 74
@@ -416,6 +437,16 @@ export function renderUsageDetails(view: UsageView, theme: Theme, width: number)
 		)
 	}
 	lines.push(...subagentDetailsSection(view, theme, showSubagentCost(view) && safeWidth >= 74))
-	for (const line of sessionFooter(view, theme, true)) lines.push(...wrapTextWithAnsi(line, safeWidth))
+	for (const line of sessionFooter(view, theme, true, options.hints)) lines.push(...wrapTextWithAnsi(line, safeWidth))
+	lines.push(...findingsSection(view, theme, safeWidth))
+	const fixable = view.findings.filter((finding) => finding.fixable).length
+	if (options.hints && fixable > 0) {
+		lines.push(
+			...wrapTextWithAnsi(
+				theme.fg("muted", `Type /usage fix to ask the agent to act on ${fixable} of ${view.findings.length}.`),
+				safeWidth,
+			),
+		)
+	}
 	return truncateLinesToWidth(lines, safeWidth)
 }

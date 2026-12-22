@@ -148,6 +148,7 @@ function subagentRun(id: string, input: number, cacheRead: number, output: numbe
 		input,
 		cacheRead,
 		output,
+		models: [],
 		cost: 0,
 		unpricedCalls: 0,
 		unpricedModels: [],
@@ -661,6 +662,40 @@ describe("renderUsageDetails", () => {
 		expect(text).toContain("Session so far:")
 		expect(text).not.toContain("Output over the session")
 	})
+
+	it("uses agent-facing empty-state and billed-cost text when hints are disabled", () => {
+		const empty = renderUsageDetails(emptyView(), testTheme, 100, { hints: false }).map(stripAnsi).join("\n")
+		const earlier = renderUsageDetails(earlierCallsView(), testTheme, 100, { hints: false }).map(stripAnsi).join("\n")
+
+		expect(empty).toContain("No model calls recorded in this session yet.\n")
+		expect(empty).not.toContain("Send a prompt, then run /usage again.")
+		expect(earlier).toContain("No breakdown is recorded for this session's earlier model calls.\n")
+		expect(earlier).not.toContain("It starts with the next call.")
+		for (const text of [empty, earlier]) {
+			expect(text).toContain("The billed cost of the session is shown by the /session-costs command.")
+			expect(text).not.toContain("Billed cost of the session: /session-costs")
+		}
+	})
+
+	it("uses the agent-facing billed-cost pointer after the subagent sentence", () => {
+		const view = viewWithSubagents(emptyView(), [subagentRun("Helper", 10, 0, 2)])
+		const text = renderUsageDetails(view, testTheme, 200, { hints: false }).join("\n")
+
+		expect(text).toContain(
+			"Subagent tokens are not in the table above. The billed cost of the session is shown by the /session-costs command.",
+		)
+	})
+
+	it("keeps the prompt-facing empty-state and billed-cost text by default", () => {
+		const empty = renderUsageDetails(emptyView(), testTheme, 100).join("\n")
+		const earlier = renderUsageDetails(earlierCallsView(), testTheme, 100).join("\n")
+
+		expect(empty).toContain("No model calls recorded in this session yet. Send a prompt, then run /usage again.")
+		expect(earlier).toContain(
+			"No breakdown is recorded for this session's earlier model calls. It starts with the next call.",
+		)
+		for (const text of [empty, earlier]) expect(text).toContain("Billed cost of the session: /session-costs")
+	})
 })
 
 describe("shared empty and unknown-context states", () => {
@@ -693,6 +728,66 @@ describe("shared empty and unknown-context states", () => {
 		expect(withModel).not.toContain("Free space")
 		expect(withModel).not.toMatch(/[■□]/)
 		expect(gridCells(unknownContextView("test-model"), 20)).toEqual([])
+	})
+})
+
+describe("usage findings rendering", () => {
+	const fixableView = () =>
+		viewWith([{ category: "rules", name: "projectGuidelines", chars: 40_000, input: 10_000 }], undefined, {
+			usage: { input: 10_000, output: 0, cacheRead: 0, cacheWrite: 0 },
+		})
+	const nonFixableView = () =>
+		viewWith([{ category: "toolResult", name: "read", chars: 400, input: 100 }], undefined, {
+			usage: { input: 100, output: 0, cacheRead: 0, cacheWrite: 0 },
+		})
+
+	it("shows Worth a look in the summary and details", () => {
+		for (const lines of [
+			renderUsageSummary(fixableView(), testTheme, 100, { grid: false }),
+			renderUsageDetails(fixableView(), testTheme, 100),
+		]) {
+			const text = lines.map(stripAnsi).join("\n").replace(/\s+/g, " ")
+			expect(text).toContain("Worth a look")
+			expect(text).toContain("• The rules files are large:")
+			expect(text).toContain("agent cannot learn from the code")
+		}
+	})
+
+	it("omits the section when there are no findings", () => {
+		const plain = viewWith([{ category: "systemPrompt", chars: 40, input: 10 }])
+
+		expect(renderUsageSummary(plain, testTheme, 100, { grid: false }).join("\n")).not.toContain("Worth a look")
+		expect(renderUsageDetails(plain, testTheme, 100).join("\n")).not.toContain("Worth a look")
+	})
+
+	it("shows the fix hint only with fixable findings", () => {
+		const fixable = renderUsageDetails(fixableView(), testTheme, 100).join("\n")
+		const nonFixable = renderUsageDetails(nonFixableView(), testTheme, 100).join("\n")
+
+		expect(fixable).toContain("Type /usage fix to ask the agent to act on 1 of 1.")
+		expect(nonFixable).toContain("Worth a look")
+		expect(nonFixable).not.toContain("Type /usage fix")
+	})
+
+	it("omits the fix hint and uses the agent-facing footer when hints are disabled", () => {
+		const view = fixableView()
+		const withHints = renderUsageDetails(view, testTheme, 100)
+		const withoutHints = renderUsageDetails(view, testTheme, 100, { hints: false }).join("\n")
+
+		expect(renderUsageDetails(view, testTheme, 100, { hints: true })).toEqual(withHints)
+		expect(withoutHints).not.toContain("Type /usage fix")
+		expect(withoutHints).toContain("The billed cost of the session is shown by the /session-costs command.")
+		expect(withoutHints).not.toContain("Billed cost of the session: /session-costs")
+	})
+
+	it.each([100, 20])("wraps finding lines within width %i", (width) => {
+		const lines = [
+			...renderUsageSummary(fixableView(), testTheme, width, { grid: true }),
+			...renderUsageDetails(fixableView(), testTheme, width),
+		]
+
+		expect(lines.join("\n")).toContain("Worth a look")
+		for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width)
 	})
 })
 
