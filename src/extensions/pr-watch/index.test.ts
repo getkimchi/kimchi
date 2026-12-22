@@ -7,13 +7,14 @@ import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { lookupBranchPullRequest } from "../pull-request-status/branch-status.js"
 import { WORK_PR_OBSERVED_EVENT } from "../pull-request-status/events.js"
 import prWatchExtension, { getPRWatcher } from "./index.js"
-import { discoverMyOpenPRs, readPRSnapshot } from "./providers.js"
+import { authoredBySignedInUser, discoverMyOpenPRs, readPRSnapshot } from "./providers.js"
 import { setPRMonitoringPermitted } from "./session-policy.js"
 import { readPRWatchPreference, writePRWatchPreference } from "./settings.js"
 import type { PRSnapshot, PRWatchState } from "./types.js"
 
 vi.mock("./providers.js", async (original) => ({
 	...(await original()),
+	authoredBySignedInUser: vi.fn(),
 	readPRSnapshot: vi.fn(),
 	discoverMyOpenPRs: vi.fn(),
 }))
@@ -55,6 +56,7 @@ describe("PR watch extension", () => {
 			vi.mocked(readPRWatchPreference).mockReturnValue(enabled),
 		)
 		vi.mocked(getParsedCliArgs).mockReturnValue({ options: {}, positionals: [] })
+		vi.mocked(authoredBySignedInUser).mockResolvedValue(true)
 		vi.mocked(readPRSnapshot).mockResolvedValue(snapshot)
 		vi.mocked(lookupBranchPullRequest).mockResolvedValue({
 			branch: "feature",
@@ -148,7 +150,7 @@ describe("PR watch extension", () => {
 			sessionId: ctx.sessionManager.getSessionId(),
 			worktree: "/work/other",
 			recordedAt: new Date().toISOString(),
-			pullRequests: [snapshot],
+			pullRequests: [{ ...snapshot, author: "jose" }],
 		})
 		expect(ctx.ui.confirm).not.toHaveBeenCalled()
 		vi.mocked(ctx.isIdle).mockReturnValue(true)

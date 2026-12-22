@@ -83,7 +83,12 @@ const prWatchTool = defineTool({
 		else {
 			if (args.allMine)
 				targets.push(...(await discoverMyOpenPRs(args.provider, args.host, abort)).map((url) => ({ url })))
-			const grant = { autoFix: args.autoFix ?? true, mode: args.mode ?? "ci", instructions: args.instructions }
+			const grant = {
+				autoFix: args.autoFix ?? true,
+				mode: args.mode ?? "ci",
+				instructions: args.instructions,
+				origin: "explicit" as const,
+			}
 			state = targets.length
 				? await current.add(targets, grant, ctx, abort)
 				: args.allMine

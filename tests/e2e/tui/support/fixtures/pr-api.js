@@ -18,6 +18,7 @@ export default function prApiFixture() {
 				? `${base}/repository/commits/${state.headSha}/merge_requests`
 				: `${base}/commits/${state.headSha}/pulls`
 		const list = `${base}/${provider === "gitlab" ? "merge_requests" : "pulls"}`
+		const userPath = provider === "gitlab" ? "/api/v4/user" : "/user"
 		const kind =
 			url.pathname === base
 				? "repository"
@@ -25,7 +26,9 @@ export default function prApiFixture() {
 					? "commit"
 					: url.pathname === list
 						? "branch"
-						: undefined
+						: url.pathname === userPath
+							? "user"
+							: undefined
 		const headers = new Headers(options?.headers ?? (input instanceof Request ? input.headers : undefined))
 		const tokenMatched = headers.get("authorization") === `Bearer ${process.env.KIMCHI_TEST_PR_TOKEN}`
 		if (
@@ -38,7 +41,9 @@ export default function prApiFixture() {
 				? url.search !== ""
 				: kind === "commit"
 					? url.search !== "?per_page=100"
-					: url.searchParams.get("state") !== "all")
+					: kind === "user"
+						? url.search !== ""
+						: url.searchParams.get("state") !== "all")
 		) {
 			throw new Error("Unexpected fixture API request or credential")
 		}
@@ -53,6 +58,7 @@ export default function prApiFixture() {
 			process.env.KIMCHI_TEST_PR_CALLS,
 			`${JSON.stringify({ kind, mode: state.mode, tokenMatched, path: url.pathname })}\n`,
 		)
+		if (kind === "user") return Response.json(provider === "gitlab" ? { id: 1, username: "jose" } : { login: "jose" })
 		if (kind === "repository")
 			return Response.json(
 				provider === "gitlab"
@@ -92,6 +98,7 @@ export default function prApiFixture() {
 							number: 731,
 							html_url: `https://github.com/${project}/pull/731`,
 							state: mergedAt ? "closed" : "open",
+							user: { login: "jose" },
 							head: { sha: state.headSha, ref: "feature" },
 							merge_commit_sha: mergeCommitSha,
 							merged_at: mergedAt,

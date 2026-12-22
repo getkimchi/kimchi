@@ -6,15 +6,18 @@ conversation, one PR at a time, so keep the Kimchi process open.
 
 ## Start watching
 
-- When the Branch/PR status first finds an open PR or MR for this checkout, Kimchi asks
-  once whether to watch PRs automatically. The answer is saved in your profile's
-  `pr-watch.json` for future PRs, repositories and sessions. Yes starts watching with
-  CI fixes. Review-comment fixes always need an explicit request.
-- The same applies when this session's commits in another checkout reach an open PR,
-  for example when Kimchi started in your home directory and the agent pushed from a
-  repository there. Kimchi watches that PR in the checkout where the commit was made,
-  once it is trusted. This uses Cost per PR's commit tracking, so it follows the PR
-  lookup there, usually within a minute of the PR opening.
+- When the Branch/PR status first finds an open PR or MR authored by you for this
+  checkout, Kimchi asks once whether to watch PRs automatically. The answer is saved
+  in your profile's `pr-watch.json` for future PRs, repositories and sessions. Yes
+  starts watching with CI fixes. Review-comment fixes always need an explicit request.
+- The same applies when this session's commits in another checkout reach an open PR
+  you authored, for example when Kimchi started in your home directory and the agent
+  pushed from a repository there. Kimchi watches that PR in the checkout where the
+  commit was made, once it is trusted. This uses Cost per PR's commit tracking, so it
+  follows the PR lookup there, usually within a minute of the PR opening.
+- PRs and MRs authored by someone else are never watched automatically or offered;
+  pass their URL to `/pr-watch` or the `pr_watch` tool to watch one explicitly, or
+  start with `--pr-watch` to follow this checkout's PR read-only.
 - `/pr-watch` watches this branch's PR with CI fixes.
 - Ask `watch this <url> PR`, give several URLs, or ask `watch my active PRs and fix CI`
   (`watch my active GitLab MRs`, with a host for self-hosted GitLab). This works from any
@@ -74,8 +77,11 @@ discussions count. Instructions
 such as "only fix lint" guide the agent; they do not filter checks.
 
 A resumed session watches its PRs again. Fixes resume only while automatic watching is
-enabled and the grant has repairs left; a stopped PR stays stopped. GitHub account
-discovery reports its 1000-result search limit instead of watching a partial set.
+enabled and the grant has repairs left; a stopped PR stays stopped. Restored grants
+from automatic watching—and grants saved before Kimchi recorded where a grant came
+from—recheck that you authored the PR before fixing; explicit grants saved with an
+origin stay allowed. GitHub account discovery reports its 1000-result search limit
+instead of watching a partial set.
 
 ## Studio and other ACP clients
 

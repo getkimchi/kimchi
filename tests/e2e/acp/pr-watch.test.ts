@@ -250,3 +250,71 @@ it.each([
 		rmSync(data, { recursive: true, force: true })
 	}
 }, 60_000)
+
+it("does not offer or auto-fix a PR authored by someone else over ACP", async () => {
+	const data = mkdtempSync(join(tmpdir(), "kimchi-pr-watch-other-author-"))
+	const stateFile = join(data, "state.json")
+	const bare = join(data, "origin.git")
+	const git = (cwd: string, ...args: string[]) =>
+		execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim()
+	git(data, "init", "--bare", "--initial-branch=feature", bare)
+	vi.stubEnv("GH_TOKEN", "pr-watch-fixture-token")
+	vi.stubEnv("KIMCHI_TEST_PR_WATCH", stateFile)
+	const fixture = await startAcpFixture({
+		artifactName: "pr-watch-other-author",
+		clientMeta: { "kimchi.dev": { prMonitoring: true, backgroundRuns: true } },
+		pretrustWorkDir: true,
+		extraArgs: ["--yolo"],
+		extensionPath: fileURLToPath(new URL("../fixtures/pr-watch-github-api.js", import.meta.url)),
+		responses: [],
+	})
+	try {
+		const cwd = fixture.workDir
+		git(cwd, "init", "--initial-branch=feature")
+		git(cwd, "config", "user.name", "PR watch fixture")
+		git(cwd, "config", "user.email", "fixture@example.invalid")
+		git(cwd, "config", "commit.gpgSign", "false")
+		git(cwd, "remote", "add", "origin", "https://github.com/example/kimchi-lab.git")
+		git(cwd, "remote", "set-url", "--push", "origin", bare)
+		writeFileSync(join(cwd, "answer.txt"), "broken\n")
+		git(cwd, "add", "answer.txt")
+		git(cwd, "commit", "-m", "Add parser fixture")
+		git(cwd, "push", "origin", "HEAD:feature")
+		const head = git(cwd, "rev-parse", "HEAD")
+		writeFileSync(stateFile, JSON.stringify({ bare, head, kind: "ci", author: "someone-else" }))
+		writeFileSync(join(fixture.homeDir, ".config/kimchi/harness/pr-watch.json"), JSON.stringify({ enabled: true }))
+		const sessionId = await newSession(fixture, cwd)
+		await expect
+			.poll(() => {
+				try {
+					return readFileSync(`${stateFile}.requests`, "utf8")
+				} catch {
+					return ""
+				}
+			})
+			.toContain("/user")
+		const before = fixture.client.agentTextBySession().get(sessionId)?.length ?? 0
+		await fixture.conn.request("session/prompt", {
+			sessionId,
+			prompt: [{ type: "text", text: "/pr-watch status" }],
+		})
+		const statusText = fixture.client.agentTextBySession().get(sessionId)?.slice(before) ?? ""
+		expect(statusText).toContain("PR watch · Not watching")
+		expect(
+			fixture.client.permissionRequests.filter((request) => request.toolCall.title === "Enable automatic PR watching?"),
+		).toEqual([])
+		expect(
+			fixture.client.extNotifications.some(
+				({ params }) =>
+					(params as { message?: string }).message ===
+					"Watching PR #7 with auto-fix. /pr-watch watch pauses fixes. /pr-watch disable turns off automatic watching.",
+			),
+		).toBe(false)
+		expect(chatRequests(fixture)).toHaveLength(0)
+		expect(git(cwd, "rev-parse", "HEAD")).toBe(head)
+	} finally {
+		await fixture.stop()
+		vi.unstubAllEnvs()
+		rmSync(data, { force: true, recursive: true })
+	}
+}, 60_000)

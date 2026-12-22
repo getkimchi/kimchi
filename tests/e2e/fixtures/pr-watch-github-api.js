@@ -10,6 +10,7 @@ export default function prWatchGitHubFixture() {
 		if (headers.get("authorization") !== "Bearer pr-watch-fixture-token")
 			throw new Error("Unexpected fixture credential")
 		appendFileSync(`${process.env.KIMCHI_TEST_PR_WATCH}.requests`, `${url.pathname}${url.search}\n`)
+		if (url.pathname === "/user") return Response.json({ login: "fixture-user" })
 		const data = JSON.parse(readFileSync(process.env.KIMCHI_TEST_PR_WATCH, "utf8"))
 		const requestedNumber =
 			url.pathname === "/graphql"
@@ -48,6 +49,7 @@ export default function prWatchGitHubFixture() {
 				title: "Fix parser",
 				html_url: `https://github.com/example/kimchi-lab/pull/${number}`,
 				state: "open",
+				user: { login: seed.author ?? "fixture-user" },
 				head: { sha: head, ref: branch, repo: { clone_url: "https://github.com/example/kimchi-lab.git" } },
 				merge_commit_sha: null,
 				merged_at: null,
@@ -64,6 +66,7 @@ export default function prWatchGitHubFixture() {
 								title: "Fix parser",
 								html_url: `https://github.com/example/kimchi-lab/pull/${number}`,
 								state: "open",
+								user: { login: seed.author ?? "fixture-user" },
 								head: { sha: head, ref: branch },
 								merge_commit_sha: null,
 								merged_at: null,

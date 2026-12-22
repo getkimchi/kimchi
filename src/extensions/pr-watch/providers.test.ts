@@ -2,6 +2,7 @@ import type * as ProviderAPI from "@getkimchi/kimchi-bridge/reconcile"
 import { credential, LookupError, pages, requestJSON } from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
+	authoredBySignedInUser,
 	discoverMyOpenPRs,
 	githubChecks,
 	githubFeedback,
@@ -25,6 +26,7 @@ const pull = () => ({
 	state: "open",
 	title: "Fix",
 	html_url: url,
+	user: { login: "fix-author" },
 	merge_commit_sha: null,
 	merged_at: null,
 	closed_at: null,
@@ -129,6 +131,7 @@ describe("GitHub snapshots", () => {
 			throw new Error(`unexpected ${endpoint.pathname}`)
 		})
 		expect(await readPRSnapshot(url, signal)).toMatchObject({
+			author: "fix-author",
 			branch: "fix",
 			headSha: head,
 			checks: [{ state: "failed" }],
@@ -221,6 +224,7 @@ describe("GitLab snapshots", () => {
 		iid: 7,
 		state: "opened",
 		web_url: mrURL,
+		author: { username: "mr-author" },
 		sha: head,
 		source_branch: "feature",
 		source_project_id: 12,
@@ -262,6 +266,7 @@ describe("GitLab snapshots", () => {
 		expect(await readPRSnapshot(mrURL, signal)).toMatchObject({
 			provider: "gitlab",
 			repository: "group/subgroup/repo",
+			author: "mr-author",
 			headSha: head,
 			checks: [
 				{ name: "Tests", state: "failed" },
@@ -286,6 +291,7 @@ describe("GitLab snapshots", () => {
 			endpoint.pathname.endsWith("/jobs") ? [{ id: 3, name: "Tests", status: "failed" }] : [{ id: "a", notes: [note] }],
 		)
 		expect(await readPRSnapshot(mrURL, signal)).toMatchObject({
+			author: "mr-author",
 			checks: [{ name: "Tests", state: "failed" }, { name: "Pipeline" }],
 			feedback: [{ author: "member", trusted: false }],
 		})
@@ -338,5 +344,41 @@ describe("discovering my open PRs", () => {
 		])
 		vi.mocked(pages).mockResolvedValue([mine(9, 99)])
 		await expect(discoverMyOpenPRs("gitlab", host, signal)).rejects.toThrow("outside the requested author")
+	})
+})
+
+describe("PR authorship", () => {
+	it("matches a GitHub PR author against the signed-in login, ignoring case", async () => {
+		vi.mocked(requestJSON).mockImplementation(async (_remote, endpoint) => {
+			expect(endpoint.pathname).toBe("/user")
+			return response({ login: "Alice" })
+		})
+		expect(await authoredBySignedInUser(url, "alice", signal)).toBe(true)
+		expect(await authoredBySignedInUser(url, "bob", signal)).toBe(false)
+	})
+
+	it("matches a GitLab MR author against the signed-in username", async () => {
+		const mr = "https://gitlab.com/group/subgroup/repo/-/merge_requests/4"
+		vi.mocked(requestJSON).mockImplementation(async (_remote, endpoint) => {
+			expect(endpoint.pathname).toBe("/api/v4/user")
+			return response({ username: "jose" })
+		})
+		expect(await authoredBySignedInUser(mr, "jose", signal)).toBe(true)
+		expect(await authoredBySignedInUser(mr, "other", signal)).toBe(false)
+	})
+
+	it("never matches a missing author without calling the provider", async () => {
+		expect(await authoredBySignedInUser(url, undefined, signal)).toBe(false)
+		expect(await authoredBySignedInUser(url, "", signal)).toBe(false)
+		expect(credential).not.toHaveBeenCalled()
+		expect(requestJSON).not.toHaveBeenCalled()
+	})
+
+	it("requires a signed-in account and a valid identity response", async () => {
+		vi.mocked(credential).mockResolvedValue(undefined)
+		await expect(authoredBySignedInUser(url, "me", signal)).rejects.toThrow("Sign in to GitHub")
+		vi.mocked(credential).mockResolvedValue("fixture-token")
+		vi.mocked(requestJSON).mockResolvedValue(response({}))
+		await expect(authoredBySignedInUser(url, "me", signal)).rejects.toThrow("did not return the signed-in user")
 	})
 })

@@ -128,7 +128,7 @@ describe("watchFermentPR", () => {
 		).resolves.toEqual({ ok: true })
 		expect(add).toHaveBeenCalledExactlyOnceWith(
 			[{ url, cwd: "/work/widgets" }],
-			{ autoFix: true, mode: "all", instructions: "" },
+			{ autoFix: true, mode: "all", instructions: "", origin: "explicit" },
 			ctx,
 			expect.any(AbortSignal),
 		)

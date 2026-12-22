@@ -317,3 +317,66 @@ for (const mode of ["regular", "fullscreen"] as const) {
 		)
 	})
 }
+
+test("does not auto-watch or auto-fix a PR authored by someone else", async ({ terminal }) => {
+	let stateFile = ""
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "pr-watch-other-author",
+			startupText: "feature · PR #7 open",
+			gitInit: true,
+			responses: [],
+			seedHome: (homeDir, workDir) => {
+				const repoRoot = process.env.KIMCHI_REPO_ROOT
+				if (!repoRoot) throw new Error("Run through scripts/run-tui-e2e.js")
+				const git = (...args: string[]) =>
+					execFileSync("git", args, { cwd: workDir, encoding: "utf8", stdio: "pipe" }).trim()
+				git("checkout", "-b", "feature")
+				git(
+					"-c",
+					"user.name=Fixture",
+					"-c",
+					"user.email=fixture@example.invalid",
+					"-c",
+					"commit.gpgSign=false",
+					"commit",
+					"--allow-empty",
+					"-m",
+					"PR watch fixture",
+				)
+				git("remote", "add", "origin", "https://github.com/example/kimchi-lab.git")
+				const bare = join(homeDir, "origin.git")
+				git("init", "--bare", "--initial-branch=feature", bare)
+				git("push", bare, "HEAD:feature")
+				stateFile = join(homeDir, "pr.json")
+				writeFileSync(
+					stateFile,
+					JSON.stringify({ bare, head: git("rev-parse", "HEAD"), kind: "ci", author: "someone-else" }),
+				)
+				writeFileSync(join(homeDir, ".config/kimchi/harness/pr-watch.json"), JSON.stringify({ enabled: true }))
+				const extensions = join(homeDir, ".config/kimchi/harness/extensions")
+				mkdirSync(extensions, { recursive: true })
+				copyFileSync(join(repoRoot, "tests/e2e/fixtures/pr-watch-github-api.js"), join(extensions, "pr-watch-api.js"))
+				return {
+					env: {
+						GH_TOKEN: ["pr", "watch", "fixture", "token"].join("-"),
+						KIMCHI_TEST_PR_WATCH: stateFile,
+					},
+				}
+			},
+		},
+		async (fixture, trace) => {
+			const requests = () => readFileSync(`${stateFile}.requests`, "utf8")
+			const deadline = Date.now() + 30_000
+			while (!requests().includes("/user") && Date.now() < deadline)
+				await new Promise((resolve) => setTimeout(resolve, 100))
+			expect(requests()).toContain("/user")
+			await new Promise((resolve) => setTimeout(resolve, 500))
+			expect(viewText(terminal)).not.toContain("PR #7:")
+			expect(viewText(terminal)).not.toContain("Enable automatic PR watching?")
+			expect(chatRequests(fixture)).toHaveLength(0)
+			trace.step("a colleague's PR is neither offered nor watched automatically")
+		},
+	)
+})

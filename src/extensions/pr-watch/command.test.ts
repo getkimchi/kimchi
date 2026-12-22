@@ -20,10 +20,10 @@ function fakeWatcher(watching = false) {
 
 describe("/pr-watch", () => {
 	it.each([
-		["", "start", { autoFix: true, instructions: "" }],
-		["reviews", "start", { autoFix: true, mode: "reviews" }],
-		["only fix lint errors", "start", { autoFix: true, instructions: "only fix lint errors" }],
-		[`${URL7} only lint`, "start", { autoFix: true, instructions: `${URL7} only lint` }],
+		["", "start", { autoFix: true, instructions: "", origin: "explicit" }],
+		["reviews", "start", { autoFix: true, mode: "reviews", origin: "explicit" }],
+		["only fix lint errors", "start", { autoFix: true, instructions: "only fix lint errors", origin: "explicit" }],
+		[`${URL7} only lint`, "start", { autoFix: true, instructions: `${URL7} only lint`, origin: "explicit" }],
 		["status", "refresh", undefined],
 		["stop", "stop", undefined],
 	])("runs %j as %s", async (args, method, grant) => {
@@ -44,7 +44,7 @@ describe("/pr-watch", () => {
 	it("pauses what is watched and otherwise starts read-only", async () => {
 		const idle = fakeWatcher()
 		await runPRWatchCommand(idle as unknown as PRWatcher, "watch")
-		expect(idle.start).toHaveBeenCalledWith({ autoFix: false })
+		expect(idle.start).toHaveBeenCalledWith({ autoFix: false, origin: "explicit" })
 		const watching = fakeWatcher(true)
 		await runPRWatchCommand(watching as unknown as PRWatcher, "pause")
 		expect(watching.pause).toHaveBeenCalledOnce()
