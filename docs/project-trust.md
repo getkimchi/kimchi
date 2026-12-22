@@ -138,6 +138,10 @@ for other affected sessions preserve each session's own `ignored` value. The
 `_kimchi.dev/set_project_trust` response contains the same `trusted`,
 `persisted`, `ignored`, and `blocked` fields, without `sessionId`.
 
+Every decision requires a readable, lockable trust store, including
+session-only decisions. A damaged store must be repaired before trust state
+can change, so an unreadable persisted denial cannot be bypassed.
+
 ## TypeScript language-server execution
 
 The same trust decision gates both supported TypeScript configurations:
