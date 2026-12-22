@@ -430,13 +430,13 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 							: result.outcome === "failed"
 								? "failed"
 								: "completed"
-					failures = channelFailures(result.channels)
 					// The parent missed heartbeats (a stalled main thread), so the worker may have refused its
 					// writes. That is not a failure of the lookup: retry silently up to the consecutive-rerun limit.
 					const stalledPass =
 						result.heartbeatStalled === true &&
 						Object.values(result.channels).some((channel) => channel?.outcome === "failed")
 					const stalled = stalledPass && (owner.stallReruns ?? 0) < WORKER_STALL_RERUN_LIMIT
+					failures = stalled ? undefined : channelFailures(result.channels)
 					owner.stallReruns = stalled ? (owner.stallReruns ?? 0) + 1 : 0
 					if (stalled) debug("Reconcile worker pass ran with late heartbeats; running it again")
 					else if (stalledPass) debug("Reconcile worker pass ran with late heartbeats; silent rerun limit reached")

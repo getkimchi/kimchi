@@ -1463,6 +1463,29 @@ describe("worker mode", () => {
 		expect(onError).not.toHaveBeenCalled()
 	})
 
+	it("does not record failedChannels for a heartbeat-stalled pass that is rerun silently", async () => {
+		enableWorker()
+		let calls = 0
+		let observed: ReturnType<typeof readReconciliationStatus>
+		workerBody = async () => {
+			calls++
+			if (calls === 1)
+				return {
+					outcome: "failed",
+					channels: { files: { outcome: "failed", error: "Refused after 2001 ms" } },
+					heartbeatStalled: true,
+				}
+			observed = readReconciliationStatus(directory)
+			return { outcome: "ok", channels: { files: { outcome: "ok" } } }
+		}
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(2), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(workerPassCalls()).toBe(2)
+		expect(observed?.lastPassOutcome).toBe("failed")
+		expect(observed?.failedChannels).toBeUndefined()
+	})
+
 	it("reports the third consecutive heartbeat-stalled worker pass without requeueing it", async () => {
 		enableWorker()
 		workerBody = async () => ({

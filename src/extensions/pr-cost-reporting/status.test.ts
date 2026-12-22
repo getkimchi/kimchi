@@ -148,6 +148,48 @@ describe("/pr-reporting status", () => {
 		expect(text).toContain("Last pass failed: files reconciliation")
 	})
 
+	it.each([
+		"the pass exceeded its deadline",
+		"the pass ended without reporting the channel",
+		"the parent lease heartbeat was last seen 2001 ms ago; refusing ledger writes",
+	])("does not warn about the retryable pass failure %s", (error) => {
+		const status = statusText(state([]), undefined, now, [], undefined, {
+			running: true,
+			stale: false,
+			status: reconciliationStatus({
+				lastPassOutcome: "failed",
+				failedChannels: [
+					{ channel: "files", error },
+					{ channel: "pull-requests", error },
+					{ channel: "reporting", error },
+				],
+			}),
+		})
+		expect(status.warning).toBe(false)
+		const text = status.text.replace(/\n\s+/g, " ")
+		expect(text).not.toContain("Delivery problems")
+		expect(text).not.toContain("Reconciliation failed in")
+		expect(text).toContain("Last pass failed: files reconciliation, pull-request lookup, PR cost reporting")
+	})
+
+	it("groups channels that share one actionable error into one problem line", () => {
+		const status = statusText(state([]), undefined, now, [], undefined, {
+			running: true,
+			stale: false,
+			status: reconciliationStatus({
+				lastPassOutcome: "failed",
+				failedChannels: [
+					{ channel: "pull-requests", error: "fetch failed" },
+					{ channel: "reporting", error: "fetch failed" },
+				],
+			}),
+		})
+		expect(status.warning).toBe(true)
+		const text = status.text.replace(/\n\s+/g, " ")
+		expect(text).toContain("Reconciliation failed in pull-request lookup, PR cost reporting: fetch failed")
+		expect(text.split("fetch failed").length - 1).toBe(1)
+	})
+
 	it("keeps event delivery, retry failures and legacy repository counts separate", () => {
 		const status = statusText(state([], { enabled: false, error: undefined }), undefined, now, [
 			{

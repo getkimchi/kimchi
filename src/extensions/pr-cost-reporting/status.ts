@@ -30,9 +30,32 @@ const failureChannelTexts: Record<ReconciliationFailureChannel, string> = {
 	reporting: "PR cost reporting",
 }
 
-function failureText(failure: ReconciliationChannelFailure): string {
-	const channel = failureChannelTexts[failure.channel]
-	return `Reconciliation failed in ${channel}${failure.error ? `: ${failure.error}` : ""}`
+const retryableFailureErrors = new Set([
+	"the pass exceeded its deadline",
+	"the pass ended without reporting the channel",
+])
+
+/** Worker/pass conditions that clear on their own; kept in worker-status.json, not shown as problems. */
+function isRetryableFailure(error: string | undefined): boolean {
+	return (
+		error !== undefined &&
+		(retryableFailureErrors.has(error) || error.startsWith("the parent lease heartbeat was last seen "))
+	)
+}
+
+function failureTexts(failures: ReconciliationChannelFailure[]): string[] {
+	const grouped = new Map<string, ReconciliationFailureChannel[]>()
+	for (const failure of failures) {
+		if (isRetryableFailure(failure.error)) continue
+		const error = failure.error ?? ""
+		const channels = grouped.get(error) ?? []
+		if (!channels.includes(failure.channel)) channels.push(failure.channel)
+		grouped.set(error, channels)
+	}
+	return [...grouped].map(([error, channels]) => {
+		const names = channels.map((channel) => failureChannelTexts[channel]).join(", ")
+		return `Reconciliation failed in ${names}${error ? `: ${error}` : ""}`
+	})
 }
 
 const inlineReasonTexts: Record<ReconciliationInlineReason, string> = {
@@ -222,9 +245,9 @@ export function statusText(
 			].filter((value): value is string => value !== undefined),
 		),
 		...(events.blocked ? [`${plural(events.blocked, "event")} blocked; retained locally.`] : []),
-		...(reconciliation?.status?.lastPassOutcome === "failed" ? (reconciliation.status.failedChannels ?? []) : []).map(
-			failureText,
-		),
+		...(reconciliation?.status?.lastPassOutcome === "failed"
+			? failureTexts(reconciliation.status.failedChannels ?? [])
+			: []),
 		...(reconciliation?.stale ? [reconciliationStaleWarning(reconciliation.staleForMs)] : []),
 	]
 	const sections = [
