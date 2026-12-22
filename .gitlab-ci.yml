@@ -62,7 +62,7 @@ build-tarball:
     - rm -rf /usr/local/go && tar -C /usr/local -xzf /tmp/go.tgz
     - export PATH="/usr/local/go/bin:$PATH"
     - corepack enable
-    - corepack prepare pnpm@10.8.1 --activate
+    - corepack prepare pnpm@12.16.1 --activate
     - git rev-parse HEAD | tee target_sha.txt
     - pnpm install --frozen-lockfile
     # ── Build per target. GitLab sets CI=true, so build-binary.js skips its
