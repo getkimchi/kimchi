@@ -3,7 +3,13 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { installCrashHooks, startupFailureClass } from "./crash-hooks.js"
-import { initReporting, recordRunAtExitForTests, reportProblem, resetReportingForTests } from "./report.js"
+import {
+	initReporting,
+	markSessionRun,
+	recordRunAtExitForTests,
+	reportProblem,
+	resetReportingForTests,
+} from "./report.js"
 
 vi.mock("./report.js", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("./report.js")>()
@@ -222,6 +228,7 @@ describe("process crash reporting", () => {
 		const crashProcess = new FakeProcess()
 		installCrashHooks({ process: crashProcess, reject: () => {} })
 
+		markSessionRun()
 		crashProcess.emit("uncaughtExceptionMonitor", new Error("failure"))
 		recordRunAtExitForTests()
 

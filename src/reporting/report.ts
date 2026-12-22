@@ -1,8 +1,18 @@
+import { rememberedConsoleLines, stopConsoleLineCapture } from "./console-lines.js"
 import { describeError, describeErrorText } from "./error-facts.js"
 import type { ReportingGate } from "./gate.js"
+import { renderConsoleLines } from "./log-texts.js"
 import { appendPending, takePending } from "./pending.js"
 import { type Channel, cleanSessionId, cleanTraceId, type ProblemRecord, type ProcessFacts } from "./record.js"
-import { noteRunEnded, peekRunCounts, type RunBucket, takeRunCounts } from "./run-counts.js"
+import {
+	discardRunCounts,
+	noteRunCountsOnlyAttempt,
+	noteRunEnded,
+	peekRunCounts,
+	type RunBucket,
+	runCountsOnlyAttemptDue,
+	takeRunCounts,
+} from "./run-counts.js"
 import { endSessionTrail, recordStep, sessionSnapshot } from "./session-trail.js"
 import {
 	isReason,
@@ -17,7 +27,7 @@ import {
 
 export interface ReportDestination {
 	send(record: ProblemRecord): void
-	sendRunCounts?(buckets: readonly RunBucket[]): void
+	sendRunCounts?(buckets: readonly RunBucket[]): Promise<boolean>
 	flush(timeoutMs: number): Promise<boolean>
 }
 
@@ -76,6 +86,7 @@ interface Runtime {
 	waitingChain: Promise<void>
 	waitingStarted: boolean
 	queued: number
+	reportsQueued: boolean
 	destination?: { destination: ReportDestination; revision: number }
 }
 
@@ -93,6 +104,7 @@ let runtime: Runtime | undefined
 let disabled = false
 let runCrashed = false
 let runHadIssue = false
+let sessionRun = false
 let exitListenerRegistered = false
 let held: HeldReport[] = []
 let sessions = new Map<string, SessionState>()
@@ -113,10 +125,15 @@ export function markRunCrashed(): void {
 	runCrashed = true
 }
 
+/** Mark a terminal, ACP, print, JSON, or RPC session run for exit counting. */
+export function markSessionRun(): void {
+	sessionRun = true
+}
+
 function recordRunAtExit(): void {
 	try {
 		const active = runtime
-		if (!active || disabled || active.options.gate.state() !== "allowed") return
+		if (!active || !sessionRun || disabled || active.options.gate.state() !== "allowed") return
 		const outcome = runCrashed ? "crashed" : runHadIssue ? "errored" : "exited"
 		noteRunEnded(
 			active.options.runCountsDir,
@@ -224,6 +241,7 @@ async function dispatch(runtimeForRecord: Runtime, record: ProblemRecord, revisi
 function queue(runtimeForRecord: Runtime, record: ProblemRecord): Promise<boolean> {
 	const revision = runtimeForRecord.options.gate.revision()
 	const ready = withFacts(record, runtimeForRecord.options)
+	runtimeForRecord.reportsQueued = true
 	runtimeForRecord.queued++
 	const result = runtimeForRecord.chain.catch(() => {}).then(() => dispatch(runtimeForRecord, ready, revision))
 	runtimeForRecord.chain = result
@@ -291,6 +309,7 @@ function gateChanged(changedRuntime: Runtime): void {
 				held = held.filter((entry) => entry.account !== account)
 				const discarded = takePending(changedRuntime.options.pendingDir, account, clock(changedRuntime.options))
 				discarded.done(true)
+				discardRunCounts(changedRuntime.options.runCountsDir, account, clock(changedRuntime.options))
 				break
 			}
 			case "unknown":
@@ -320,6 +339,7 @@ export function initReporting(options: ReportingOptions): void {
 			waitingChain: Promise.resolve(),
 			waitingStarted: false,
 			queued: 0,
+			reportsQueued: false,
 		}
 		runtime = next
 		if (!exitListenerRegistered) {
@@ -400,6 +420,7 @@ export function reportProblem<S extends SiteId>(problem: Problem<S>, options: Re
 					? describeError(problem.error)
 					: undefined
 		const snapshot = sessionSnapshot(sessionId)
+		const logs = problem.class === "issue" ? renderConsoleLines(rememberedConsoleLines()) : undefined
 		const record: ProblemRecord = {
 			v: 1,
 			at: new Date(clock()).toISOString(),
@@ -414,6 +435,7 @@ export function reportProblem<S extends SiteId>(problem: Problem<S>, options: Re
 			...(problem.class === "issue" && snapshot.trail !== undefined && snapshot.trail.length > 0
 				? { trail: snapshot.trail }
 				: {}),
+			...(logs !== undefined ? { logLines: logs.logLines, unmatchedLogLines: logs.unmatchedLogLines } : {}),
 		}
 		route(record, options.persist === true)
 		recordStep(sessionId, "report", { scope: problem.site, errorCode: problem.reason })
@@ -457,6 +479,7 @@ export function endReportingSession(sessionId: string): void {
 /** A dark build discards reports instead of retaining process state for them. */
 export function disableReporting(): void {
 	disabled = true
+	stopConsoleLineCapture()
 	held = []
 	try {
 		unsubscribeGate?.()
@@ -496,7 +519,7 @@ export async function flushReporting(timeoutMs = 2000): Promise<boolean> {
 			held = []
 		}
 		if (state !== "allowed") return false
-		if (active.queued === 0 && active.destination === undefined) return true
+		if (active.queued === 0 && (!active.reportsQueued || active.destination === undefined)) return true
 
 		const started = Date.now()
 		const work = (async () => {
@@ -527,7 +550,6 @@ async function deliverWaiting(active: Runtime, timeoutMs: number): Promise<void>
 	if (runtime !== active || active.options.gate.state() !== "allowed") return
 	const account = active.options.gate.account()
 	const taken = takePending(active.options.pendingDir, account, clock(active.options))
-	let counts: ReturnType<typeof takeRunCounts> | undefined
 	let delivered = false
 	let timer: NodeJS.Timeout | undefined
 	try {
@@ -535,8 +557,16 @@ async function deliverWaiting(active: Runtime, timeoutMs: number): Promise<void>
 		const work = (async () => {
 			const sent = await Promise.all(dispatched)
 			if (!sent.every(Boolean) || runtime !== active || active.options.gate.state() !== "allowed") return false
-			const waitingCounts = peekRunCounts(active.options.runCountsDir, account, clock(active.options))
-			if (waitingCounts.complete && (dispatched.length > 0 || waitingCounts.oldestAgeMs > RUN_COUNTS_MAX_AGE_MS)) {
+			const now = clock(active.options)
+			const waitingCounts = peekRunCounts(active.options.runCountsDir, account, now)
+			const countsOnly = dispatched.length === 0
+			const shouldAttempt =
+				waitingCounts.complete &&
+				(!countsOnly ||
+					(waitingCounts.oldestAgeMs > RUN_COUNTS_MAX_AGE_MS &&
+						runCountsOnlyAttemptDue(active.options.runCountsDir, account, now)))
+			if (shouldAttempt) {
+				if (countsOnly) noteRunCountsOnlyAttempt(active.options.runCountsDir, account, now)
 				const revision = active.options.gate.revision()
 				const destination = await destinationFor(active, revision)
 				if (
@@ -546,10 +576,21 @@ async function deliverWaiting(active: Runtime, timeoutMs: number): Promise<void>
 					active.options.gate.revision() !== revision
 				)
 					return false
-				counts = takeRunCounts(active.options.runCountsDir, account, clock(active.options))
-				if (destination.sendRunCounts) await destination.sendRunCounts(counts.buckets)
+				const sendRunCounts = destination.sendRunCounts
+				if (sendRunCounts) {
+					// The peek just cleaned the folder; take the same complete buckets without cleaning again.
+					const counts = takeRunCounts(active.options.runCountsDir, account, clock(active.options), false)
+					const outcome = Promise.resolve()
+						.then(() => sendRunCounts.call(destination, counts.buckets))
+						.catch(() => false)
+					void outcome.then(
+						(succeeded) => counts.done(succeeded),
+						() => counts.done(false),
+					)
+				}
 			}
-			if (dispatched.length === 0 && counts === undefined) return true
+			// Run-count sends have their own delivery promise and never require an exit flush.
+			if (countsOnly) return true
 			if (runtime !== active || active.options.gate.state() !== "allowed" || !active.destination) return false
 			// A background timeout must not abort requests queued by the active session.
 			return active.destination.destination.flush(WAITING_FLUSH_TIMEOUT_MS)
@@ -564,7 +605,6 @@ async function deliverWaiting(active: Runtime, timeoutMs: number): Promise<void>
 	} finally {
 		if (timer !== undefined) clearTimeout(timer)
 		taken.done(delivered)
-		counts?.done(delivered)
 	}
 }
 
@@ -598,4 +638,5 @@ export function resetReportingForTests(): void {
 	dropped.rateLimited = 0
 	runCrashed = false
 	runHadIssue = false
+	sessionRun = false
 }

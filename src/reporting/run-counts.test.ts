@@ -7,6 +7,7 @@ import {
 	readFileSync,
 	rmSync,
 	statSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -136,13 +137,21 @@ describe("run counts", () => {
 
 	it("gives a file to only one simultaneous take", () => {
 		const { dir } = fixture()
-		noteRunEnded(dir, "AccountA", { release: "1.2.3", channel: "release", outcome: "exited" }, NOW - HOUR_MS)
+		noteRunEnded(dir, "AccountA", { release: "1.2.3", channel: "release", outcome: "exited" }, NOW - 2 * HOUR_MS)
+		const original = join(dir, readdirSync(dir)[0])
+		const twoHoursAgo = new Date(NOW - 2 * HOUR_MS)
+		utimesSync(original, twoHoursAgo, twoHoursAgo)
+
 		const first = takeRunCounts(dir, "AccountA", NOW)
 		const second = takeRunCounts(dir, "AccountA", NOW)
 		expect(first.buckets).toHaveLength(1)
 		expect(second.buckets).toEqual([])
-		first.done(true)
-		second.done(true)
+
+		const abandoned = takeRunCounts(dir, "AccountA", NOW + 11 * 60 * 1000)
+		expect(abandoned.buckets).toEqual(first.buckets)
+		first.done(false)
+		second.done(false)
+		abandoned.done(true)
 	})
 
 	it("ignores invalid files and never returns their extra fields", () => {

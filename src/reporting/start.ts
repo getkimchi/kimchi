@@ -4,6 +4,7 @@ import { defaultAgentDir } from "../agent-dir.js"
 import { classifyVersion } from "../extensions/build-info.js"
 import { readE2eSeam } from "../extensions/e2e-seam.js"
 import { getOrgPolicyStatus } from "../org-policy.js"
+import { startConsoleLineCapture } from "./console-lines.js"
 import { type CrashInteractiveModeClass, installCrashHooks } from "./crash-hooks.js"
 import { SENTRY_DSN } from "./dsn.js"
 import { createReportingGate } from "./gate.js"
@@ -51,6 +52,7 @@ export function startReporting(options: {
 			disableReporting()
 			return
 		}
+		startConsoleLineCapture()
 		initReporting({
 			gate: createReportingGate({ clientName: options.clientName }),
 			facts: () => {

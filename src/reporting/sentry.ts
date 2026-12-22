@@ -12,6 +12,7 @@ import {
 import { ServerRuntimeClient } from "@sentry/core/server"
 import { cleanErrorCode, cleanErrorType, cleanReportFrame, frameInApp } from "./error-facts.js"
 import { isFixedErrorMessage } from "./fixed-messages.js"
+import { type ConsoleLogLevel, cleanUnmatchedLogLineCount, isRenderedLogText } from "./log-texts.js"
 import {
 	type Channel,
 	cleanClientName,
@@ -164,7 +165,8 @@ function sentryOsName(os: string): string {
 }
 
 function eventContexts(record: ProblemRecord): NonNullable<Event["contexts"]> | undefined {
-	if (record.facts === undefined && record.session === undefined) return undefined
+	if (record.facts === undefined && record.session === undefined && record.unmatchedLogLines === undefined)
+		return undefined
 	const system = record.facts?.system
 	const contexts: NonNullable<Event["contexts"]> = {}
 	if (record.facts !== undefined) {
@@ -198,12 +200,20 @@ function eventContexts(record: ProblemRecord): NonNullable<Event["contexts"]> | 
 			...(system?.heapUsedMb !== undefined ? { heap_used_mb: system.heapUsedMb } : {}),
 			...(system?.terminalColumns !== undefined ? { terminal_columns: system.terminalColumns } : {}),
 			...(system?.terminalRows !== undefined ? { terminal_rows: system.terminalRows } : {}),
+			...(record.unmatchedLogLines !== undefined ? { unmatched_log_lines: record.unmatchedLogLines } : {}),
 		}
+	}
+	if (record.facts === undefined && record.unmatchedLogLines !== undefined) {
+		contexts.harness = { unmatched_log_lines: record.unmatchedLogLines }
 	}
 	if (record.session !== undefined) {
 		contexts.harness = { ...contexts.harness, ...sessionContext(record.session) }
 	}
 	return contexts
+}
+
+function sentryLogLevel(level: ConsoleLogLevel): "log" | "info" | "warning" | "error" | "debug" {
+	return level === "warn" ? "warning" : level
 }
 
 export function toEvent(record: ProblemRecord, extras: { organizationId?: string } = {}): Event {
@@ -213,6 +223,27 @@ export function toEvent(record: ProblemRecord, extras: { organizationId?: string
 	const error = record.error
 	const errorClass = error?.code !== undefined ? `${error.type} ${error.code}` : error?.type
 	const contexts = eventContexts(record)
+	const breadcrumbs: NonNullable<Event["breadcrumbs"]> = []
+	for (const step of record.trail ?? []) {
+		breadcrumbs.push({
+			timestamp: Date.parse(step.at) / 1000,
+			category: step.kind,
+			type: "default",
+			level: "info",
+			data: { ...step.values },
+		})
+	}
+	for (const line of record.logLines ?? []) {
+		breadcrumbs.push({
+			timestamp: Date.parse(line.at) / 1000,
+			category: "log",
+			type: "default",
+			level: sentryLogLevel(line.level),
+			message: line.text,
+			...(line.count !== undefined ? { data: { count: line.count } } : {}),
+		})
+	}
+	breadcrumbs.sort((left, right) => (left.timestamp ?? 0) - (right.timestamp ?? 0))
 	return {
 		platform: "node",
 		level: isUnhandledSite(record.site) ? "fatal" : "error",
@@ -220,17 +251,7 @@ export function toEvent(record: ProblemRecord, extras: { organizationId?: string
 		...(record.facts?.version !== undefined ? { release: record.facts.version } : {}),
 		...(contexts !== undefined ? { contexts } : {}),
 		...(organizationId !== undefined ? { user: { id: organizationId } } : {}),
-		...(record.trail !== undefined && record.trail.length > 0
-			? {
-					breadcrumbs: record.trail.map((step) => ({
-						timestamp: Date.parse(step.at) / 1000,
-						category: step.kind,
-						type: "default",
-						level: "info" as const,
-						data: { ...step.values },
-					})),
-				}
-			: {}),
+		...(breadcrumbs.length > 0 ? { breadcrumbs } : {}),
 		...(error === undefined
 			? { message: recordMessage(record) }
 			: {
@@ -437,6 +458,7 @@ const HARNESS_CONTEXT: ContextAllowList = {
 	heap_used_mb: cleanSystemContextFact("heapUsedMb"),
 	terminal_columns: cleanSystemContextFact("terminalColumns"),
 	terminal_rows: cleanSystemContextFact("terminalRows"),
+	unmatched_log_lines: cleanUnmatchedLogLineCount,
 	...Object.fromEntries(
 		Object.entries(HARNESS_SESSION_FACTS).map(([key, fact]) => [
 			key,
@@ -467,28 +489,52 @@ function cleanEventBreadcrumbs(value: unknown): NonNullable<Event["breadcrumbs"]
 	try {
 		if (!Array.isArray(value)) return undefined
 		const steps = []
-		for (const breadcrumb of value.slice(-50)) {
+		const logs: NonNullable<Event["breadcrumbs"]> = []
+		for (const breadcrumb of value.slice(-80)) {
 			try {
 				if (!isObject(breadcrumb) || typeof breadcrumb.timestamp !== "number") continue
 				if (!Number.isFinite(breadcrumb.timestamp)) continue
-				steps.push({
-					at: new Date(breadcrumb.timestamp * 1000).toISOString(),
-					kind: breadcrumb.category,
-					values: breadcrumb.data,
-				})
+				const at = new Date(breadcrumb.timestamp * 1000).toISOString()
+				if (breadcrumb.category === "log") {
+					if (!isRenderedLogText(breadcrumb.message)) continue
+					const level =
+						breadcrumb.level === "log" ||
+						breadcrumb.level === "info" ||
+						breadcrumb.level === "error" ||
+						breadcrumb.level === "debug"
+							? breadcrumb.level
+							: breadcrumb.level === "warning"
+								? "warning"
+								: undefined
+					if (level === undefined) continue
+					const count = isObject(breadcrumb.data) ? breadcrumb.data.count : undefined
+					if (count !== undefined && cleanUnmatchedLogLineCount(count) === undefined) continue
+					logs.push({
+						timestamp: breadcrumb.timestamp,
+						category: "log",
+						type: "default",
+						level,
+						message: breadcrumb.message,
+						...(count !== undefined ? { data: { count } } : {}),
+					})
+					continue
+				}
+				steps.push({ at, kind: breadcrumb.category, values: breadcrumb.data })
 			} catch {
 				// One malformed breadcrumb does not affect the others.
 			}
 		}
 		const trail = cleanTrail(steps)
-		if (trail === undefined || trail.length === 0) return undefined
-		return trail.map((step) => ({
+		const cleaned: NonNullable<Event["breadcrumbs"]> = (trail ?? []).map((step) => ({
 			timestamp: Date.parse(step.at) / 1000,
 			category: step.kind,
 			type: "default",
 			level: "info",
 			data: { ...step.values },
 		}))
+		cleaned.push(...logs.slice(-30))
+		cleaned.sort((left, right) => (left.timestamp ?? 0) - (right.timestamp ?? 0))
+		return cleaned.length > 0 ? cleaned : undefined
 	} catch {
 		return undefined
 	}
@@ -626,11 +672,15 @@ type RunAggregate = AggregationCounts & { did?: string }
 interface RequestOutcome {
 	complete: boolean
 	succeeded: boolean
+	runCounts: boolean
+	done: Promise<void>
+	finish(): void
 }
 
 interface InFlightRequest {
 	controller: AbortController
 	deadline: number
+	runCounts: boolean
 	timer?: NodeJS.Timeout
 	done: Promise<void>
 	finish(): void
@@ -641,22 +691,30 @@ const REQUEST_TIMEOUT_MS = 30_000
 export function createSentryDestination(options: SentryDestinationOptions): SentryDestination {
 	let outcomes: RequestOutcome[] = []
 	const inFlight = new Set<InFlightRequest>()
+	const countOutcomeCollectors = new Set<RequestOutcome[]>()
 	let flushDeadline: number | undefined
 
 	function armRequest(request: InFlightRequest): void {
 		if (request.timer !== undefined) clearTimeout(request.timer)
-		const deadline = flushDeadline === undefined ? request.deadline : Math.min(request.deadline, flushDeadline)
+		const deadline =
+			request.runCounts || flushDeadline === undefined ? request.deadline : Math.min(request.deadline, flushDeadline)
 		request.timer = setTimeout(() => request.controller.abort(), Math.max(0, deadline - Date.now()))
 		request.timer.unref()
 	}
 
-	function beginRequest(): InFlightRequest {
+	function beginRequest(runCounts: boolean): InFlightRequest {
 		const controller = new AbortController()
 		let finish!: () => void
 		const done = new Promise<void>((resolve) => {
 			finish = resolve
 		})
-		const request: InFlightRequest = { controller, deadline: Date.now() + REQUEST_TIMEOUT_MS, done, finish }
+		const request: InFlightRequest = {
+			controller,
+			deadline: Date.now() + REQUEST_TIMEOUT_MS,
+			runCounts,
+			done,
+			finish,
+		}
 		inFlight.add(request)
 		armRequest(request)
 		return request
@@ -668,67 +726,93 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 		request.finish()
 	}
 
-	function abortInFlight(): void {
-		for (const request of inFlight) request.controller.abort()
+	function reportRequests(): InFlightRequest[] {
+		return [...inFlight].filter((request) => !request.runCounts)
+	}
+
+	function abortReports(): void {
+		for (const request of reportRequests()) request.controller.abort()
 	}
 
 	try {
-		const client = new ServerRuntimeClient({
-			dsn: options.dsn,
-			release: options.release,
-			environment: options.environment,
-			_metadata: { sdk: SENTRY_SDK },
-			integrations: [],
-			sendClientReports: false,
-			// Reports carry only our allowlisted fields, never SDK-collected user information.
-			dataCollection: { userInfo: false },
-			maxBreadcrumbs: 0,
-			beforeSend: (event) => {
-				const cleaned = scrubEvent(event)
-				return cleaned === null ? null : { ...cleaned, type: event.type }
-			},
-			beforeSendLog: scrubLog,
-			stackParser: () => [],
-			transport: (transportOptions) =>
-				createTransport(transportOptions, async (request): Promise<TransportMakeRequestResponse> => {
-					const outcome: RequestOutcome = { complete: false, succeeded: false }
-					outcomes.push(outcome)
-					const active = beginRequest()
-					try {
-						if (!options.canSend()) return {}
-						if (options.sinkPath !== undefined) {
-							const body = typeof request.body === "string" ? request.body : new TextDecoder().decode(request.body)
-							appendFileSync(options.sinkPath, `${JSON.stringify({ body })}\n`, { mode: 0o600 })
-							outcome.succeeded = true
-							return { statusCode: 200 }
-						}
-						const response = await globalThis.fetch(transportOptions.url, {
-							method: "POST",
-							headers: transportOptions.headers,
-							body: typeof request.body === "string" ? request.body : new TextDecoder().decode(request.body),
-							signal: active.controller.signal,
+		const createClient = (runCounts: boolean) =>
+			new ServerRuntimeClient({
+				dsn: options.dsn,
+				release: options.release,
+				environment: options.environment,
+				_metadata: { sdk: SENTRY_SDK },
+				integrations: [],
+				sendClientReports: false,
+				// Reports carry only our allowlisted fields, never SDK-collected user information.
+				dataCollection: { userInfo: false },
+				maxBreadcrumbs: 0,
+				beforeSend: (event) => {
+					const cleaned = scrubEvent(event)
+					return cleaned === null ? null : { ...cleaned, type: event.type }
+				},
+				beforeSendLog: scrubLog,
+				stackParser: () => [],
+				transport: (transportOptions) =>
+					createTransport(transportOptions, async (request): Promise<TransportMakeRequestResponse> => {
+						let finish!: () => void
+						const done = new Promise<void>((resolve) => {
+							finish = resolve
 						})
-						outcome.succeeded = response.status >= 200 && response.status < 300
-						return {
-							statusCode: response.status,
-							headers: {
-								"x-sentry-rate-limits": response.headers.get("x-sentry-rate-limits"),
-								"retry-after": response.headers.get("retry-after"),
-							},
+						const outcome: RequestOutcome = {
+							complete: false,
+							succeeded: false,
+							runCounts,
+							done,
+							finish,
 						}
-					} catch {
-						return {}
-					} finally {
-						outcome.complete = true
-						endRequest(active)
-					}
-				}),
-		})
+						outcomes.push(outcome)
+						if (runCounts) {
+							for (const collector of countOutcomeCollectors) collector.push(outcome)
+						}
+						const active = beginRequest(runCounts)
+						try {
+							if (!options.canSend()) return {}
+							if (options.sinkPath !== undefined) {
+								const body = typeof request.body === "string" ? request.body : new TextDecoder().decode(request.body)
+								appendFileSync(options.sinkPath, `${JSON.stringify({ body })}\n`, { mode: 0o600 })
+								outcome.succeeded = true
+								return { statusCode: 200 }
+							}
+							const response = await globalThis.fetch(transportOptions.url, {
+								method: "POST",
+								headers: transportOptions.headers,
+								body: typeof request.body === "string" ? request.body : new TextDecoder().decode(request.body),
+								signal: active.controller.signal,
+							})
+							outcome.succeeded = response.status >= 200 && response.status < 300
+							return {
+								statusCode: response.status,
+								headers: {
+									"x-sentry-rate-limits": response.headers.get("x-sentry-rate-limits"),
+									"retry-after": response.headers.get("retry-after"),
+								},
+							}
+						} catch {
+							return {}
+						} finally {
+							outcome.complete = true
+							endRequest(active)
+							outcome.finish()
+						}
+					}),
+			})
+		const client = createClient(false)
+		const runCountClient = createClient(true)
 		const scope = new Scope()
 		scope.setClient(client)
 		client.init()
+		runCountClient.init()
 		return {
-			sendRunCounts(buckets) {
+			async sendRunCounts(buckets) {
+				const requests: RequestOutcome[] = []
+				let groupsSent = 0
+				let captureFailed = false
+				countOutcomeCollectors.add(requests)
 				try {
 					let organizationId: string | undefined
 					try {
@@ -771,16 +855,27 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 					}
 					for (const group of groups.values()) {
 						try {
-							client.sendSession({
+							runCountClient.sendSession({
 								attrs: { release: group.release, environment: group.environment },
 								aggregates: group.aggregates,
 							})
+							groupsSent++
 						} catch {
-							// A failed session group does not affect the other groups.
+							captureFailed = true
 						}
 					}
+					if (groupsSent === 0) return !captureFailed
+					await Promise.resolve(runCountClient.flush(REQUEST_TIMEOUT_MS)).catch(() => false)
+					await Promise.allSettled(requests.map((request) => request.done))
+					return (
+						!captureFailed &&
+						requests.length === groupsSent &&
+						requests.every((request) => request.complete && request.succeeded)
+					)
 				} catch {
-					// A failed session capture does not affect the observed run.
+					return false
+				} finally {
+					countOutcomeCollectors.delete(requests)
 				}
 			},
 			send(record) {
@@ -805,24 +900,30 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 			async flush(timeoutMs) {
 				const budget = Math.max(0, timeoutMs)
 				flushDeadline = Date.now() + budget
-				for (const request of inFlight) armRequest(request)
+				for (const request of reportRequests()) armRequest(request)
 				let timer: NodeJS.Timeout | undefined
 				const expired = new Promise<false>((resolve) => {
 					timer = setTimeout(() => {
-						abortInFlight()
+						abortReports()
 						resolve(false)
 					}, budget)
 					timer.unref()
 				})
 				try {
 					const flushed = await Promise.race([Promise.resolve(client.flush(budget)).catch(() => false), expired])
-					if (!flushed || inFlight.size > 0) abortInFlight()
-					if (inFlight.size > 0) {
-						await Promise.race([Promise.allSettled([...inFlight].map((request) => request.done)), expired])
+					if (!flushed || reportRequests().length > 0) abortReports()
+					if (reportRequests().length > 0) {
+						await Promise.race([Promise.allSettled(reportRequests().map((request) => request.done)), expired])
 					}
-					return flushed && outcomes.every((outcome) => outcome.complete && outcome.succeeded) && inFlight.size === 0
+					return (
+						flushed &&
+						outcomes
+							.filter((outcome) => !outcome.runCounts)
+							.every((outcome) => outcome.complete && outcome.succeeded) &&
+						reportRequests().length === 0
+					)
 				} catch {
-					abortInFlight()
+					abortReports()
 					return false
 				} finally {
 					if (timer !== undefined) clearTimeout(timer)

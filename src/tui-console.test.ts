@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { getAgentDir } from "@earendil-works/pi-coding-agent"
 import { ProcessTerminal } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest"
+import { rememberedConsoleLines, startConsoleLineCapture, stopConsoleLineCapture } from "./reporting/console-lines.js"
 import { installTuiConsoleLogging } from "./tui-console.js"
 
 const getAgentDirProbe = vi.hoisted(() => ({
@@ -49,6 +50,7 @@ describe("TUI console logging", () => {
 	})
 
 	afterEach(() => {
+		stopConsoleLineCapture()
 		restore?.()
 		globalThis.console = originalConsole
 		vi.restoreAllMocks()
@@ -181,6 +183,22 @@ describe("TUI console logging", () => {
 		console.log("after reinstall")
 		expect(getAgentDirProbe.calls).toBe(2)
 		terminal.stop()
+	})
+
+	it("remembers both process and replaced console lines with their own levels", () => {
+		vi.spyOn(console, "info").mockImplementation(() => {})
+		startConsoleLineCapture()
+		console.info("process value %s", "one")
+		const terminal = new ProcessTerminal()
+		terminal.start(vi.fn(), vi.fn())
+		console.error("terminal value %s", "two")
+		terminal.stop()
+
+		expect(rememberedConsoleLines()).toEqual([
+			{ at: expect.any(Number), level: "info", text: "process value one" },
+			{ at: expect.any(Number), level: "error", text: "terminal value two" },
+		])
+		expect(readFileSync(join(directory, "logs", "tui.log"), "utf8")).toContain("terminal value two")
 	})
 
 	it("replaces a full log and bounds an oversized diagnostic", () => {
