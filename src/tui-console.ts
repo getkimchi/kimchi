@@ -4,19 +4,23 @@ import { dirname, join } from "node:path"
 import { Writable } from "node:stream"
 import { getAgentDir } from "@earendil-works/pi-coding-agent"
 import { ProcessTerminal } from "@earendil-works/pi-tui"
+import { IS_ACP_MODE } from "./modes/acp/state.js"
 import { instrumentConsoleLines } from "./reporting/console-lines.js"
 
 const MAX_LOG_BYTES = 1024 * 1024
 let uninstall: (() => void) | undefined
-// Resolved once per installation; getAgentDir() is not safe to call per line
+// Resolved once per file per installation; getAgentDir() is not safe to call per line
 // (any log emitted from its own dependencies would feed back into this file).
-let logPath: string | undefined
+const logPaths = new Map<string, string>()
 let writingDiagnostic = false
 
-function writeDiagnostic(chunk: Buffer): void {
+function writeDiagnostic(chunk: Buffer, fileName: string): void {
 	try {
-		logPath ??= join(getAgentDir(), "logs", "tui.log")
-		const path = logPath
+		let path = logPaths.get(fileName)
+		if (!path) {
+			path = join(getAgentDir(), "logs", fileName)
+			logPaths.set(fileName, path)
+		}
 		const data = Buffer.concat([Buffer.from(`${new Date().toISOString()} ${process.pid} `), chunk]).subarray(
 			-MAX_LOG_BYTES,
 		)
@@ -41,6 +45,25 @@ function writeDiagnostic(chunk: Buffer): void {
 	}
 }
 
+/**
+ * Log a Kimchi notice to tui.log while TUI logging is installed, to acp.log and
+ * stderr in ACP mode, or to stderr elsewhere, without drawing over the terminal.
+ */
+export function logTuiNotice(message: string): void {
+	try {
+		if (uninstall) {
+			writeDiagnostic(Buffer.from(`kimchi: ${message}\n`), "tui.log")
+			return
+		}
+		if (IS_ACP_MODE) {
+			writeDiagnostic(Buffer.from(`kimchi: ${message}\n`), "acp.log")
+		}
+		console.warn(`kimchi: ${message}`)
+	} catch {
+		// Notices are diagnostic only and must never interrupt their caller.
+	}
+}
+
 /** Keep third-party console output off the screen only while Pi owns the terminal. */
 export function installTuiConsoleLogging(): () => void {
 	if (uninstall) return uninstall
@@ -52,7 +75,7 @@ export function installTuiConsoleLogging(): () => void {
 		write(chunk: Buffer, _encoding, callback) {
 			writingDiagnostic = true
 			try {
-				writeDiagnostic(chunk)
+				writeDiagnostic(chunk, "tui.log")
 			} finally {
 				writingDiagnostic = false
 			}
@@ -103,7 +126,7 @@ export function installTuiConsoleLogging(): () => void {
 		if (previousConsole) globalThis.console = previousConsole
 		active.clear()
 		sink.end()
-		logPath = undefined
+		logPaths.clear()
 		uninstall = undefined
 	}
 	return uninstall

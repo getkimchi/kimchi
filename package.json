@@ -8,7 +8,6 @@
 		"kimchi": "src/entry.ts"
 	},
 	"scripts": {
-		"preinstall": "npx only-allow pnpm",
 		"clean": "rm -rf dist",
 		"build": "tsc --noEmit && node scripts/copy-resources.js --dev",
 		"build:proxy-helper": "node scripts/build-proxy-helper.js",
@@ -71,7 +70,7 @@
 		"@earendil-works/pi-codemode": "1.6.0",
 		"@earendil-works/pi-coding-agent": "1.6.0",
 		"@earendil-works/pi-tui": "1.6.0",
-		"@getkimchi/kimchi-bridge": "github:getkimchi/kimchi-bridge#09f8274ebf89ce9d68cad6d2b30caa30e73323ab",
+		"@getkimchi/kimchi-bridge": "github:getkimchi/kimchi-bridge#b78e4569572b05a569107b039b5ad8afea4be7ac",
 		"@hyzyla/pdfium": "^3.0.0",
 		"@kimchi-dev/kimchi-workflows": "0.0.13",
 		"@modelcontextprotocol/client": "2.3.1",

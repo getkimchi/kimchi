@@ -680,7 +680,7 @@ describe("modelSwitchExtension", () => {
 			)
 			// Guard is active → revert was called
 			expect(setModel).toHaveBeenCalledWith(expect.objectContaining({ id: "kimi-k2.6" }))
-			expect(notify).toHaveBeenCalledWith("Model switch cancelled.", "info")
+			expect(notify).not.toHaveBeenCalled()
 		})
 
 		it("after reset, model_select guard is skipped when suppressModelSelectGuard is set via set_model", async () => {
@@ -1581,6 +1581,14 @@ describe("modelSwitchExtension", () => {
 			}
 		})
 
+		it("stays silent when the image-stripping offer is dismissed", async () => {
+			const { setModel, notify } = await runRestoredVisionSwitch()
+
+			expect(setModel).toHaveBeenCalledOnce()
+			expect(stripSessionImages).not.toHaveBeenCalled()
+			expect(notify).not.toHaveBeenCalled()
+		})
+
 		it("offers to strip restored images before completing a text-only switch", async () => {
 			const { setModel } = await runRestoredVisionSwitch("Strip images and switch")
 
@@ -1613,15 +1621,19 @@ describe("modelSwitchExtension", () => {
 			expect(stripSessionImages).not.toHaveBeenCalled()
 			expect(setModel).toHaveBeenCalledOnce()
 			expect(setModel).toHaveBeenCalledWith(expect.objectContaining({ id: "kimi-k2.6" }))
-			expect(notify).toHaveBeenCalledWith(expect.stringContaining("previous model remains active"), "info")
+			expect(notify).not.toHaveBeenCalled()
 		})
 
 		it("does not retry the target when image stripping has a blocking failure", async () => {
 			vi.mocked(stripSessionImages).mockResolvedValue({ status: "no-vision-model" })
 
-			const { setModel } = await runRestoredVisionSwitch("Strip images and switch")
+			const { setModel, notify } = await runRestoredVisionSwitch("Strip images and switch")
 
 			expect(notifyStripSessionImagesResult).toHaveBeenCalledOnce()
+			expect(notify).toHaveBeenCalledExactlyOnceWith(
+				"Model switch cancelled; the previous model remains active.",
+				"info",
+			)
 			expect(setModel).toHaveBeenCalledOnce()
 			expect(setModel).toHaveBeenCalledWith(expect.objectContaining({ id: "kimi-k2.6" }))
 		})
@@ -1649,7 +1661,7 @@ describe("modelSwitchExtension", () => {
 			expect(select).toHaveBeenCalledTimes(2)
 			expect(stripSessionImages).not.toHaveBeenCalled()
 			expect(setModel).toHaveBeenCalledOnce()
-			expect(notify).toHaveBeenCalledWith(expect.stringContaining("previous model remains active"), "info")
+			expect(notify).not.toHaveBeenCalled()
 		})
 
 		it("does not strip or switch when compaction remains too large", async () => {

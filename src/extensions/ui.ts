@@ -8,7 +8,7 @@ import type { Component, TUI } from "@earendil-works/pi-tui"
 import { isKeyRelease, Key, matchesKey } from "@earendil-works/pi-tui"
 import { RST_FG, resolvedAccentFg } from "../ansi.js"
 import { PromptEditor } from "../components/editor.js"
-import { LogoHeader } from "../components/logo.js"
+import { LOGO_SNOW_INTERVAL_MS, LogoHeader } from "../components/logo.js"
 import {
 	buildControlsLineSegments,
 	buildScriptPayload,
@@ -428,6 +428,7 @@ export default function uiExtension(pi: ExtensionAPI) {
 	let linesAdded = 0
 	let linesRemoved = 0
 	let workedForTimer: ReturnType<typeof setTimeout> | undefined
+	const shownSkipNotices = new Set<string>()
 
 	const refresh = (status: "idle" | "generating") => {
 		if (!currentCtx?.hasUI || !scriptStatusLine || !scriptTui || !scriptCmd) return
@@ -446,6 +447,7 @@ export default function uiExtension(pi: ExtensionAPI) {
 	}
 
 	pi.on("session_start", (_event, ctx) => {
+		shownSkipNotices.clear()
 		setSessionModeOnboardingStatusLineSuppressed(false)
 		workingIndicatorHolds.clear()
 		workedForMessageHolds.clear()
@@ -472,10 +474,35 @@ export default function uiExtension(pi: ExtensionAPI) {
 				getRightColumnNotice: getCommunityTierHeaderNotice,
 				getPromo: (theme) => getHeaderPromo((s) => theme.fg("accent", s)),
 			})
+			// Christmas snowfall: while the season (or the forced mode) lasts,
+			// advance the header animation — the pompom twinkle and drifting
+			// snow. Same cadence family as the todo strip spinner; cleared with
+			// the header. The timer stops itself once the season observably
+			// ends so a post-Christmas session doesn't keep ticking forever.
+			// Known limitation: the season is evaluated at header mount — a
+			// session started before Dec 1 stays snow-less until restart (the
+			// alternative is a months-long idle render loop for pre-season
+			// sessions, which costs more than the midnight moment is worth).
+			let snowTimer: ReturnType<typeof setInterval> | undefined
+			if (logo.isChristmas()) {
+				snowTimer = setInterval(() => {
+					const stillChristmas = logo.tick()
+					tui.requestRender()
+					if (!stillChristmas && snowTimer !== undefined) {
+						clearInterval(snowTimer)
+						snowTimer = undefined
+					}
+				}, LOGO_SNOW_INTERVAL_MS)
+				snowTimer.unref?.()
+			}
 			const header: DisposableComponent = {
 				render: (w) => logo.render(w),
 				invalidate: () => logo.invalidate(),
 				dispose: () => {
+					if (snowTimer !== undefined) {
+						clearInterval(snowTimer)
+						snowTimer = undefined
+					}
 					if (headerTui === tui) headerTui = null
 					branchPoller.stop()
 				},
@@ -615,10 +642,15 @@ export default function uiExtension(pi: ExtensionAPI) {
 							if (next && !modelsAreEqual(next, current)) {
 								if (skipped.length > 0) {
 									const lines = skipped.map((s) => `  • ${s.model.id}: ${s.reason}`)
-									ctx.ui.notify(
-										`Skipped ${skipped.length} model${skipped.length > 1 ? "s" : ""}:\n${lines.join("\n")}\n\nUse /compact to unlock models blocked by context size, or /strip-images for models without vision support.`,
-										"info",
-									)
+									const notice = `Skipped ${skipped.length} model${skipped.length > 1 ? "s" : ""}:\n${lines.join("\n")}\n\nUse /compact to unlock models blocked by context size, or /strip-images for models without vision support.`
+									const noticeKey = skipped
+										.map(({ model }) => model.id)
+										.sort()
+										.join(",")
+									if (!shownSkipNotices.has(noticeKey)) {
+										shownSkipNotices.add(noticeKey)
+										ctx.ui.notify(notice, "info")
+									}
 								}
 								pi.setModel(next, { persist: true }).catch((err) => {
 									ctx.ui.notify(`Failed to cycle model: ${err instanceof Error ? err.message : String(err)}`, "warning")

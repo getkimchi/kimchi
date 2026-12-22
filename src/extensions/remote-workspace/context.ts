@@ -1,6 +1,7 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent"
 import { type BearerCredentials, resolveGatewayCredentials } from "../../auth/gateway-credentials.js"
 import { loadConfig } from "../../config.js"
+import { refFromModel } from "../../shared/model-ref.js"
 import { getPermissionMode } from "../permissions/mode-controller.js"
 import type { TeleportContext } from "../teleport/types.js"
 
@@ -26,5 +27,6 @@ export function buildContext(ctx: ExtensionCommandContext): TeleportContext {
 		sessionFile: ctx.sessionManager.getSessionFile(),
 		getContextUsage: () => ctx.getContextUsage(),
 		getPermissionMode: () => getPermissionMode(ctx.sessionManager.getSessionId())?.mode,
+		getModel: () => (ctx.model ? refFromModel(ctx.model) : undefined),
 	}
 }

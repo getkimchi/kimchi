@@ -108,6 +108,33 @@ async function startFakeFactoriesApi() {
 			if (req.method === "GET" && url.pathname === `${prefix}/factory-runs/${otherRun.id}`) {
 				return reply(200, {
 					...otherRun,
+					parentRunId: waitingRun.id,
+					parentFactoryAlias: "testOrg",
+					targetRepository: "api",
+					coordinatorRole: "FACTORY_COORDINATOR_ROLE_FLOW_RUN",
+					retriesRemaining: 2,
+					supervisor: { mode: "FACTORY_SUPERVISOR_MODE_WATCHING", status: "Active check" },
+					issue: { ...otherRun.issue, uri: "https://linear.app/testorg/issue/TASK-3" },
+					attention: { action: "FACTORY_ATTENTION_ACTION_ANSWER", reason: "Decline or approve repo request." },
+					requests: [
+						{
+							id: "00000000-0000-4000-8000-000000000055",
+							requestingRunId: otherRun.id,
+							repository: "web-app",
+							operation: "FACTORY_REQUEST_OPERATION_ADD",
+							reason: "Needs client package.",
+							allowedResponses: ["FACTORY_REQUEST_RESPONSE_DECLINE"],
+						},
+					],
+					coordinationEvents: [
+						{
+							sequence: "1",
+							occurTime: "2030-01-02T00:00:00Z",
+							actor: "api",
+							eventKind: "FACTORY_COORDINATION_EVENT_KIND_REQUEST_REPO",
+							summary: "Requested web-app.",
+						},
+					],
 					stageProgress: [{ stage: "scan", state: "FACTORY_STAGE_STATE_RUNNING" }],
 				})
 			}
@@ -154,6 +181,57 @@ async function startFakeFactoriesApi() {
 					answeredBy: "reviewer",
 					answerTime: "2030-01-02T03:04:05Z",
 					note: "fix tests",
+				})
+			}
+			if (req.method === "GET" && url.pathname === `${prefix}/factory-snapshot`) {
+				return reply(200, {
+					revision: "rev-snap-1",
+					stale: false,
+					factories: [
+						{
+							alias: "testOrg",
+							definition: {
+								name: "Test Org Factory",
+								providers: { lin: { type: "linear" } },
+								repositories: { api: {}, "web-app": {} },
+								pipelines: { ship: {} },
+								automations: {
+									route: { enabled: true, triggers: [{ provider: "lin", filter: { projects: ["ENG"] } }] },
+								},
+							},
+						},
+					],
+				})
+			}
+			if (req.method === "GET" && url.pathname === `${prefix}/factory-activity`) {
+				return reply(200, {
+					factories: [
+						{
+							factoryAlias: "testOrg",
+							latestActivityTime: "2030-01-02T00:00:00Z",
+							counts: { needsAttention: 1, running: 1, waiting: 0, done: 10 },
+						},
+					],
+				})
+			}
+			if (req.method === "GET" && url.pathname === `${prefix}/factory-runtime-config`) {
+				return reply(200, {
+					revision: "2",
+					trackerCredentialsConfigured: true,
+					ticketWritesPermitted: true,
+					settings: {
+						repositoryScope: "FACTORY_COORDINATOR_SCOPE_ORGANIZATION",
+						coordinatorModel: "coord-default",
+						watchdogModel: "watch-default",
+						writeToTickets: true,
+						documentationSources: [],
+					},
+				})
+			}
+			if (req.method === "POST" && url.pathname === `${prefix}/factory-runs/${otherRun.id}:answerCoordination`) {
+				return reply(200, {
+					response: "FACTORY_REQUEST_RESPONSE_DECLINE",
+					answerTime: "2030-01-02T04:05:06Z",
 				})
 			}
 
@@ -203,7 +281,7 @@ test("switch factory workflows in place, review an approval and confirm a declin
 				expect(viewText(terminal)).toContain("◇ handoff")
 				terminal.keyPress("j")
 				await waitForText(terminal, "Current · running", { full: false })
-				expect(viewText(terminal)).toContain("index  /  TASK-3")
+				expect(viewText(terminal)).toContain("index · api  /  TASK-3")
 				expect(viewText(terminal)).toContain("upload")
 				expect(viewText(terminal)).not.toContain("sign-off")
 				terminal.keyPress("k")
@@ -211,6 +289,22 @@ test("switch factory workflows in place, review an approval and confirm a declin
 				terminal.keyLeft()
 				await waitForText(terminal, "[h] History", { full: false })
 				trace.step("full flow stays open across two run switches and returns to the selected run")
+				terminal.keyPress("\t")
+				await waitForText(terminal, "Current · needs approval", { full: false })
+				terminal.keyPress("\t")
+				await waitForText(terminal, "Linear ENG", { full: false })
+				expect(viewText(terminal)).toContain("scope: organization")
+				terminal.keyPress("\t")
+				await waitForText(terminal, "[h] History", { full: false })
+				terminal.keyPress("j")
+				await waitForText(terminal, "[d] Decline repo", { full: false })
+				expect(viewText(terminal)).not.toContain("[a] Approve repo")
+				terminal.keyPress("d")
+				await waitForText(terminal, "Decline repo web-app?")
+				terminal.keyPress("y")
+				await waitForText(terminal, "Recorded decline", { full: false })
+				terminal.keyPress("k")
+				await waitForText(terminal, "[h] History", { full: false })
 				terminal.keyPress("h")
 				await waitForText(terminal, "Approval requested.", { full: false })
 				terminal.keyEscape()
@@ -253,6 +347,12 @@ test("switch factory workflows in place, review an approval and confirm a declin
 					approvalId: "test-visit",
 					decision: "FACTORY_APPROVAL_DECISION_DECLINE",
 					note: "fix tests",
+				})
+				const coordCalls = api.calls.filter((c) => c.method === "POST" && c.path.includes(":answerCoordination"))
+				expect(coordCalls).toHaveLength(1)
+				expect(coordCalls[0]?.body).toEqual({
+					requestId: "00000000-0000-4000-8000-000000000055",
+					response: "FACTORY_REQUEST_RESPONSE_DECLINE",
 				})
 				expect(chatRequests(fixture)).toHaveLength(0)
 			},

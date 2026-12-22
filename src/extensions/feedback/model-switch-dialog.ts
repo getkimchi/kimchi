@@ -2,8 +2,8 @@ import type { ExtensionContext, KeybindingsManager, Theme } from "@earendil-work
 import type { EditorTheme, TUI } from "@earendil-works/pi-tui"
 import { Container, Key, matchesKey } from "@earendil-works/pi-tui"
 import { createModalChrome } from "../../components/modal-chrome.js"
-import { MAX_REASON_LENGTH } from "./dialog.js"
 import { FeedbackEditor } from "./editor.js"
+import { MAX_REASON_LENGTH } from "./rating-reasons.js"
 
 export interface ModelSwitchResult {
 	reason: string
@@ -56,9 +56,8 @@ export class ModelSwitchComponent extends Container {
 	}
 
 	private submit(): void {
-		// Clamped for the same reason as the rating dialog: the editor accepts
-		// bracketed paste, so an unbounded reason would otherwise reach the
-		// transcript and telemetry verbatim.
+		// The editor accepts bracketed paste, so an unbounded reason would
+		// otherwise reach the transcript and telemetry verbatim.
 		const text = this.editor.getText().trim().slice(0, MAX_REASON_LENGTH)
 		this.done({ reason: text })
 	}

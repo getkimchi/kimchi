@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Theme } from "@earendil-works/pi-coding-agent"
@@ -286,6 +286,29 @@ describe("session-mode onboarding persistence", () => {
 
 		expect(harness.ui.setWidget).not.toHaveBeenCalled()
 		expect(existsSync(configPath)).toBe(false)
+	})
+
+	it("logs an initial state-save failure and still mounts the picker", async () => {
+		const blockedPath = join(tempDir, "blocked")
+		writeFileSync(blockedPath, "not a directory")
+		configPath = join(blockedPath, "config.json")
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
+		const harness = createExtensionHarness()
+		sessionModeOnboardingExtension({ launchContext: launch([]), configPath, now })(
+			harness.api as unknown as Parameters<ReturnType<typeof sessionModeOnboardingExtension>>[0],
+		)
+
+		await harness.start()
+
+		expect(harness.ui.notify).not.toHaveBeenCalledWith(
+			expect.stringContaining("Could not save session mode onboarding state"),
+			"warning",
+		)
+		expect(warning).toHaveBeenCalledWith(
+			expect.stringMatching(/^kimchi: could not save session mode onboarding state: /),
+		)
+		expect(harness.ui.setWidget).toHaveBeenCalled()
+		warning.mockRestore()
 	})
 
 	it("extension mounts the picker and records Default selection", async () => {

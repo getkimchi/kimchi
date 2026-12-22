@@ -3,10 +3,10 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "@earendil-works/pi-coding-agent"
 import type { McpConfig } from "pi-mcp-adapter/types"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createContext } from "../__mocks__/context.js"
 import { LEGACY_PROJECT_MCP_CONFIG } from "./config.js"
-import { resolveMcpProjectTrust } from "./project-trust.js"
+import { hasStoredMcpTrustDecline, resolveMcpProjectTrust } from "./project-trust.js"
 
 const USER_CONFIG: McpConfig = { mcpServers: { personal: { command: "personal-server" } } }
 const PROJECT_CONFIG: McpConfig = {
@@ -33,6 +33,27 @@ afterEach(() => rmSync(root, { recursive: true, force: true }))
 function context(overrides: Parameters<typeof createContext>[0] = {}) {
 	return createContext({ cwd, isProjectTrusted: () => true, ...overrides })
 }
+
+describe("stored MCP trust declines", () => {
+	it("returns true only for a stored decline", () => {
+		expect(hasStoredMcpTrustDecline(cwd, agentDir)).toBe(false)
+		new ProjectTrustStore(agentDir).set(cwd, true)
+		expect(hasStoredMcpTrustDecline(cwd, agentDir)).toBe(false)
+		new ProjectTrustStore(agentDir).set(cwd, false)
+		expect(hasStoredMcpTrustDecline(cwd, agentDir)).toBe(true)
+	})
+
+	it("fails closed to false when the trust store cannot be read", () => {
+		const get = vi.spyOn(ProjectTrustStore.prototype, "get").mockImplementation(() => {
+			throw new Error("store unavailable")
+		})
+		try {
+			expect(hasStoredMcpTrustDecline(cwd, agentDir)).toBe(false)
+		} finally {
+			get.mockRestore()
+		}
+	})
+})
 
 describe("MCP project trust", () => {
 	it("does not ask when project discovery has no effect", async () => {
@@ -77,7 +98,7 @@ describe("MCP project trust", () => {
 		expect(declined.ui.select).not.toHaveBeenCalled()
 
 		// A trusted session short-circuits through the trust-requiring scan
-		// (pi's own prompt already answered Trust) — the legacy servers load.
+		// (pi's own prompt already resolved to Trust) — the legacy servers load.
 		const trusted = context()
 		await expect(
 			resolveMcpProjectTrust(trusted, { projectConfig: PROJECT_CONFIG, userConfig: USER_CONFIG, agentDir }),

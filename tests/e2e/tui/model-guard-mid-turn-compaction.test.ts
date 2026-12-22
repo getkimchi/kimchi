@@ -4,8 +4,8 @@
  * A plain tool chain crosses the context-compaction threshold mid-run
  * (turn 2 reports usage above window − 16,384). model-guard compacts inside
  * the awaited turn_end handler via the inline adapter, so the SAME run
- * continues: the user sees the compaction notice, the remaining tool turns
- * run without another prompt, and the final answer is displayed. The next
+ * continues silently, the remaining tool turns run without another prompt,
+ * and the final answer is displayed. The next
  * request on the wire carries the summary marker instead of the old filler.
  *
  * This is the interactive twin of tests/smoke/print-mid-turn-compaction.test.ts:
@@ -14,7 +14,7 @@
  */
 
 import { expect, test } from "@microsoft/tui-test"
-import { INPUT_TIMEOUT_MS, STARTUP_TIMEOUT_MS, STREAM_TIMEOUT_MS, waitForText } from "./support/assertions.js"
+import { fullText, INPUT_TIMEOUT_MS, STARTUP_TIMEOUT_MS, STREAM_TIMEOUT_MS, waitForText } from "./support/assertions.js"
 import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 
 test.use(TUI_TEST_CONFIG)
@@ -103,9 +103,10 @@ test("a tool task compacts mid-run and finishes without another prompt", async (
 			await waitForText(terminal, "tui-turn", { timeoutMs: INPUT_TIMEOUT_MS })
 			trace.step("tool task submitted")
 
-			// Stage 3: the guard's compaction notice appears mid-run…
-			await waitForText(terminal, "Context compacted", { timeoutMs: STREAM_TIMEOUT_MS })
-			trace.step("compaction notice visible")
+			// Stage 3: compaction completes silently and the same run advances…
+			await waitForText(terminal, "tui-turn-three", { timeoutMs: STREAM_TIMEOUT_MS })
+			expect(fullText(terminal)).not.toContain("Context compacted")
+			trace.step("same run advances without a compaction notice")
 
 			// Stage 4: …and the SAME run finishes with the final answer — no
 			// second prompt, no manual "Continue to resume".

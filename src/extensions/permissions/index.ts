@@ -35,6 +35,7 @@ import * as ToolProfileManager from "../../shared/planning/tool-profile-manager.
 import { isCoordinatorReviewOrchestrationTool } from "../../shared/review-orchestration-tools.js"
 import { isReviewResultSubmissionToolName } from "../../shared/review-submissions.js"
 import { resolveBundledSkillsDir } from "../../shared/skill-discovery/resolve-skill-roots.js"
+import { logTuiNotice } from "../../tui-console.js"
 import { notifyUser } from "../../utils/notify-user.js"
 import { isInSandboxCluster } from "../../utils/sandbox.js"
 import {
@@ -736,7 +737,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		}
 	}
 
-	/** Emit health for a real classifier call, plus recovery and prompt notices. */
+	/** Emit health for a real classifier call, plus actionable setup notices. */
 	function reportClassifierHealth(
 		ctx: ExtensionContext,
 		outcome: BreakerOutcome,
@@ -755,21 +756,27 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				// missing) is an event only: the call was classified and the user
 				// can do nothing about it, so nothing is shown.
 				if (health.channel === PERMISSION_EVENTS.CLASSIFIER_UNAVAILABLE && promptAvailable) {
-					// The health line is for the prompt path only: without a
-					// prompt the call is blocked below, and that notice names the
-					// cause — sending both would warn twice for one call. A trip
-					// warns every time; failures the breaker ignores (bad output,
-					// no candidates, no API key) warn once per session.
-					if (tripped) {
-						reportClassifierNotice(ctx, health.message, "warning")
-					} else if (!classifierWarnings.has(health.notifyKey)) {
+					if (ctx.mode !== "tui") {
+						// A trip warns every time; failures the breaker ignores warn once per session.
+						if (tripped) {
+							reportClassifierNotice(ctx, health.message, "warning")
+						} else if (!classifierWarnings.has(health.notifyKey)) {
+							classifierWarnings.add(health.notifyKey)
+							reportClassifierNotice(ctx, health.message, "warning")
+						}
+					} else if (
+						// The prompt already explains other outages; only missing setup
+						// gets a separate notice, once per session, even on a breaker trip.
+						(health.payload.failureCode === "no_api_key" || health.payload.failureCode === "no_candidates") &&
+						!classifierWarnings.has(health.notifyKey)
+					) {
 						classifierWarnings.add(health.notifyKey)
 						reportClassifierNotice(ctx, health.message, "warning")
 					}
 				}
 			}
 		}
-		if (recovered) {
+		if (recovered && ctx.mode !== "tui") {
 			// A probe succeeded and closed the breaker — say so once.
 			reportClassifierNotice(ctx, CLASSIFIER_RECOVERED_NOTICE, "info")
 		}
@@ -1017,7 +1024,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 	function warnStickyOnce(ctx: ExtensionContext, message: string): void {
 		if (shownStickyWarnings.has(message)) return
 		shownStickyWarnings.add(message)
-		notifyUser(ctx, message, "warning")
+		notifyUser(ctx, message, ctx.hasUI ? "info" : "warning")
 	}
 
 	/** Human-readable name of the higher-precedence source that wins new sessions
@@ -1552,8 +1559,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 			// A failed self-heal leaves the stale recording in place — surfaced
 			// rather than degrading silently into the resync bug.
 			const message = `permissions: failed to self-heal a stale tool profile at session start (${error instanceof Error ? error.message : String(error)})`
-			if (ctx.hasUI) ctx.ui.notify(message, "warning")
-			else console.error(message)
+			logTuiNotice(message)
 		}
 
 		unregisterMainPolicy?.()
@@ -1989,7 +1995,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				} else {
 					ctx.ui.notify(
 						`Plan saved${planPath ? ` to ${planPath}` : ""}. Your organization's policy only allows plan mode — execution isn't available here.`,
-						"warning",
+						"info",
 					)
 				}
 				options.push(DECLINE)

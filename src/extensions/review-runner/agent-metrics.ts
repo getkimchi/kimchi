@@ -1,5 +1,7 @@
 import type { RunResult, ToolActivity } from "../agents/manager/agent-runner.js"
 import type { ModelUsage } from "../agents/manager/usage.js"
+import { reviewUsageWriterBucket } from "../review-panel/custom-lenses.js"
+import { isBuiltInReviewLensId } from "../review-panel/lenses.js"
 import type { ReviewWorktree } from "./types.js"
 
 export type ReviewModelUsage = ModelUsage
@@ -95,7 +97,7 @@ export function createReviewAgentMetric(options: {
 	return {
 		runId: options.runId,
 		sequence: options.sequence,
-		writer: options.writer,
+		writer: reviewUsageWriterBucket(options.writer, options.role === "lens" && !isBuiltInReviewLensId(options.writer)),
 		role: options.role,
 		worktreePath: options.worktree.path,
 		...(options.sessionId ? { sessionId: options.sessionId } : {}),

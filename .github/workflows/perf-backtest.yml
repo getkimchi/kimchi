@@ -23,13 +23,16 @@ on:
           - inline
         default: "worker"
         required: false
+      scenarios:
+        description: "Scenarios to measure: comma-separated names or group alias (standard, all, ledger). Leave empty to use the default (standard) or the deprecated gate_scenarios alias."
+        type: string
+        required: false
       gate_scenarios:
-        description: "Scenarios to measure: standard (four gate lanes) or ledger (heavy only)"
+        description: "Deprecated alias for scenarios (standard or ledger); ignored when scenarios is set"
         type: choice
         options:
           - standard
           - ledger
-        default: "standard"
         required: false
 
 permissions:
@@ -103,13 +106,39 @@ jobs:
       - name: Build binary
         run: pnpm run build:binary
 
+      - name: Resolve selected scenarios
+        id: scenario_selection
+        env:
+          SCENARIOS: ${{ inputs.scenarios }}
+          LEGACY_SCENARIOS: ${{ inputs.gate_scenarios }}
+        run: |
+          # gate_scenarios is the pre-rename alias (standard or ledger). The
+          # new input carries no default, so an empty value means it was not
+          # supplied and the alias may still speak for it; an explicit
+          # scenarios value always wins.
+          SELECTED="$SCENARIOS"
+          if [ -z "$SELECTED" ]; then
+            SELECTED="$LEGACY_SCENARIOS"
+          fi
+          if [ -z "$SELECTED" ]; then
+            SELECTED="standard"
+          fi
+          # Canonicalise through the parser before writing anything to the
+          # output file: an unknown scenario fails here, and the canonical
+          # form is a single newline-free line, so a crafted dispatch value
+          # cannot inject extra output keys.
+          RESOLVED="$(python3 -c 'import sys; sys.path.insert(0, "tools/perf"); import gate; print(",".join(gate.parse_scenarios(sys.argv[1])))' "$SELECTED")"
+          ADVISORY="$(python3 -c 'import sys; sys.path.insert(0, "tools/perf"); import gate; print("true" if "idle" in gate.parse_scenarios(sys.argv[1]) else "false")' "$RESOLVED")"
+          echo "scenarios=$RESOLVED" >> "$GITHUB_OUTPUT"
+          echo "advisory=$ADVISORY" >> "$GITHUB_OUTPUT"
+
       - name: Run perf gate
         env:
           # Dispatch inputs never interpolate into the run shell: an expansion inside a run block
           # is expanded by GitHub before bash parses it, so a crafted value breaks out of argv.
           REPS: ${{ inputs.reps }}
           CALIBRATE: ${{ inputs.calibrate }}
-          GATE_SCENARIOS: ${{ inputs.gate_scenarios == 'ledger' && 'ledger' || 'cold,session,resume,idle' }}
+          GATE_SCENARIOS: ${{ steps.scenario_selection.outputs.scenarios }}
           KIMCHI_PERF_SOURCE_SHA: ${{ matrix.entry.sha }}
           KIMCHI_PERF_HARNESS_SHA: ${{ github.sha }}
           KIMCHI_PERF_RECONCILE_MODE: ${{ matrix.entry.reconcile_mode }}
@@ -121,7 +150,7 @@ jobs:
           python3 tools/perf/gate.py --binary dist/bin/kimchi --out "$RUNNER_TEMP/perf-gate-runs" --expect-version "$VERSION" --reps "${REPS:-2}" --scenarios "$GATE_SCENARIOS" ${{ env.CALIBRATE == 'true' && '--calibrate' || '' }}
 
       - name: Advisory lanes
-        if: always() && inputs.gate_scenarios == 'standard'
+        if: always() && steps.scenario_selection.outputs.advisory == 'true'
         env:
           ADVISORY_REPS: ${{ inputs.reps }}
         run: |

@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process"
 import {
 	existsSync,
 	mkdirSync,
@@ -7,12 +8,13 @@ import {
 	realpathSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { PassThrough } from "node:stream"
-import { pathToFileURL } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import type {
 	AgentContext,
 	ContentChunk,
@@ -47,6 +49,7 @@ import {
 	type Theme,
 } from "@earendil-works/pi-coding-agent"
 import * as chokidar from "chokidar"
+import { lockSync } from "proper-lockfile"
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest"
 import { createContext } from "../../extensions/__mocks__/context.js"
 import { createExtensionApi } from "../../extensions/__mocks__/extension-api.js"
@@ -1221,6 +1224,18 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 			expect(meta?.sso_await).toBe(true)
 			expect(meta?.sso_select_org).toBe(true)
 			expect(meta?.sso_cancel).toBe(true)
+		})
+
+		it('advertises the projectTrust capability flag in _meta["kimchi.dev"]', async () => {
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(fake),
+			})
+
+			const response = await testAgent.initialize({ protocolVersion: 1 })
+			const meta = response.agentCapabilities?._meta?.["kimchi.dev"] as Record<string, unknown> | undefined
+			expect(meta?.projectTrust).toBe(true)
 		})
 
 		it("declares terminal auth method when client supports terminal capability", async () => {
@@ -18377,6 +18392,36 @@ describe("KimchiAcpAgent project trust writes and pin sweep", () => {
 		return { parent: parentFake, child: childFake }
 	}
 
+	it("keeps the process alive when the deferred trust notification reads a malformed store", () => {
+		const malformed = '{"/private/project": true, "secret-store-content":'
+		writeFileSync(join(agentDir, "trust.json"), malformed)
+		const tsxCli = fileURLToPath(new URL("../../../node_modules/tsx/dist/cli.mjs", import.meta.url))
+		const scriptPath = join(agentDir, "deferred-trust-repro.mts")
+		const serverUrl = new URL("./server.ts", import.meta.url).href
+		writeFileSync(
+			scriptPath,
+			`import { KimchiAcpAgent } from ${JSON.stringify(serverUrl)};
+const agent = new KimchiAcpAgent(
+	{ notify: async () => {}, request: async () => ({ outcome: "cancelled" }) },
+	{ extensionFactories: [], agentDir: ${JSON.stringify(agentDir)} },
+);
+Reflect.get(agent, "sessions").set("s1", { cwd: ${JSON.stringify(parentDir)}, hasSessionDecision: false });
+Reflect.get(agent, "scheduleProjectTrustUpdate").call(agent, "s1");
+setImmediate(() => {
+	process.stdout.write("alive");
+	process.exit(0);
+});`,
+		)
+
+		const child = spawnSync(process.execPath, [tsxCli, scriptPath], { encoding: "utf8", timeout: 20_000 })
+
+		expect(child.status, child.stderr).toBe(0)
+		expect(child.stdout).toBe("alive")
+		expect(child.stderr).toContain("trust.json")
+		expect(child.stderr).toContain("Repair or remove")
+		expect(child.stderr).not.toContain("secret-store-content")
+	}, 30_000)
+
 	it("creation applies a persisted trust decision to both gates", async () => {
 		new ProjectTrustStore(agentDir).set(parentDir, true)
 		const session = await defaultSessionFactory({ extensionFactories: [], agentDir })({
@@ -18415,7 +18460,7 @@ describe("KimchiAcpAgent project trust writes and pin sweep", () => {
 			decision: "trust",
 		})
 
-		expect(result).toMatchObject({ trusted: true })
+		expect(result).toEqual({ trusted: true, hasPersistedDecision: true, hasSessionDecision: true, blocked: [] })
 		expect(isProjectScopeAllowed(parentDir)).toBe(true)
 		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(true)
 		expect(new ProjectTrustStore(agentDir).getEntry(parentDir)?.decision).toBe(true)
@@ -18441,7 +18486,7 @@ describe("KimchiAcpAgent project trust writes and pin sweep", () => {
 
 		// its own fail-closed pin is nearer in the ancestor walk than the new
 		// grant and would otherwise keep shadowing it.
-		expect(result).toMatchObject({ trusted: true })
+		expect(result).toEqual({ trusted: true, hasPersistedDecision: true, hasSessionDecision: true, blocked: [] })
 		expect(isProjectScopeAllowed(parentDir)).toBe(true)
 		expect(isProjectScopeAllowed(childDir)).toBe(true)
 		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(true)
@@ -18452,6 +18497,53 @@ describe("KimchiAcpAgent project trust writes and pin sweep", () => {
 		// getEntry walks ancestors: with the cwd's own entry cleared, the
 		// parent's grant is the nearest deciding entry for the child.
 		expect(store.getEntry(childDir)?.path).toBe(realpathSync(parentDir))
+	})
+
+	it("trust_parent uses the canonical parent and matches the notification for a symlinked cwd", async () => {
+		const lexicalDir = join(parentDir, "lexical")
+		const actualParent = join(parentDir, "actual")
+		const actualDir = join(actualParent, "project")
+		const link = join(lexicalDir, "project-link")
+		mkdirSync(lexicalDir)
+		mkdirSync(join(actualDir, ".kimchi", "skills"), { recursive: true })
+		symlinkSync(actualDir, link, "dir")
+		// A lexical-parent grant leaves this canonical ancestor denial governing
+		// the session, making the pre-repin RPC response contradict the notification.
+		new ProjectTrustStore(agentDir).set(parentDir, false)
+		const linkFake = new FakeAgentSession("session-link", link)
+		agent = new KimchiAcpAgent(makeConn(), {
+			extensionFactories: [],
+			agentDir,
+			sessionFactory: async () => asSession(linkFake),
+		})
+		const res = await agent.newSession({ cwd: link, mcpServers: [] })
+		const notify = vi.spyOn(trustUpdates, "notifyProjectTrustUpdate")
+
+		const result = await agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, {
+			sessionId: res.sessionId,
+			decision: "trust_parent",
+		})
+
+		const store = new ProjectTrustStore(agentDir)
+		expect(store.getEntry(link)).toEqual({ path: realpathSync(actualParent), decision: true })
+		expect(store.getEntry(lexicalDir)?.decision).toBe(false)
+		expect(JSON.parse(readFileSync(join(agentDir, "trust.json"), "utf8"))).toEqual({
+			[realpathSync(parentDir)]: false,
+			[realpathSync(actualParent)]: true,
+		})
+		expect(result).toEqual({
+			trusted: true,
+			hasPersistedDecision: true,
+			hasSessionDecision: true,
+			blocked: [],
+		})
+		expect(notify).toHaveBeenCalledWith(expect.anything(), {
+			sessionId: res.sessionId,
+			trusted: true,
+			hasPersistedDecision: true,
+			hasSessionDecision: true,
+			blocked: [],
+		})
 	})
 
 	it("trust_session keeps the requester's in-memory pin and store-mirrors siblings", async () => {
@@ -18467,7 +18559,7 @@ describe("KimchiAcpAgent project trust writes and pin sweep", () => {
 		// In-memory grant for this connection; the store stays empty, so the
 		// decision is not persisted (nothing to assert on disk beyond the
 		// absence of trust.json).
-		expect(result).toMatchObject({ trusted: true })
+		expect(result).toEqual({ trusted: true, hasPersistedDecision: false, hasSessionDecision: true, blocked: [] })
 		expect(isProjectScopeAllowed(parentDir)).toBe(true)
 		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(true)
 		expect(existsSync(join(agentDir, "trust.json"))).toBe(false)
@@ -18485,7 +18577,7 @@ describe("KimchiAcpAgent project trust writes and pin sweep", () => {
 
 		// The refusal is both in the store (future sessions) and mirrored to
 		// the live pin (this session).
-		expect(result).toMatchObject({ trusted: false })
+		expect(result).toEqual({ trusted: false, hasPersistedDecision: true, hasSessionDecision: true, blocked: [] })
 		expect(isProjectScopeAllowed(parentDir)).toBe(false)
 		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(false)
 		const store = new ProjectTrustStore(agentDir)
@@ -18504,10 +18596,138 @@ describe("KimchiAcpAgent project trust writes and pin sweep", () => {
 
 		// In-memory refusal for this connection only: the gate is closed now,
 		// but nothing is persisted — the next session still re-asks.
-		expect(result).toMatchObject({ trusted: false })
+		expect(result).toEqual({ trusted: false, hasPersistedDecision: false, hasSessionDecision: true, blocked: [] })
 		expect(isProjectScopeAllowed(parentDir)).toBe(false)
 		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(false)
 		expect(existsSync(join(agentDir, "trust.json"))).toBe(false)
+	})
+
+	it("returns the session-only decision snapshot when a concurrent write lands during teardown", async () => {
+		makeTrustAgent()
+		const res = await agent.newSession({ cwd: parentDir, mcpServers: [] })
+		let release!: () => void
+		const termination = new Promise<void>((resolve) => {
+			release = resolve
+		})
+		vi.spyOn(lspClient, "terminateWorkspaceTypeScriptClients").mockReturnValue(termination)
+
+		const deny = agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, {
+			sessionId: res.sessionId,
+			decision: "deny",
+		})
+		await vi.waitFor(() => expect(lspClient.terminateWorkspaceTypeScriptClients).toHaveBeenCalledTimes(1))
+
+		const trust = agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, {
+			sessionId: res.sessionId,
+			decision: "trust",
+		})
+		await expect(trust).resolves.toEqual({
+			trusted: true,
+			hasPersistedDecision: true,
+			hasSessionDecision: true,
+			blocked: [],
+		})
+
+		release()
+		await expect(deny).resolves.toEqual({
+			trusted: false,
+			hasPersistedDecision: false,
+			hasSessionDecision: true,
+			blocked: [],
+		})
+	})
+
+	it.each([
+		{ decision: "trust_session", failure: "malformed", trustedBefore: false },
+		{ decision: "deny", failure: "malformed", trustedBefore: true },
+		{ decision: "trust_session", failure: "locked", trustedBefore: false },
+		{ decision: "deny", failure: "locked", trustedBefore: true },
+	] as const)("$decision leaves gates and hasSessionDecision unchanged when trust.json is $failure", async ({
+		decision,
+		failure,
+		trustedBefore,
+	}) => {
+		makeTrustAgent()
+		const res = await agent.newSession({ cwd: parentDir, mcpServers: [] })
+		setProjectScopeTrusted(parentDir, trustedBefore)
+		setProjectWorkspaceCodeAllowed(parentDir, trustedBefore)
+		const { sessions } = agent as unknown as {
+			sessions: ReadonlyMap<string, { hasSessionDecision: boolean }>
+		}
+
+		let release: (() => void) | undefined
+		if (failure === "malformed") {
+			writeFileSync(join(agentDir, "trust.json"), '{"secret-store-content":')
+		} else {
+			release = lockSync(agentDir, {
+				realpath: false,
+				lockfilePath: join(agentDir, "trust.json.lock"),
+			})
+		}
+
+		try {
+			await expect(
+				agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, { sessionId: res.sessionId, decision }),
+			).rejects.toThrow()
+		} finally {
+			release?.()
+		}
+
+		expect(isProjectScopeAllowed(parentDir)).toBe(trustedBefore)
+		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(trustedBefore)
+		expect(sessions.get(res.sessionId)?.hasSessionDecision).toBe(false)
+	})
+
+	it("malformed decisions and unknown sessions leave the live session-decision state untouched", async () => {
+		makeTrustAgent()
+		const res = await agent.newSession({ cwd: parentDir, mcpServers: [] })
+		const { sessions } = agent as unknown as { sessions: ReadonlyMap<string, { hasSessionDecision: boolean }> }
+
+		await expect(
+			agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, { sessionId: res.sessionId, decision: "maybe" }),
+		).rejects.toThrow()
+		await expect(
+			agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, { sessionId: "missing", decision: "trust" }),
+		).rejects.toThrow()
+		expect(sessions.get(res.sessionId)?.hasSessionDecision).toBe(false)
+
+		await agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, {
+			sessionId: res.sessionId,
+			decision: "trust_session",
+		})
+		expect(sessions.get(res.sessionId)?.hasSessionDecision).toBe(true)
+	})
+
+	it("notifications preserve each affected session's own hasSessionDecision state", async () => {
+		makeTrustAgent()
+		const parent = await agent.newSession({ cwd: parentDir, mcpServers: [] })
+		const child = await agent.newSession({ cwd: childDir, mcpServers: [] })
+		const notify = vi.spyOn(trustUpdates, "notifyProjectTrustUpdate")
+
+		await agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, {
+			sessionId: parent.sessionId,
+			decision: "trust_session",
+		})
+
+		expect(notify).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ sessionId: parent.sessionId, hasPersistedDecision: false, hasSessionDecision: true }),
+		)
+		expect(notify).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ sessionId: child.sessionId, hasPersistedDecision: false, hasSessionDecision: false }),
+		)
+
+		await agent.extMethod(AVAILABLE_EXT_METHODS.set_path_trust, { path: parentDir, decision: "deny" })
+
+		expect(notify).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ sessionId: parent.sessionId, hasPersistedDecision: true, hasSessionDecision: true }),
+		)
+		expect(notify).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ sessionId: child.sessionId, hasPersistedDecision: true, hasSessionDecision: false }),
+		)
 	})
 
 	it.each(["deny", "deny_persist"])("%s denies synchronously and awaits TypeScript termination", async (decision) => {
@@ -18534,7 +18754,12 @@ describe("KimchiAcpAgent project trust writes and pin sweep", () => {
 		])
 		expect(pending).toBe(true)
 		finishTermination()
-		await expect(request).resolves.toMatchObject({ trusted: false })
+		await expect(request).resolves.toEqual({
+			trusted: false,
+			hasPersistedDecision: decision === "deny_persist",
+			hasSessionDecision: true,
+			blocked: [],
+		})
 	})
 
 	it("sessionless denial denies synchronously and awaits TypeScript termination", async () => {
@@ -18571,7 +18796,12 @@ describe("KimchiAcpAgent project trust writes and pin sweep", () => {
 		expect(isProjectWorkspaceCodeAllowed(parentDir)).toBe(false)
 		expect(notify).toHaveBeenCalledWith(
 			expect.anything(),
-			expect.objectContaining({ sessionId: res.sessionId, trusted: false }),
+			expect.objectContaining({
+				sessionId: res.sessionId,
+				trusted: false,
+				hasPersistedDecision: false,
+				hasSessionDecision: false,
+			}),
 		)
 		expect(refresh).toHaveBeenCalled()
 	})

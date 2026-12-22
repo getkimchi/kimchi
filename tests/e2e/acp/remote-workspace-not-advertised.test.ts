@@ -21,6 +21,7 @@ it("does not advertise /remote-workspaces to ACP clients", async () => {
 		expect(names).not.toContain("remote-workspaces")
 		expect(names).not.toContain("remote-workspace")
 		expect(names).not.toContain("remote-sessions")
+		expect(names).not.toContain("remote-run")
 	} finally {
 		await fixture.stop()
 	}

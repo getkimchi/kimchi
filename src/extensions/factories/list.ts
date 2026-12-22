@@ -1,10 +1,22 @@
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent"
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui"
 import { formatRelativeTime } from "../../components/relative-time.js"
-import { apiKeyNotice, type Detail, type Run } from "./client.js"
+import { apiKeyNotice, type Detail, needsAnswer, type Run } from "./client.js"
 import { group, statusCell } from "./overview.js"
 import { statusLabel } from "./results.js"
-import { actions, offered } from "./views.js"
+import { checksKey, offered, offerKey, offerLabel } from "./views.js"
+
+function formatTaskCell(r: Run): string {
+	return r.parent_run_id ? `↳ ${r.task}` : r.task
+}
+
+function formatFlowCell(r: Run): string {
+	if (r.repository) return r.flow ? `${r.flow} · ${r.repository}` : r.repository
+	if (!r.flow && (r.coordinator_role === "org-coordinator" || r.coordinator_role === "factory-coordinator")) {
+		return "coordinator"
+	}
+	return r.flow || "—"
+}
 
 export function runTable(theme: Theme, rows: Run[], selected: number, inner: number) {
 	const gap = inner >= 90 ? "   " : "  "
@@ -12,7 +24,13 @@ export function runTable(theme: Theme, rows: Run[], selected: number, inner: num
 	const header = ["Issue", "Flow", "Stage", "Status", "Updated"]
 	const values = rows.map((r) => {
 		const changed = new Date(r.update_time ?? "")
-		return [r.task, r.flow || "—", r.stage || "—", statusCell(theme, r), formatRelativeTime(changed, now)]
+		return [
+			formatTaskCell(r),
+			formatFlowCell(r),
+			r.stage || "—",
+			statusCell(theme, r),
+			formatRelativeTime(changed, now),
+		]
 	})
 	const widths = header.map((label, i) => Math.max(label.length, ...values.map((v) => visibleWidth(v[i]))))
 	// Keep status and time legible while long issue, flow and stage names share the remaining space.
@@ -52,24 +70,34 @@ export function runList(
 	const hints: string[] = []
 	const hint = (key: string, label: string) => `${fg("accent", `[${key}]`)} ${label}`
 	if (d && !submitting) {
-		for (const { action } of offered(d)) {
-			const [key, label] = actions[action]
-			hints.push(hint(key, label))
+		for (const offer of offered(d)) {
+			hints.push(hint(offerKey(offer), offerLabel(offer)))
 		}
 		if (d.attempts?.length) hints.push(hint("v", "Visits"))
 		if (d.history?.length) hints.push(hint("h", "History"))
-		if (d.pending_approval?.checks?.items.length) hints.push(hint("c", "Checks"))
+		if (d.coordination_events?.length) hints.push(hint("b", "Board"))
+		if (d.pending_approval?.checks?.items.length) hints.push(hint(checksKey(d), "Checks"))
 	}
 	const keys = hints.length ? wrap([hints.join("   ")]) : []
 	if (d?.readOnly && !submitting) keys.unshift(...wrap([fg("muted", apiKeyNotice)]))
 	const waiting = runs.filter((r) => group(r).waiting)
+	const waitingSummary = waiting.length
+		? waiting.every((r) => needsAnswer(r))
+			? statusLabel("needs-answer", waiting.length)
+			: waiting.every((r) => r.status === "waiting-for-approval")
+				? statusLabel("waiting-for-approval", waiting.length)
+				: waiting.length === 1
+					? "needs action"
+					: "need action"
+		: ""
 	const counts =
 		`${runs.length} ${runs.length === 1 ? "run" : "runs"}` +
 		(more ? " shown · more available · [m] Load older runs" : "") +
-		(waiting.length ? `   ·   ${waiting.length} ${statusLabel(waiting[0].status, waiting.length)}` : "")
+		(waitingSummary ? `   ·   ${waiting.length} ${waitingSummary}` : "")
 	const content = [fg("muted", counts), ""]
 	// Reserve the run list first. Exceptionally long notices can page within the remaining space.
-	const room = Math.max(1, height - 9 - keys.length)
+	const keyGap = keys.length > 0 ? 1 : 0
+	const room = Math.max(1, height - 9 - keys.length - keyGap)
 	const detailRoom = Math.max(2, room - Math.min(6, runs.length) - 1)
 	const details = page(info, detailRoom)
 	const rowsRoom = Math.max(1, room - details.length)
@@ -83,9 +111,13 @@ export function runList(
 		"",
 		fg("borderMuted", "─".repeat(inner)),
 		...details,
+		...(details.length && keys.length ? [""] : []),
 		...keys,
 		"",
-		fg("dim", submitting ? "Esc  Close" : "↑ ↓  Select     →  Full flow     Ctrl+R  Refresh     Esc  Close"),
+		fg(
+			"dim",
+			submitting ? "Esc  Close" : "↑ ↓  Select     →  Full flow     Tab  Tabs     Ctrl+R  Refresh     Esc  Close",
+		),
 	)
 	return content
 }

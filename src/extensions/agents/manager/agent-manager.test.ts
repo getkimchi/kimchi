@@ -1647,7 +1647,8 @@ describe("AgentManager git-intent baseline capture", () => {
 		await h.done
 	})
 
-	it("degrades to a clean completion when baseline capture fails", async () => {
+	it("degrades to a clean completion and only logs when baseline capture fails", async () => {
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
 		const h = await spawnControlledRemote({
 			captureError: true,
 			gitWorkflow: { branch: "kimchi/pr-1", baseBranch: "main" },
@@ -1655,10 +1656,13 @@ describe("AgentManager git-intent baseline capture", () => {
 
 		await h.opts.onReady?.(fakeAcpClient, META)
 		expect(h.record.gitWorkflow?.baseSha).toBeUndefined()
+		expect(uiNotify).not.toHaveBeenCalledWith(expect.stringContaining("Pre-run snapshot failed"), "warning")
+		expect(warning).toHaveBeenCalledWith("kimchi: [agent-manager] baseline capture failed: ssh unreachable")
 
 		h.resolveRun(remoteResult)
 		const record = await h.done
 		expect(record.status).toBe("completed")
+		warning.mockRestore()
 	})
 })
 

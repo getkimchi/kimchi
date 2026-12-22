@@ -36,14 +36,14 @@ describe("createModalChrome", () => {
 	it("centers the title within the top border", () => {
 		const { topBorder } = createModalChrome(makeTheme(), WIDTH)
 
-		const plain = stripTags(topBorder("Rate response"))
+		const plain = stripTags(topBorder("Dialog title"))
 
-		expect(plain).toContain(" Rate response ")
+		expect(plain).toContain(" Dialog title ")
 		expect(plain.startsWith("╭")).toBe(true)
 		expect(plain.endsWith("╮")).toBe(true)
 		// Title sits mid-row rather than flush against either corner.
-		const left = plain.indexOf(" Rate response ")
-		const right = plain.length - left - " Rate response ".length
+		const left = plain.indexOf(" Dialog title ")
+		const right = plain.length - left - " Dialog title ".length
 		expect(Math.abs(left - right)).toBeLessThanOrEqual(1)
 	})
 

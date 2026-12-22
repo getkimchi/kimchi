@@ -9,6 +9,7 @@ import {
 	buildSystemPrompt,
 	type EnvironmentInfo,
 	formatEnvironmentSection,
+	formatEnvironmentUpdate,
 	LANGUAGE_HINT_CUSTOM_TYPE,
 	pinnedLanguageSection,
 	pinnedLanguageTurnHint,
@@ -62,8 +63,8 @@ describe("formatEnvironmentSection", () => {
 				'- Home directory: "/home/testuser"',
 				'- Working directory: "/home/testuser/projects/myapp"',
 				'- Documents directory: "/home/testuser/projects/myapp/.kimchi/docs"',
-				"- Current date: 2026-01-01",
-				"- Git repository: no",
+				"- Current date (recorded at session start): 2026-01-01",
+				"- Git repository (recorded at session start): no",
 			].join("\n"),
 		)
 	})
@@ -78,6 +79,14 @@ describe("formatEnvironmentSection", () => {
 		expect(
 			formatEnvironmentSection({ ...testEnv, rawPlatform: "win32", shell: "C:\\Program Files\\Git\\bin\\bash.exe" }),
 		).toContain("- Shell family: posix-on-windows")
+	})
+})
+
+describe("formatEnvironmentUpdate", () => {
+	it("reports detached HEAD and an unconfigured remote explicitly", () => {
+		const update = formatEnvironmentUpdate({ ...testEnv, isGitRepo: true, localDate: "2026-01-02" })
+		expect(update).toContain("- Git branch: (detached HEAD)")
+		expect(update).toContain("- Git remote: (not configured)")
 	})
 })
 
@@ -607,9 +616,9 @@ describe("buildSystemPrompt", () => {
 			expect(result).toContain(`Username: ${testEnv.username}`)
 			expect(result).toContain(`Home directory: "${testEnv.homeDir}"`)
 			expect(result).toContain(`Working directory: "${testEnv.cwd}"`)
-			expect(result).toContain(`Current date: ${testEnv.localDate}`)
+			expect(result).toContain(`Current date (recorded at session start): ${testEnv.localDate}`)
 			expect(result).not.toContain("Current time:")
-			expect(result).toContain("Git repository: no")
+			expect(result).toContain("Git repository (recorded at session start): no")
 		})
 
 		it("injects git branch and remote when present", () => {
@@ -624,9 +633,9 @@ describe("buildSystemPrompt", () => {
 				env: gitEnv,
 				mode: "single",
 			})
-			expect(result).toContain("Git repository: yes")
-			expect(result).toContain("Git branch: main")
-			expect(result).toContain("Git remote: git@github.com:org/repo.git")
+			expect(result).toContain("Git repository (recorded at session start): yes")
+			expect(result).toContain("Git branch (recorded at session start): main")
+			expect(result).toContain("Git remote (recorded at session start): github.com:org/repo.git")
 		})
 
 		it("omits git branch and remote when not a git repo", () => {
@@ -761,9 +770,9 @@ describe("buildSystemPrompt", () => {
 			expect(result).toContain(`Username: ${testEnv.username}`)
 			expect(result).toContain(`Home directory: "${testEnv.homeDir}"`)
 			expect(result).toContain(`Working directory: "${testEnv.cwd}"`)
-			expect(result).toContain(`Current date: ${testEnv.localDate}`)
+			expect(result).toContain(`Current date (recorded at session start): ${testEnv.localDate}`)
 			expect(result).not.toContain("Current time:")
-			expect(result).toContain("Git repository: no")
+			expect(result).toContain("Git repository (recorded at session start): no")
 		})
 
 		it("injects git branch and remote when present", () => {
@@ -778,9 +787,9 @@ describe("buildSystemPrompt", () => {
 				env: gitEnv,
 				mode: "subagent",
 			})
-			expect(result).toContain("Git repository: yes")
-			expect(result).toContain("Git branch: feature/my-branch")
-			expect(result).toContain("Git remote: https://github.com/org/repo.git")
+			expect(result).toContain("Git repository (recorded at session start): yes")
+			expect(result).toContain("Git branch (recorded at session start): feature/my-branch")
+			expect(result).toContain("Git remote (recorded at session start): https://github.com/org/repo.git")
 		})
 	})
 

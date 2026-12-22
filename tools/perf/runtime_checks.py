@@ -249,7 +249,12 @@ def check_linux_subreaper_contract():
 
 def check_timeout_composition():
     import gate
+    assert gate.DEFAULT_SCENARIOS == "standard", gate.DEFAULT_SCENARIOS
+    assert gate.parse_scenarios("standard") == ["cold", "session", "resume", "idle"]
+    assert gate.parse_scenarios("all") == ["cold", "session", "resume", "idle", "ledger", "ledger_work"]
+    assert gate.parse_scenarios("ledger,idle") == ["ledger", "idle"]
     assert gate.scenario_timeout("ledger", 2) == 2700, gate.scenario_timeout("ledger", 2)
+    assert gate.scenario_timeout("ledger_work", 2) == 2700, gate.scenario_timeout("ledger_work", 2)
     assert gate.scenario_timeout("session", 2) == 900
     expected_growth = gate.scenario_timeout("ledger", 3) - gate.scenario_timeout("ledger", 2)
     assert expected_growth == 780, expected_growth

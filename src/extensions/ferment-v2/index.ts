@@ -9,6 +9,7 @@ import type {
 } from "@earendil-works/pi-coding-agent"
 import { buildSessionContext } from "@earendil-works/pi-coding-agent"
 import { type Static, Type } from "typebox"
+import { logTuiNotice } from "../../tui-console.js"
 import { isAgentWorker } from "../agent-worker-context.js"
 import { formatCount, formatDuration } from "../format.js"
 import { ASSISTANT_OUTPUT_WITHHELD } from "../orchestration/continuation-nudge.js"
@@ -590,23 +591,22 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 		verifyingModelRef = undefined
 	}
 
-	/** Toast the verifier verdict: model, duration, tokens; plus the guard-violation recovery note when the verifier touched the working tree. */
-	function notifyVerifierVerdict(ctx: ExtensionContext, result: FermentV2EvaluationResult): void {
+	/** Log the verifier verdict: model, duration, tokens; plus the guard-violation recovery note when the verifier touched the working tree. */
+	function notifyVerifierVerdict(result: FermentV2EvaluationResult): void {
 		const parts = [
 			result.model,
 			formatDuration(result.diagnostics.durationMs),
 			result.usage ? `${formatCount(result.usage.totalTokens)} tokens` : undefined,
 		].filter(Boolean)
 		if (result.verdict === "met") {
-			ctx.ui.notify(`Ferment V2 verifier accepted the completion (${parts.join(" · ")}).`, "info")
+			logTuiNotice(`ferment V2 verifier accepted the completion (${parts.join(" · ")}).`)
 		} else if (result.verdict === "continue") {
-			ctx.ui.notify(`Ferment V2 verifier: continue (${parts.join(" · ")}).`, "info")
+			logTuiNotice(`ferment V2 verifier: continue (${parts.join(" · ")}).`)
 		}
 		if (result.integrity?.violated && result.verdict !== "unavailable") {
 			const touched = [...result.integrity.restored, ...result.integrity.removed].sort()
-			ctx.ui.notify(
-				`Verifier workspace changes reverted${touched.length ? `: ${touched.join(", ")}` : ""}${result.integrity.postRunSnapshot ? `. Post-run snapshot: ${result.integrity.postRunSnapshot}` : ""}.`,
-				"warning",
+			logTuiNotice(
+				`verifier workspace changes reverted${touched.length ? `: ${touched.join(", ")}` : ""}${result.integrity.postRunSnapshot ? `. Post-run snapshot: ${result.integrity.postRunSnapshot}` : ""}.`,
 			)
 		}
 	}
@@ -1235,10 +1235,7 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 					? `Replace current run revision ${captured.revision}? This starts the approved plan.`
 					: `Replace Ferment V2 revision ${captured.revision}? This starts a new Ferment V2.`,
 			)
-			if (!confirmed) {
-				ctx.ui.notify(approvedPlan ? "Current run kept." : `Ferment V2 kept: ${captured.objective}`, "info")
-				return "kept-existing"
-			}
+			if (!confirmed) return "kept-existing"
 		}
 
 		await serializeUserMutation(
@@ -2140,7 +2137,7 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 				if (aborted) {
 					emitFermentV2Lifecycle(FERMENT_V2_EVENTS.PAUSED, next, { reason: "agent_aborted" })
 					invalidateContinuation()
-					ctx.ui.notify(`${displayName(next)} paused because the agent turn was cancelled.`, "warning")
+					logTuiNotice(`${displayName(next)} paused because the agent turn was cancelled`)
 				} else if (reachedBudget) {
 					pendingBudgetLimitedOutput = {
 						sessionId,
@@ -2326,7 +2323,7 @@ export default function fermentV2Extension(pi: ExtensionAPI): void {
 			// Verifier tokens and wall-clock time were already settled when the run
 			// settled — before the validity gates above — so they survive even when a
 			// verdict is abandoned; the budget transition was handled there as well.
-			notifyVerifierVerdict(ctx, result)
+			notifyVerifierVerdict(result)
 			if (result.integrity?.unenforced && !integrityUnenforcedNotified.has(fermentV2.id)) {
 				integrityUnenforcedNotified.add(fermentV2.id)
 				ctx.ui.notify(

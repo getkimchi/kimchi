@@ -64,16 +64,17 @@ test("a trigger matching a loose skill includes the exact entry file", async ({ 
 			artifactName: "skill-autoload-loose",
 			trustWorkDir: true,
 			responses: [{ stream: ["Acknowledged."], responseModel: "kimi-k3" }],
+			seedHome(_homeDir, workDir) {
+				const skillsDir = join(realpathSync(workDir), ".kimchi", "skills")
+				mkdirSync(skillsDir, { recursive: true })
+				writeFileSync(
+					join(skillsDir, "loose.md"),
+					"---\nname: loose\ndescription: Loose skill\ntriggers:\n  prompt:\n    keywords: [loose]\n---\nRead ./notes.md next to this file.",
+				)
+			},
 		},
 		async (fixture, trace) => {
-			const skillsDir = join(realpathSync(fixture.workDir), ".kimchi", "skills")
-			const skillFile = join(skillsDir, "loose.md")
-			mkdirSync(skillsDir, { recursive: true })
-			writeFileSync(
-				skillFile,
-				"---\nname: loose\ndescription: Loose skill\ntriggers:\n  prompt:\n    keywords: [loose]\n---\nRead ./notes.md next to this file.",
-			)
-
+			const skillFile = join(realpathSync(fixture.workDir), ".kimchi", "skills", "loose.md")
 			terminal.submit("use loose")
 			await waitForText(terminal, "Acknowledged.", { timeoutMs: STREAM_TIMEOUT_MS })
 			await waitForTurnToSettle(fixture.fake.requests)

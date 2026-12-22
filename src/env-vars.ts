@@ -37,6 +37,11 @@ export const ENV_VARS: EnvVarDef[] = [
 		description: "Initial permissions mode: default | plan | auto | yolo",
 	},
 	{
+		name: "KIMCHI_START_MODEL",
+		description:
+			"Model (<provider>/<id>) for the first session only, set by /remote-workspaces. Read once and removed; falls back to the default when the workspace cannot use it",
+	},
+	{
 		name: "KIMCHI_TELEMETRY_ENABLED",
 		description:
 			"Override telemetry (1/true to enable, 0/false to disable). On by default; an organization policy can enforce the effective state",
@@ -59,6 +64,11 @@ export const ENV_VARS: EnvVarDef[] = [
 		description: "Disable the background self-update probe",
 	},
 	{
+		name: "KIMCHI_XMAS",
+		description:
+			"Override Christmas mode: on | off | auto (auto activates December 1-26; also settable via settings.json `christmas`)",
+	},
+	{
 		name: "KIMCHI_CODING_AGENT_DIR",
 		description: "Override the kimchi config/session directory (default: ~/.config/kimchi/harness)",
 	},
@@ -69,6 +79,11 @@ export const ENV_VARS: EnvVarDef[] = [
 	{
 		name: "KIMCHI_PROXY",
 		description: "HTTP(S) proxy URL for outbound traffic; takes precedence over HTTP(S)_PROXY",
+	},
+	{
+		name: "KIMCHI_WEB_FETCH_PROXY_HOSTNAME_CONNECT",
+		description:
+			"Set to 1/true to CONNECT upstream proxy requests to the validated hostname instead of the pinned numeric IP (for hostname-allowlisting proxies such as nono)",
 	},
 	{
 		name: "KIMCHI_NO_PROXY",

@@ -1,7 +1,7 @@
 // Transcript-derived rating state: walks the session's persisted entries and
 // decides whether the rating window may arm for the session's last settled,
 // unrated reply — the same fact the live settle path arms from, reconstructed
-// from the log so a session loaded in a fresh process (TUI resume, ACP
+// from the log so a session loaded in a fresh process (including ACP
 // `session/load`) rates exactly like one that just settled.
 //
 // The walk mirrors Studio's sessionJsonlParser so both derivations agree on

@@ -539,6 +539,17 @@ function formatToolsSection(tools: readonly PromptTool[]): string {
 	return `## Available Tools\n\n${names}`
 }
 
+/** Remove userinfo from remotes; ambiguous credential-bearing values fail closed. */
+export function sanitizeGitRemote(remote: string): string {
+	const hierarchical = remote.replace(/^([a-z][a-z0-9+.-]*:\/\/*)[^\s/]*@/i, "$1")
+	if (hierarchical !== remote) return hierarchical
+	const schemeRelative = remote.replace(/^\/*[^\s/]*@/, "")
+	if (schemeRelative !== remote) return schemeRelative
+	const scp = remote.replace(/^[^/\s]+@/, "")
+	if (scp !== remote) return scp
+	return remote.includes("@") ? "(redacted)" : remote
+}
+
 export function formatEnvironmentSection(env: EnvironmentInfo): string {
 	const shellFamily = inferShellFamily(env)
 	const lines = [
@@ -554,11 +565,27 @@ export function formatEnvironmentSection(env: EnvironmentInfo): string {
 		`- Home directory: "${env.homeDir}"`,
 		`- Working directory: "${env.cwd}"`,
 		`- Documents directory: "${env.documentsDir}"`,
+		`- Current date (recorded at session start): ${env.localDate}`,
+		`- Git repository (recorded at session start): ${env.isGitRepo ? "yes" : "no"}`,
+	]
+	if (env.gitBranch !== undefined) lines.push(`- Git branch (recorded at session start): ${env.gitBranch}`)
+	if (env.gitRemote !== undefined) {
+		lines.push(`- Git remote (recorded at session start): ${sanitizeGitRemote(env.gitRemote)}`)
+	}
+	return lines.join("\n")
+}
+
+export function formatEnvironmentUpdate(env: EnvironmentInfo): string {
+	const lines = [
+		"Environment update (session-start values are recorded in the system prompt):",
 		`- Current date: ${env.localDate}`,
+		`- Working directory: ${env.cwd}`,
 		`- Git repository: ${env.isGitRepo ? "yes" : "no"}`,
 	]
-	if (env.gitBranch !== undefined) lines.push(`- Git branch: ${env.gitBranch}`)
-	if (env.gitRemote !== undefined) lines.push(`- Git remote: ${env.gitRemote}`)
+	if (env.isGitRepo) {
+		lines.push(`- Git branch: ${env.gitBranch ?? "(detached HEAD)"}`)
+		lines.push(`- Git remote: ${env.gitRemote === undefined ? "(not configured)" : sanitizeGitRemote(env.gitRemote)}`)
+	}
 	return lines.join("\n")
 }
 

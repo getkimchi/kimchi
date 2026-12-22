@@ -1,6 +1,6 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent"
 import { Loader, type TUI, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui"
-import { friendlyRef } from "../review-targets/provider-url.js"
+import { friendlyRef, sanitizeReviewDisplayText } from "../review-targets/provider-url.js"
 import {
 	currentReviewPhase,
 	type ReviewProgressModel,
@@ -138,6 +138,43 @@ function stateIcon(state: StageState, indicator: () => string): string {
 	return state === "running" ? indicator() : state === "failed" ? "✖" : state === "done" ? "●" : "○"
 }
 
+const MAX_REVIEW_PROGRESS_ROWS = 13
+const REVIEW_PROGRESS_FRAME_ROWS = 5
+
+function displayPriority(status: WorkStatus): number {
+	if (status === "failed") return 0
+	if (status === "cancelled") return 1
+	if (status === "running") return 2
+	if (status === "queued") return 3
+	return 4
+}
+
+function lensesForDisplay(
+	lenses: readonly ReviewProgressWorkRow[],
+	followUpCount: number,
+): { visible: ReviewProgressWorkRow[]; overflow: ReviewProgressWorkRow[] } {
+	const available = Math.max(0, MAX_REVIEW_PROGRESS_ROWS - REVIEW_PROGRESS_FRAME_ROWS - followUpCount)
+	if (lenses.length <= available) return { visible: [...lenses], overflow: [] }
+	const visibleCount = Math.max(0, available - 1)
+	const prioritized = [...lenses].sort((left, right) => displayPriority(left.status) - displayPriority(right.status))
+	return { visible: prioritized.slice(0, visibleCount), overflow: prioritized.slice(visibleCount) }
+}
+
+function lensOverflowRow(theme: Theme, width: number, rows: readonly ReviewProgressWorkRow[]): string {
+	const counts: Array<[WorkStatus, string]> = [
+		["running", "running"],
+		["submitted", "done"],
+		["failed", "failed"],
+		["cancelled", "cancelled"],
+		["queued", "queued"],
+	]
+	const summary = counts.flatMap(([status, label]) => {
+		const count = rows.filter((row) => row.status === status).length
+		return count > 0 ? [`${count} ${label}`] : []
+	})
+	return theme.fg("dim", truncateToWidth(`      +${rows.length} more lenses: ${summary.join(", ")}`, width, "…"))
+}
+
 function columnsLine(width: number, statusColumn: number, name: string, status: string): string {
 	const safeWidth = Math.max(1, width)
 	if (safeWidth === 1) return truncateToWidth(name, 1, "…")
@@ -181,10 +218,11 @@ function workRow(
 					: "waiting"
 	const fallbackStatus = row.status === "queued" ? "waiting" : row.status === "submitted" ? "done" : row.status
 	const status = issueCount(row.candidateCount, row.status) || fallbackStatus
+	const name = sanitizeReviewDisplayText(row.name ?? row.id)
 	return stateColor(
 		theme,
 		state,
-		columnsLine(width, statusColumn, `      ${row.id}`, `${stateIcon(state, indicator)} ${status}`),
+		columnsLine(width, statusColumn, `      ${name}`, `${stateIcon(state, indicator)} ${status}`),
 	)
 }
 
@@ -259,8 +297,8 @@ function renderReviewProgress(
 				: "waiting"
 	const statusColumn = Math.max(
 		20,
-		...lenses.map((lens) => lens.id.length + 7),
-		...followUps.map((followUp) => followUp.id.length + 7),
+		...lenses.map((lens) => visibleWidth(sanitizeReviewDisplayText(lens.name ?? lens.id)) + 7),
+		...followUps.map((followUp) => visibleWidth(sanitizeReviewDisplayText(followUp.id)) + 7),
 	)
 	const lines = [
 		header,
@@ -276,9 +314,15 @@ function renderReviewProgress(
 		),
 		stageLine(theme, safeWidth, statusColumn, indicator, 2, "Review", review.state, review.label),
 	]
-	const lensRows = lenses.map((lens) => workRow(theme, safeWidth, statusColumn, indicator, lens))
+	const display = lensesForDisplay(lenses, followUps.length)
+	const lensRows = display.visible.map((lens) => workRow(theme, safeWidth, statusColumn, indicator, lens))
+	const overflowRows = display.overflow.length > 0 ? [lensOverflowRow(theme, safeWidth, display.overflow)] : []
 	const followUpRows = followUps.map((followUp) => workRow(theme, safeWidth, statusColumn, indicator, followUp))
-	lines.push(...lensRows, stageLine(theme, safeWidth, statusColumn, indicator, 3, "Verify", finalState, finalLabel))
+	lines.push(
+		...lensRows,
+		...overflowRows,
+		stageLine(theme, safeWidth, statusColumn, indicator, 3, "Verify", finalState, finalLabel),
+	)
 	lines.push(...followUpRows)
 	lines.push(
 		stageLine(

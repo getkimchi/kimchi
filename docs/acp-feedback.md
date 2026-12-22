@@ -1,9 +1,8 @@
 # ACP response rating (`_kimchi.dev/feedback`)
 
-The ACP counterpart of the TUI's response rating dialog: after a response
-settles, the client submits exactly one rating — a sentiment plus an optional
-reason — recorded as a custom transcript entry and telemetry. Ratings never
-enter the model's context.
+After a response settles, the client submits exactly one rating — a sentiment
+plus an optional reason — recorded as a custom transcript entry and telemetry.
+Ratings never enter the model's context.
 
 Vocabulary: a **rating** is the user's verdict (`positive`/`negative` plus an
 optional reason) on the **settled response** (assistant response whose full
@@ -39,13 +38,10 @@ Response on success:
 
 - `sentiment` (required) — `"positive"` or `"negative"`.
 - `reason` (optional) — one string: a **predefined reason** label or the
-  user's typed **custom reason**. The TUI's dialog treats them as two slots
-  of the same list entry ("Type your own answer" selects the editor), so an
-  ACP client that renders a "Why?" dropdown plus an "Anything else?" box
-  merges them into the one string the API accepts. Empty string is a
-  deliberate "no reason" submission. Anything past 300 characters is clamped
-  server-side to the same cap the TUI applies, so transcript and telemetry
-  agree.
+  user's typed **custom reason**. An ACP client that renders a "Why?" dropdown
+  plus an "Anything else?" box merges them into the one string the API accepts.
+  Empty string is a deliberate "no reason" submission. Anything past 300
+  characters is clamped server-side, so transcript and telemetry agree.
 
 ## When a rating is valid — the rating window
 
@@ -108,15 +104,15 @@ collected alongside the sentiment:
 - on non-Auto turns the telemetry's `routingModelId` is simply absent
   (`autoModelUsed: false`, no routed pick to report).
 
-The TUI's predefined lists live in
-[`src/extensions/feedback/dialog.ts`](../src/extensions/feedback/dialog.ts)
-(`POSITIVE_REASONS` / `NEGATIVE_REASONS`). Clients that want a dropdown
-parity with the TUI mirror these strings; the Auto-specific entries
-("Auto picked the right model" / "Auto picked the wrong model") are shown
-**only when the settled turn ran on the Auto model** — the client knows its
-selected model (and receives `_kimchi.dev/routed_model` change events) and
-owns this gating; the server never substitutes its reading of the turn for
-the client's UI, though it always records its own settled-turn facts.
+The predefined lists live in
+[`src/extensions/feedback/rating-reasons.ts`](../src/extensions/feedback/rating-reasons.ts)
+(`POSITIVE_REASONS` / `NEGATIVE_REASONS`). Clients that offer these labels in
+a dropdown should show the Auto-specific entries ("Auto picked the right
+model" / "Auto picked the wrong model") **only when the settled turn ran on
+the Auto model** — the client knows its selected model (and receives
+`_kimchi.dev/routed_model` change events) and owns this gating; the server
+never substitutes its reading of the turn for the client's UI, though it
+always records its own settled-turn facts.
 
 Telemetry tags each submission `predefined` vs `freeform` by matching the
 reason against these lists, so typed text (which may contain paths or
@@ -149,5 +145,4 @@ at the same 300-character boundary on both channels.
 - Restored sessions arm their window at session start from the log's
   settled-unrated tail (see "Rating a restored session") — the same
   in-memory window a fresh settle arms, so a reloaded conversation rates
-  without waiting for a new turn; the TUI's resume arms the same window, so
-  its rating shortcuts work for the restored reply.
+  without waiting for a new turn.
