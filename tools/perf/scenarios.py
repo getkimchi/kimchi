@@ -997,6 +997,32 @@ def observed_pass_status(home, pid):
     return updated_at, outcome
 
 
+def product_reports_passes(home, pid):
+    """Whether this process writes reconcile pass outcomes (worker-status.json).
+
+    Products from v1.65.0 on do; earlier ones reconcile inline with no status
+    file, so the fixed-work ledger falls back to the import-visible batch end."""
+    try:
+        with open(reconciliation_status_path(home)) as handle:
+            status = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return False
+    return isinstance(status, dict) and status.get("pid") == pid
+
+
+@contextlib.contextmanager
+def no_pass_outcomes():
+    """Emulate a pre-v1.65 product: no worker-status.json pass outcomes (selfcheck)."""
+    global product_reports_passes, observed_pass_status
+    saved = product_reports_passes, observed_pass_status
+    product_reports_passes = lambda home, pid: False
+    observed_pass_status = lambda home, pid: None
+    try:
+        yield
+    finally:
+        product_reports_passes, observed_pass_status = saved
+
+
 def run_ledger(binary, env, cwd, srv_state, total_s=LEDGER_MEASUREMENT_S, bucket_s=10.0):
     """Production-scale ledger, idle timeline. Gates: additive-index census,
     keystroke p95, writes and peak memory. The window work sums and the pass
@@ -1167,8 +1193,11 @@ def run_ledger_work(binary, env, cwd, srv_state, batches=LEDGER_WORK_BATCHES,
 
     The batch ends on a product signal -- a pass that completes after the
     appended receipt hashes are visible -- not on a clock, so the same work is
-    measured on any runner. A failed pass or a batch that cannot finish fails
-    closed."""
+    measured on any runner. Products that report no pass outcomes (no
+    worker-status.json, before v1.65.0) end a batch when the appended hashes
+    are visible in the ledger, confirmed on a second poll half a second later
+    (batch_end "import-visible" instead of "completed-pass"). A failed pass or
+    a batch that cannot finish fails closed."""
     argv = [binary, "--provider", "fake", "--model", "basic"]
     t0 = time.time()
     tp, sampler, cg = launch(env, cwd, argv, "ledger-work")
@@ -1208,6 +1237,12 @@ def run_ledger_work(binary, env, cwd, srv_state, batches=LEDGER_WORK_BATCHES,
         for _ in range(10):
             time.sleep(1.0)
             poll_passes()
+        # Which product signal ends a batch: a completed pass when the product
+        # reports pass outcomes, otherwise the import itself. Decided once,
+        # after the settle window (a pass has run by then on products that
+        # report outcomes), so one record never mixes the two boundaries.
+        batch_end = "completed-pass" if product_reports_passes(env["HOME"], pid) else "import-visible"
+        res["batch_end"] = batch_end
         # Flush the sampler before the baseline so the settle tail is not
         # charged to the first batch.
         sampler.sample()
@@ -1235,6 +1270,7 @@ def run_ledger_work(binary, env, cwd, srv_state, batches=LEDGER_WORK_BATCHES,
             deadline = started + batch_limit_s
             outcome = None
             visible = False
+            visible_polls = 0
             completed_seen = False
             while time.time() < deadline:
                 new = poll_passes()
@@ -1244,11 +1280,21 @@ def run_ledger_work(binary, env, cwd, srv_state, batches=LEDGER_WORK_BATCHES,
                     break
                 if not visible:
                     visible = imported_hashes_now(env["HOME"], hashes) == 0
-                if any(p["outcome"] == "completed" for p in new):
-                    completed_seen = True
-                if visible and completed_seen:
-                    outcome = "completed"
-                    break
+                if batch_end == "completed-pass":
+                    if any(p["outcome"] == "completed" for p in new):
+                        completed_seen = True
+                    if visible and completed_seen:
+                        outcome = "completed"
+                        break
+                elif visible:
+                    # Import-visible boundary: the receipts are in work_records
+                    # on two polls half a second apart, so a poll racing the
+                    # import is not mistaken for the finished batch.
+                    if imported_hashes_now(env["HOME"], hashes) == 0:
+                        visible_polls += 1
+                        if visible_polls >= 2:
+                            outcome = "completed"
+                            break
                 time.sleep(0.5)
             # totals() reads the last sample; flush so the completed pass lands
             # in this batch and nothing leaks into the next one.
@@ -1261,7 +1307,9 @@ def run_ledger_work(binary, env, cwd, srv_state, batches=LEDGER_WORK_BATCHES,
             d["outcome"] = outcome or "timeout"
             res["batches"].append(d)
             if outcome != "completed" and not res.get("error"):
-                res["error"] = f"batch {index}: no completed reconcile pass within {batch_limit_s}s"
+                reason = ("no completed reconcile pass" if batch_end == "completed-pass"
+                          else "appended receipts not imported")
+                res["error"] = f"batch {index}: {reason} within {batch_limit_s}s"
         res["counter"] = counter_tier(prev)
         res["ok"] = res.get("error") is None
     finally:
@@ -2026,8 +2074,24 @@ def selfcheck(binary, session_mb=2, idle_s=20):
                         failures.append("ledger_work: batch lacks the work counter")
                     if not r.get("passes"):
                         failures.append("ledger_work: pass outcomes were not observed")
+                    if r.get("batch_end") != "completed-pass":
+                        failures.append(f"ledger_work: batch_end was {r.get('batch_end')!r}, expected 'completed-pass'")
                     if not r.get("counter"):
                         failures.append("ledger_work: record lacks a work-counter tier")
+                    # The import-visible fallback: without pass outcomes (pre-v1.65
+                    # products) the batch must still end, at the import boundary.
+                    with no_pass_outcomes():
+                        fallback = run_ledger_work(binary, env, cwd, state, batches=1, batch_limit_s=60)
+                    fb = fallback.get("batches") or []
+                    if not fallback.get("ok") or fallback.get("batch_end") != "import-visible":
+                        failures.append(f"ledger_work fallback: ok={fallback.get('ok')} "
+                                        f"batch_end={fallback.get('batch_end')!r} error={fallback.get('error')}")
+                    elif len(fb) != 1 or fb[0].get("outcome") != "completed":
+                        failures.append("ledger_work fallback: the batch did not end at the import")
+                    elif not (fb[0].get("instr") or fb[0].get("desc_instr")):
+                        failures.append("ledger_work fallback: batch lacks the work counter")
+                    elif fallback.get("passes") is not None:
+                        failures.append("ledger_work fallback: pass outcomes observed without a status file")
                 if sc == "ledger":
                     if "ledger_indexes" not in r:
                         failures.append("ledger: record lacks ledger_indexes")

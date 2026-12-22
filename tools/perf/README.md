@@ -38,7 +38,11 @@ CPU speed. `ledger_work` measures the same work as fixed batches: each
 batch appends 60 receipts and ends at the completed reconcile pass that
 imports them (after the receipt hashes are visible), so the work per batch
 does not move with CPU speed or pass scheduling. A failed pass during a
-measured batch, or a batch that cannot finish, fails the rep.
+measured batch, or a batch that cannot finish, fails the rep. Products that
+write no pass outcomes (`worker-status.json`, before v1.65.0) end a batch
+when the appended hashes are visible in `work_records`, confirmed on a second
+poll half a second later; the record names the boundary it used in
+`batch_end` (`completed-pass` or `import-visible`).
 
 The fake LLM server (`fakellm.py`) answers chat deterministically and
 rejects pr-cost snapshot uploads with HTTP 413 — the body-limit real
