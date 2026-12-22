@@ -8,7 +8,7 @@ import { ProjectTrustStore } from "@earendil-works/pi-coding-agent"
 import { setProjectScopeTrusted, setProjectWorkspaceCodeAllowed } from "../../../project-scope-trust.js"
 import type { SessionRecord } from "../session-record.js"
 import {
-	buildProjectTrustUpdate,
+	computeBlockedTrustCategories,
 	parentTrustPath,
 	parseProjectTrustDecision,
 	projectTrustResponse,
@@ -143,6 +143,14 @@ export async function handleSetProjectTrust(
 	// of a store lookup. Sessions AT affectedRoot are included: without
 	// them a session pinned untrusted at the parent would keep shadowing a
 	// trust_parent grant.
+	const response = {
+		sessionId,
+		trusted,
+		persisted: decision === "trust_session" || decision === "deny" ? persistedEntry !== null : true,
+		ignored: true,
+		blocked: trusted ? [] : computeBlockedTrustCategories(cwd),
+	}
+
 	await host.refreshAffectedSessions(
 		store,
 		affectedRoot,
@@ -151,6 +159,5 @@ export async function handleSetProjectTrust(
 		record,
 	)
 
-	const persisted = decision === "trust_session" || decision === "deny" ? persistedEntry !== null : true
-	return projectTrustResponse(buildProjectTrustUpdate(sessionId, record, store, persisted))
+	return projectTrustResponse(response)
 }

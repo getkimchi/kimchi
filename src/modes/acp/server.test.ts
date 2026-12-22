@@ -18542,6 +18542,41 @@ setImmediate(() => {
 		expect(existsSync(join(agentDir, "trust.json"))).toBe(false)
 	})
 
+	it("returns the session-only decision snapshot when a concurrent write lands during teardown", async () => {
+		makeTrustAgent()
+		const res = await agent.newSession({ cwd: parentDir, mcpServers: [] })
+		let release!: () => void
+		const termination = new Promise<void>((resolve) => {
+			release = resolve
+		})
+		vi.spyOn(lspClient, "terminateWorkspaceTypeScriptClients").mockReturnValue(termination)
+
+		const deny = agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, {
+			sessionId: res.sessionId,
+			decision: "deny",
+		})
+		await vi.waitFor(() => expect(lspClient.terminateWorkspaceTypeScriptClients).toHaveBeenCalledTimes(1))
+
+		const trust = agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, {
+			sessionId: res.sessionId,
+			decision: "trust",
+		})
+		await expect(trust).resolves.toEqual({
+			trusted: true,
+			persisted: true,
+			ignored: true,
+			blocked: [],
+		})
+
+		release()
+		await expect(deny).resolves.toEqual({
+			trusted: false,
+			persisted: false,
+			ignored: true,
+			blocked: [],
+		})
+	})
+
 	it.each([
 		{ decision: "trust_session", failure: "malformed", trustedBefore: false },
 		{ decision: "deny", failure: "malformed", trustedBefore: true },

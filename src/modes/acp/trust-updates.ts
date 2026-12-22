@@ -121,13 +121,12 @@ export function buildProjectTrustUpdate(
 	sessionId: string,
 	session: { readonly cwd: string; readonly projectTrustAnswered: boolean },
 	store: Pick<ProjectTrustStore, "getEntry">,
-	persistedOverride?: boolean,
 ): ProjectTrustUpdate {
 	const trusted = isProjectScopeAllowed(session.cwd)
 	return {
 		sessionId,
 		trusted,
-		persisted: persistedOverride ?? store.getEntry(session.cwd) !== null,
+		persisted: store.getEntry(session.cwd) !== null,
 		ignored: session.projectTrustAnswered,
 		blocked: trusted ? [] : computeBlockedTrustCategories(session.cwd),
 	}
