@@ -146,7 +146,13 @@ export async function handleSetProjectTrust(
 	const response = {
 		sessionId,
 		trusted,
-		persisted: decision === "trust_session" || decision === "deny" ? persistedEntry !== null : true,
+		// Persisted writes report the canonical nearest entry, exactly like
+		// the notification below. A write can land on a lexical path that does
+		// not govern the session's canonical cwd (trust_parent on a
+		// final-component symlink), so the requested decision is not proof of
+		// persistence. Session-only decisions keep the pre-write snapshot.
+		persisted:
+			decision === "trust_session" || decision === "deny" ? persistedEntry !== null : store.getEntry(cwd) !== null,
 		ignored: true,
 		blocked: trusted ? [] : computeBlockedTrustCategories(cwd),
 	}

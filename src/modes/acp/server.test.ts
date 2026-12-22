@@ -8,6 +8,7 @@ import {
 	realpathSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs"
 import { homedir, tmpdir } from "node:os"
@@ -18496,6 +18497,48 @@ setImmediate(() => {
 		// getEntry walks ancestors: with the cwd's own entry cleared, the
 		// parent's grant is the nearest deciding entry for the child.
 		expect(store.getEntry(childDir)?.path).toBe(realpathSync(parentDir))
+	})
+
+	it("trust_parent response matches the notification for a symlinked cwd", async () => {
+		const lexicalDir = join(parentDir, "lexical")
+		const actualDir = join(parentDir, "actual")
+		const link = join(lexicalDir, "project-link")
+		mkdirSync(lexicalDir)
+		mkdirSync(actualDir)
+		symlinkSync(actualDir, link, "dir")
+		const linkFake = new FakeAgentSession("session-link", link)
+		agent = new KimchiAcpAgent(makeConn(), {
+			extensionFactories: [],
+			agentDir,
+			sessionFactory: async () => asSession(linkFake),
+		})
+		const res = await agent.newSession({ cwd: link, mcpServers: [] })
+		const notify = vi.spyOn(trustUpdates, "notifyProjectTrustUpdate")
+
+		const result = await agent.extMethod(AVAILABLE_EXT_METHODS.set_project_trust, {
+			sessionId: res.sessionId,
+			decision: "trust_parent",
+		})
+		// The store keys on the canonical cwd, so the grant written on the
+		// lexical parent does not govern the symlink target. Both surfaces
+		// must report that canonical nearest-entry state, not the requested
+		// decision.
+		expect(new ProjectTrustStore(agentDir).getEntry(link)).toBeNull()
+		expect(result).toEqual({
+			trusted: true,
+			persisted: false,
+			ignored: true,
+			blocked: [],
+		})
+		expect(notify).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({
+				sessionId: res.sessionId,
+				trusted: true,
+				persisted: false,
+				ignored: true,
+			}),
+		)
 	})
 
 	it("trust_session keeps the requester's in-memory pin and store-mirrors siblings", async () => {
