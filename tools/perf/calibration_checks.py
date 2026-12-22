@@ -175,8 +175,10 @@ def check_cases():
     records = []
     for scenario in gate.EXTRACTORS:
         record = base_record(scenario)
-        if scenario == "ledger":
-            record["keylat_p95_ms"] = 336.0
+        # A stale-generation scenario is re-baselined, not guard-compared, so
+        # the budget failure must come from a scenario the guard still checks.
+        if scenario == "session":
+            record["total"]["instr"] = 9999999
         records.extend([record, copy.deepcopy(record)])
     before = json.load(open(budget_path))
     expect_rejection_without_write(lambda: invoke(sys.executable, budget_path, records), budget_path, "failed its guards")
@@ -250,6 +252,42 @@ def check_cases():
         json.dump(raised, f)
     records = [base_record("session"), base_record("session")]
     expect_rejection_without_write(lambda: invoke(sys.executable, budget_path, records, scenarios="session"),
+                                   budget_path, "refusing to increase budgets")
+    shutil.rmtree(root, ignore_errors=True)
+    root, budget_path = test_root(fixtures.LEDGER_GENERATION)
+    with open(budget_path) as f:
+        stale = json.load(f)
+    # A generation bump is the explicit signal that the measurement changed:
+    # the stale ledger_work limits no longer describe it, so calibration
+    # re-baselines the scenario instead of refusing the over-budget source.
+    stale["_meta"]["ledger_work_generation"] = "ledger-work-previous"
+    for metric in stale["ledger_work"]:
+        stale["ledger_work"][metric]["limit"] = 10 ** 12
+    with open(budget_path, "w") as f:
+        json.dump(stale, f)
+    records = [base_record("ledger_work"), base_record("ledger_work")]
+    invoke(sys.executable, budget_path, records, scenarios="ledger_work")
+    changed = json.load(open(budget_path))
+    if changed["_meta"]["ledger_work_generation"] != fixtures.LEDGER_WORK_GENERATION:
+        raise AssertionError("stale-generation calibration did not stamp the measured generation")
+    metrics, _ = gate.collect([base_record("ledger_work")])
+    for metric, values in metrics.items():
+        expected = gate.budget_limit("ledger_work", metric, values)
+        if changed["ledger_work"][metric]["limit"] != expected:
+            raise AssertionError(f"ledger_work was not re-baselined from the run ({metric})")
+    shutil.rmtree(root, ignore_errors=True)
+
+    # The increase backstop still covers re-baselined scenarios: a stale
+    # generation unblocks the comparison, never the raise itself.
+    root, budget_path = test_root(fixtures.LEDGER_GENERATION)
+    with open(budget_path) as f:
+        stale = json.load(f)
+    stale["_meta"]["ledger_work_generation"] = "ledger-work-previous"
+    stale["ledger_work"]["instr"]["limit"] = 1
+    with open(budget_path, "w") as f:
+        json.dump(stale, f)
+    records = [base_record("ledger_work"), base_record("ledger_work")]
+    expect_rejection_without_write(lambda: invoke(sys.executable, budget_path, records, scenarios="ledger_work"),
                                    budget_path, "refusing to increase budgets")
     shutil.rmtree(root, ignore_errors=True)
     print("calibration checks OK: every measured scenario is recalibrated, unmeasured ones preserved")

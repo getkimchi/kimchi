@@ -1139,12 +1139,28 @@ def main():
             raise SystemExit("refusing to calibrate: records lack a work-counter tier; "
                              "a hidden sampler regression must not stamp a bogus _meta.counter")
         previous = json.load(open(args.budgets))
+        # A scenario whose budgets were calibrated on an older measurement
+        # generation is not comparable against those limits: the whole point
+        # of bumping a generation is that the old limits no longer describe
+        # the measurement, so comparing would deadlock the recalibration the
+        # bump exists to request. Skip them here; the write below replaces
+        # their limits and stamps the new generation, where --allow-budget-
+        # increase and review still gate any raise.
+        re_baselined = {}
         for sc, recs in ok_by_scenario.items():
+            generation = LEDGER_GENERATIONS.get(sc)
+            if generation is not None and previous.get("_meta", {}).get(generation[1]) != generation[0]:
+                re_baselined[sc] = generation[1]
+                continue
             for record in recs:
                 metrics, _ = collect([record])
                 failures = compare(sc, metrics, previous)[1]
                 if failures:
                     raise SystemExit(f"refusing to calibrate because the exact source failed its guards: {sc}: {failures}")
+        if re_baselined:
+            print("[gate] re-baselining scenarios with stale budget generations: "
+                  + ", ".join(f"{sc} (budgets pinned to an older {key})" for sc, key in sorted(re_baselined.items())),
+                  flush=True)
         # A rep that reconciled in a different implementation than the one
         # requested measures a different system. Stamping its numbers into
         # the budgets would calibrate the limits against the wrong
