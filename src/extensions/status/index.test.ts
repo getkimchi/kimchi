@@ -141,11 +141,13 @@ describe("buildStatusRows", () => {
 		expect(gatherStatusRows(context)).toContain("Prompt storage: unavailable")
 	})
 
-	it("uses cached prompt storage and clears it after logout", () => {
+	it("qualifies cached prompt storage as unconfirmed and clears it after logout", () => {
 		orgPolicyState.status = { kind: "cached", orgId: "org-1", fetchedAt: 1 }
 		orgPolicyState.policy = { promptStorage: { enabled: false, source: "USER" } }
 		const context = createContext({ sessionManager: { getSessionName: () => "my-session" } })
-		expect(gatherStatusRows(context)).toContain("Prompt storage: disabled · user")
+		expect(gatherStatusRows(context)).toContain(
+			"Prompt storage: disabled · user · cached, last confirmed 1970-01-01T00:00:00.001Z; current state unavailable",
+		)
 
 		// initOrgPolicy clears its in-memory holder and publishes no-credential on logout.
 		orgPolicyState.policy = undefined

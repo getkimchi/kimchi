@@ -214,7 +214,10 @@ const PROMPT_STORAGE_SCOPE_LABELS: Record<PromptStorageSource, string> = {
 function promptStorageStatusLabel(): string {
 	const storage = getOrgPolicy()?.promptStorage
 	if (!storage) return "unavailable"
-	return `${storage.enabled ? "enabled" : "disabled"} · ${PROMPT_STORAGE_SCOPE_LABELS[storage.source]}`
+	const resolved = `${storage.enabled ? "enabled" : "disabled"} · ${PROMPT_STORAGE_SCOPE_LABELS[storage.source]}`
+	const status = getOrgPolicyStatus()
+	if (status.kind !== "cached") return resolved
+	return `${resolved} · cached, last confirmed ${new Date(status.fetchedAt).toISOString()}; current state unavailable`
 }
 
 export function gatherStatusRows(ctx: ExtensionContext, sources: StatusSources = {}): string[] {
