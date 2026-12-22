@@ -2,7 +2,12 @@ import type { ExtensionCommandContext, ExtensionContext } from "@earendil-works/
 import { Key, matchesKey } from "@earendil-works/pi-tui"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { isToolExpanded, registerToolCall, resetState } from "../expand-state.js"
-import { createCommandContext, createContext, createReplacedSessionContext } from "./__mocks__/context.js"
+import {
+	createCommandContext,
+	createContext,
+	createReplacedSessionContext,
+	sendTerminalInput,
+} from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
 import { isBareExitAlias } from "./exit-utils.js"
 import { COOKING_PHRASES } from "./spinner.js"
@@ -313,6 +318,51 @@ describe("working status line", () => {
 		const { harness, ctx, last } = await startTurn()
 		await harness.getHandler("turn_end")({ type: "turn_end" } as never, ctx)
 		expect(last()).toContain("✻ Worked for")
+	})
+})
+
+describe("model-cycle skip notices", () => {
+	it("shows a distinct notice once per session and again after session_start", async () => {
+		const harness = createExtensionApi()
+		uiExtension(harness.api)
+		const models = [makeModel("current", 100_000), makeModel("small", 10_000), makeModel("big", 100_000)]
+		const ctx = createContext({
+			model: models[0],
+			modelRegistry: { getAvailable: () => models },
+			getContextUsage: () => ({ tokens: 50_000 }),
+			ui: { setHeader: vi.fn(), setFooter: vi.fn(), setEditorComponent: vi.fn() },
+		})
+		const notices = () => vi.mocked(ctx.ui.notify).mock.calls.filter(([text]) => String(text).startsWith("Skipped "))
+
+		await harness.emit("session_start", { type: "session_start", reason: "new" }, ctx)
+		sendTerminalInput(ctx, "\x10")
+		sendTerminalInput(ctx, "\x10")
+		expect(notices()).toHaveLength(1)
+
+		await harness.emit("session_start", { type: "session_start", reason: "new" }, ctx)
+		sendTerminalInput(ctx, "\x10")
+		expect(notices()).toHaveLength(2)
+	})
+
+	it("dedupes the same skipped models when the context token count changes", async () => {
+		const harness = createExtensionApi()
+		uiExtension(harness.api)
+		const models = [makeModel("current", 100_000), makeModel("small", 10_000), makeModel("big", 100_000)]
+		let tokens = 50_000
+		const ctx = createContext({
+			model: models[0],
+			modelRegistry: { getAvailable: () => models },
+			getContextUsage: () => ({ tokens }),
+			ui: { setHeader: vi.fn(), setFooter: vi.fn(), setEditorComponent: vi.fn() },
+		})
+		await harness.emit("session_start", { type: "session_start", reason: "new" }, ctx)
+
+		sendTerminalInput(ctx, "\x10")
+		tokens = 60_000
+		sendTerminalInput(ctx, "\x10")
+
+		const notices = vi.mocked(ctx.ui.notify).mock.calls.filter(([text]) => String(text).startsWith("Skipped "))
+		expect(notices).toHaveLength(1)
 	})
 })
 

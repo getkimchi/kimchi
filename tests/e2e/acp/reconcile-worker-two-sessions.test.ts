@@ -199,10 +199,7 @@ async function startSession(
 			{ stream: [`Created ${fileName} and committed it.`] },
 		],
 		seedHome(_home, cwd) {
-			seedGitRepository(
-				cwd,
-				label === "one" ? "https://github.com/example/kimchi-lab.git" : "https://github.com/example/kimchi-lab-two.git",
-			)
+			seedGitRepository(cwd, label === "one" ? "file:///kimchi-lab-one.git" : "file:///kimchi-lab-two.git")
 		},
 	})
 }

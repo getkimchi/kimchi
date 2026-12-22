@@ -114,3 +114,5 @@ vendor/superpowers/
 
 # TUI e2e per-file timings written in CI (KIMCHI_TUI_TIMINGS_OUT)
 tui-e2e-timings.json
+# TypeScript incremental build info (tsc -b runs, e.g. from review tooling)
+*.tsbuildinfo

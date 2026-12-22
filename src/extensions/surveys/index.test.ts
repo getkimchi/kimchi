@@ -122,6 +122,29 @@ describe("surveysExtension", () => {
 		}
 	})
 
+	it("logs a survey failure without notifying", async () => {
+		const tempDir = mkdtempSync(join(tmpdir(), "kimchi-surveys-"))
+		const configPath = join(tempDir, "config.json")
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
+		try {
+			const { handlers, api } = createMockApi()
+			surveysExtension({ configPath })(api)
+			const extCtx = createSurveyCtx()
+			extCtx.ui.custom.mockRejectedValue(new Error("boom"))
+			await getHandler(handlers, "session_start")({}, extCtx)
+			for (const text of ["one", "two", "three"]) {
+				await getHandler(handlers, "input")({ type: "input", text, source: "interactive" }, extCtx)
+				await getHandler(handlers, "agent_end")({ messages: [] }, extCtx)
+			}
+
+			await vi.waitFor(() => expect(warning).toHaveBeenCalledWith("kimchi: survey failed: boom"))
+			expect(extCtx.ui.notify).not.toHaveBeenCalled()
+		} finally {
+			warning.mockRestore()
+			rmSync(tempDir, { recursive: true, force: true })
+		}
+	})
+
 	it("registers no hooks when the survey has already been seen", () => {
 		const tempDir = mkdtempSync(join(tmpdir(), "kimchi-surveys-"))
 		const configPath = join(tempDir, "config.json")

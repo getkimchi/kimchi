@@ -59,23 +59,21 @@ const BUDGET = {
 	 *  design, trim before growing further. */
 	systemPromptInteractive: 3400,
 	/** buildSystemPrompt, headless variant (hasUserLoop: false — --print, json,
-	 *  piped IO; what TB2.1 exercises). Raised from 1120 for the #1474
-	 *  product-identity intro; measured 1132
-	 *  (includes the ## Language section). */
-	systemPromptHeadless: 1140,
+	 *  piped IO; what TB2.1 exercises). Frozen-environment labels add 56
+	 *  characters (14 estimated tokens) to the two date/repository fields;
+	 *  measured 1153 including the ## Language section. */
+	systemPromptHeadless: 1160,
 	/** Sum of name + description chars across resources/skills frontmatter,
 	 * including create-skill (gh/glab guidance lives in behaviour bodies, not
 	 * bundled skills). Rendered as a Codex-style markdown catalog (name +
 	 * description capped at 200 chars + path; no XML); this metric sums the
-	 * authored lengths, capped only at render time. After the bundled pptx
-	 * and pdf skills landed (descriptions trimmed) on top of the #1474
-	 * product-identity intro, and the bundled docx skill raised the catalog
-	 * to ~233, budgeted at 240. */
-	skillsCatalog: 300,
-	/** Total canonical system-prompt + skills surface (measured 3648: the
+	 * authored lengths, capped only at render time. The bundled factories skill
+	 * (~31 est) brought the catalog from 300 to 331; budgeted at 340. */
+	skillsCatalog: 340,
+	/** Total canonical system-prompt + skills surface (measured 3699: the
 	 *  interactive prompt above plus the bundled skills catalog — includes
 	 *  the ## Language section and ## Working Practices). */
-	total: 3700,
+	total: 3720,
 	/** Total canonical tool surface (17 tools after the DAP entry/session and
 	 *  Agent-continuation deferrals, the Skill resource gate, the mcp
 	 *  zero-server registration gate, and the lsp no-server detection gate;

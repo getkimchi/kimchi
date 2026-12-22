@@ -216,6 +216,54 @@ describe("runTerminal", () => {
 		expect(ui.notify).not.toHaveBeenCalledWith("Connecting to 33333333…", "info")
 	})
 
+	it("says it left the workspace by name after a normal exit", async () => {
+		const { ctx, ui } = makeCtx()
+		await runTerminal("33333333-3333-4333-8333-333333333333", ctx, {
+			_runChildWithTTYHandoff: vi.fn().mockResolvedValue(0),
+			workspaceName: "QA Ssh 1",
+		})
+		expect(ui.notify).toHaveBeenCalledWith("Left QA Ssh 1.", "info")
+	})
+
+	it("says it left the workspace by short ID when no name is passed", async () => {
+		const { ctx, ui } = makeCtx()
+		await runTerminal("33333333-3333-4333-8333-333333333333", ctx, {
+			_runChildWithTTYHandoff: vi.fn().mockResolvedValue(0),
+		})
+		expect(ui.notify).toHaveBeenCalledWith("Left 33333333.", "info")
+	})
+
+	it("prints the closing line once, after the connecting line", async () => {
+		const { ctx, ui } = makeCtx()
+		await runTerminal("33333333-3333-4333-8333-333333333333", ctx, {
+			_runChildWithTTYHandoff: vi.fn().mockResolvedValue(0),
+			workspaceName: "QA Ssh 1",
+		})
+		const messages = vi.mocked(ui.notify).mock.calls.map(([message]) => message)
+		expect(messages.indexOf("Left QA Ssh 1.")).toBeGreaterThan(messages.indexOf("Connecting to QA Ssh 1…"))
+		expect(messages.filter((m) => m === "Left QA Ssh 1.")).toHaveLength(1)
+	})
+
+	it("keeps only the warning when ssh itself exits with 255", async () => {
+		const { ctx, ui } = makeCtx()
+		await runTerminal("33333333-3333-4333-8333-333333333333", ctx, {
+			_runChildWithTTYHandoff: vi.fn().mockResolvedValue(255),
+			workspaceName: "QA Ssh 1",
+		})
+		expect(ui.notify).toHaveBeenCalledWith("ssh exited with code 255.", "warning")
+		expect(ui.notify).not.toHaveBeenCalledWith("Left QA Ssh 1 (exit 255).", "info")
+	})
+
+	it("reports another non-zero exit as an informational closing line", async () => {
+		const { ctx, ui } = makeCtx()
+		await runTerminal("33333333-3333-4333-8333-333333333333", ctx, {
+			_runChildWithTTYHandoff: vi.fn().mockResolvedValue(128),
+			workspaceName: "QA Ssh 1",
+		})
+		expect(ui.notify).toHaveBeenCalledWith("Left QA Ssh 1 (exit 128).", "info")
+		expect(ui.notify).not.toHaveBeenCalledWith("ssh exited with code 128.", "warning")
+	})
+
 	it("builds the expected ssh argv and env, returning on exit 0", async () => {
 		const { ctx } = makeCtx()
 		const runChild = vi.fn().mockResolvedValue(0)
@@ -393,6 +441,7 @@ describe("runTerminal", () => {
 			"Failed to launch ssh: Could not pause the Kimchi screen: stop failed",
 			"error",
 		)
+		expect(ui.notify).not.toHaveBeenCalledWith(expect.stringMatching(/^Left /), "info")
 	})
 
 	it("refuses with the empty-workspaces message when no arg and the account has no workspaces", async () => {
@@ -452,16 +501,16 @@ describe("runTerminal", () => {
 		expect(runChild).toHaveBeenCalledOnce()
 	})
 
-	it("warns when ssh exits non-zero but does not throw", async () => {
+	it("informs when a remote command exits non-zero but ssh does not throw", async () => {
 		const { ctx, ui } = makeCtx()
 		const runChild = vi.fn().mockResolvedValue(42)
 
 		await runTerminal("33333333-3333-4333-8333-333333333333", ctx, { _runChildWithTTYHandoff: runChild })
 
-		expect(ui.notify).toHaveBeenCalledWith(expect.stringContaining("42"), "warning")
+		expect(ui.notify).toHaveBeenCalledWith("Left 33333333 (exit 42).", "info")
 	})
 
-	it("does not warn for the benign interactive-exit codes 130 (SIGINT) and 143 (SIGTERM)", async () => {
+	it("treats exit codes 130 (SIGINT) and 143 (SIGTERM) as a normal exit", async () => {
 		for (const code of [130, 143]) {
 			const { ctx, ui } = makeCtx()
 			const runChild = vi.fn().mockResolvedValue(code)
@@ -469,6 +518,7 @@ describe("runTerminal", () => {
 			await runTerminal("33333333-3333-4333-8333-333333333333", ctx, { _runChildWithTTYHandoff: runChild })
 
 			expect(ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("exited with code"), "warning")
+			expect(ui.notify).toHaveBeenCalledWith("Left 33333333.", "info")
 		}
 	})
 

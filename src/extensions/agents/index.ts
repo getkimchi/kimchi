@@ -34,6 +34,7 @@ import { isToolExpanded, registerToolCall } from "../../expand-state.js"
 import { isProjectScopeAllowed } from "../../project-scope-trust.js"
 import { type BackgroundAgentItem, registerBackgroundWorkProvider } from "../../shared/background-work.js"
 import { raceWithTimeout } from "../../shared/race-with-timeout.js"
+import { logTuiNotice } from "../../tui-console.js"
 import { notifyUser } from "../../utils/notify-user.js"
 import { USER_INPUT_POLL_MS, watchQueuedUserInput } from "../../utils/queued-input-watch.js"
 import { sanitizeTerminalDisplayText } from "../../utils/terminal-text.js"
@@ -1765,9 +1766,8 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 		widget.update()
 		const backgroundCount = handoff.records.filter((r) => r.isBackground).length
 		if (backgroundCount > 0 && ctx.hasUI) {
-			ctx.ui.notify?.(
+			logTuiNotice(
 				`${backgroundCount} background agent${backgroundCount === 1 ? "" : "s"} continue running from the previous session`,
-				"info",
 			)
 		}
 	})
@@ -2002,20 +2002,11 @@ export default function (pi: ExtensionAPI, resources: SessionResourceFlags = {})
 	// them) are persisted in the session transcript — resume them here so the
 	// user sees the still-running cloud agent (and gets the completion
 	// dropdown once it finishes).
-	pi.on("session_start", async (event, ctx) => {
+	pi.on("session_start", async (_event, ctx) => {
 		// Subagent sessions don't own remote runs — the dispatch happens in the
 		// main session, whose transcript holds the remote_run:state entries.
 		if (process.env[PARENT_SESSION_ID_ENV_KEY]) return
 		const resumable = findResumableRemoteRuns(ctx.sessionManager)
-		// Explicit continuation intent and no resumable remote runs: name the
-		// outcome instead of a silent boot. reason "resume" covers every resume
-		// mechanism (-c / --resume / --session load an existing session); a fresh
-		// boot fires "startup".
-		if (resumable.length === 0 && ctx.hasUI) {
-			if (event.reason === "resume") {
-				ctx.ui.notify?.("Continued session — no in-progress remote runs to resume")
-			}
-		}
 		if (resumable.length === 0) return
 		// The widget needs a UI context to render at all — normally the remote
 		// dispatch (spawnRemoteAgentFn) or the first local tool_execution_start

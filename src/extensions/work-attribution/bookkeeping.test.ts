@@ -56,12 +56,14 @@ installKimchiHostPorts();
 
 import { changeWorkIssue } from ${moduleUrl("./issues.ts")};
 import { readWorkRecords } from ${moduleUrl("./summary.ts")};
+import { importSpool } from "@getkimchi/kimchi-bridge/ledger";
 const ctx = { cwd: ${JSON.stringify(cwd)}, sessionManager: { getSessionId: () => "bookkeeping" } };
 setWorkId(ctx, ${JSON.stringify(WORK)});
 saveNewWorkScope(${JSON.stringify(WORK)}, ${JSON.stringify(scope)});
 saveNewWorkScope(${JSON.stringify(WORK)}, { ...${JSON.stringify(scope)}, repository: "must-not-replace" });
 changeWorkIssue(${JSON.stringify(agentDir)}, ${JSON.stringify(WORK)}, "bookkeeping", "ABC-123");
 await createTrackedWriteTool(ctx, "write").execute("write", { path: "native.txt", content: "native evidence" });
+importSpool(${JSON.stringify(agentDir)});
 console.log(JSON.stringify({ scope: readWorkScope(${JSON.stringify(WORK)}), transitions: readWorkRecords(${JSON.stringify(agentDir)}).filter(row => row.type === "file_transition").length }));
 `,
 	)
@@ -74,6 +76,8 @@ installKimchiHostPorts();
 
 import { readWorkIssue } from ${moduleUrl("./issues.ts")};
 import { readWorkRecords } from ${moduleUrl("./summary.ts")};
+import { importSpool } from "@getkimchi/kimchi-bridge/ledger";
+importSpool(${JSON.stringify(agentDir)});
 console.log(JSON.stringify({ scope: readWorkScope(${JSON.stringify(WORK)}), issue: readWorkIssue(${JSON.stringify(agentDir)}, ${JSON.stringify(WORK)}), transitions: readWorkRecords(${JSON.stringify(agentDir)}).filter(row => row.type === "file_transition").length }));
 `,
 	)

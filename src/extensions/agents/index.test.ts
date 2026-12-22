@@ -1290,7 +1290,7 @@ describe("remote run session resume (persisted across kimchi restarts)", () => {
 		return { type: "custom", customType: "remote_run:state", data, id: "e1", parentId: null, timestamp: "" }
 	}
 
-	it("reports a bare outcome line on explicit continuation with no resumable runs", async () => {
+	it("stays silent on explicit continuation with no resumable runs", async () => {
 		const notify = vi.fn()
 		const pi = makeMockPi()
 		agentsExtension(pi)
@@ -1298,7 +1298,7 @@ describe("remote run session resume (persisted across kimchi restarts)", () => {
 		const ctx = createContext({ cwd: "/work/myrepo", ui: { notify } })
 		await fireSessionStart(pi, ctx, { type: "session_start", reason: "resume" })
 
-		expect(notify).toHaveBeenCalledWith("Continued session — no in-progress remote runs to resume")
+		expect(notify).not.toHaveBeenCalled()
 		expect(currentManager().resumeRemoteRecord).not.toHaveBeenCalled()
 	})
 
@@ -2878,6 +2878,7 @@ describe("local agents survive session replacement (fork/new)", () => {
 			sessionManager: { getSessionFile: () => "/tmp/new-session.json" },
 			ui: { notify: notify2 },
 		})
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
 		agentsExtension(pi2.api)
 		const manager2 = latestManagerInstance()
 		await pi2.emit(
@@ -2887,7 +2888,8 @@ describe("local agents survive session replacement (fork/new)", () => {
 		)
 
 		expect(peekHandoff("/tmp/old-session.json")).toBeUndefined()
-		expect(notify2).toHaveBeenCalledWith("1 background agent continue running from the previous session", "info")
+		expect(notify2).not.toHaveBeenCalledWith("1 background agent continue running from the previous session", "info")
+		expect(warning).toHaveBeenCalledWith("kimchi: 1 background agent continue running from the previous session")
 		expect(manager2.adoptRecords).toHaveBeenCalledWith(
 			[expect.objectContaining({ id })],
 			[],

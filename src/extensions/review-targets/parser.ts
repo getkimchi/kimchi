@@ -1,4 +1,3 @@
-import { assertReviewLensId, type ReviewLensId } from "../review-panel/lenses.js"
 import { REVIEW_CONTEXT_FILE_COUNT } from "./change-context.js"
 import { parseProviderReviewUrl } from "./provider-url.js"
 import type { ParsedReviewRequest, ReviewBranchPreference, ReviewPanelParseResult } from "./types.js"
@@ -65,7 +64,7 @@ function extractPanelOptions(args: readonly string[]): {
 } {
 	const targetArgs: string[] = []
 	const contextFiles: string[] = []
-	const lenses: ReviewLensId[] = []
+	const lenses: string[] = []
 	let all = false
 	let concurrency: number | undefined
 	let sawConcurrency = false
@@ -84,8 +83,9 @@ function extractPanelOptions(args: readonly string[]): {
 		}
 		if (option === "--lens") {
 			const { value, nextIndex } = optionValue(args, index, "--lens")
-			const lens = assertReviewLensId(value)
-			if (!lenses.includes(lens)) lenses.push(lens)
+			const values = value.split(",")
+			if (values.some((lens) => !lens)) throw argumentError("--lens requires non-empty comma-separated lens IDs.")
+			for (const lens of values) if (!lenses.includes(lens)) lenses.push(lens)
 			index = nextIndex
 			continue
 		}
@@ -111,7 +111,11 @@ function extractPanelOptions(args: readonly string[]): {
 		targetArgs.push(argument)
 	}
 	if (all && lenses.length > 0) throw argumentError("--lens cannot be combined with --all.")
-	return { targetArgs, panel: { lenses, all, concurrency }, contextFiles }
+	return {
+		targetArgs,
+		panel: { lenses, all, concurrency },
+		contextFiles,
+	}
 }
 
 export interface ReviewTargetGrammar {

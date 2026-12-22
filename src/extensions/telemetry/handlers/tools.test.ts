@@ -1616,6 +1616,43 @@ describe("handlers/tools", () => {
 			expect(completed?.attrs.output_truncated).toBe("true")
 		})
 
+		it("classifies failed and truncated scripts when a blocked-work reminder trails the result", async () => {
+			const piCtx = createContext({ model: { id: "claude-3-5-sonnet" } })
+			const ctx = new TelemetryContext(makeConfig())
+			const reminder =
+				"\n\n1 tool call was blocked by this check-in before it closed (bash(echo deployed >> deploy.log)). If this script did not already do so, re-issue it (or its updated equivalent) now — the gate does not replay blocked calls."
+			const truncatedOutput =
+				"Warning: truncated output (original token count: 1234)\nTotal output lines: 900\n\nhead…900 tokens truncated…tail\n\n[Full output: /tmp/spill.txt (read with offset/limit)]"
+
+			const failed = codemodeResult({ calls: [] }, "partial\n\nScript error:\nError: boom", true)
+			handleToolExecutionStart(ctx, { toolCallId: "cm-trail-fail", toolName: "codemode", args: {} })
+			handleToolExecutionEnd(ctx, piCtx, {
+				toolCallId: "cm-trail-fail",
+				isError: true,
+				result: { ...failed, content: [...failed.content, { type: "text", text: reminder }] },
+			})
+
+			const truncated = codemodeResult({ calls: [], fullOutputPath: "/tmp/spill.txt" }, truncatedOutput)
+			handleToolExecutionStart(ctx, { toolCallId: "cm-trail-trunc", toolName: "codemode", args: {} })
+			handleToolExecutionEnd(ctx, piCtx, {
+				toolCallId: "cm-trail-trunc",
+				isError: false,
+				result: { ...truncated, content: [...truncated.content, { type: "text", text: reminder }] },
+			})
+
+			ctx.flushLogBuffer()
+			await Promise.allSettled([...ctx.inFlight])
+			const events = parseLogEvents(fetchMock)
+
+			const error = events.find((e) => e.eventName === "error")
+			expect(error?.attrs.error_message).toBe("Codemode script error")
+			const completed = events.find(
+				(e) => e.attrs.tool_use_id === "cm-trail-trunc" && e.eventName === "codemode.completed",
+			)
+			expect(completed?.attrs.output_truncated).toBe("true")
+			expect(JSON.stringify(events)).not.toContain("deploy.log")
+		})
+
 		it("records an aborted script in codemode.completed but emits no error", async () => {
 			const piCtx = createContext({ model: { id: "claude-3-5-sonnet" } })
 			const ctx = new TelemetryContext(makeConfig())

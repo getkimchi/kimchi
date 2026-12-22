@@ -444,8 +444,10 @@ describe("journal problems during live plan continuation", () => {
 	])("adopts the plan, remembers its input and names the journal with %s in its warning", async (_kind, name, content, problem) => {
 		vi.spyOn(semantic, "workMatchingAvailable").mockReturnValue(true)
 		const remember = vi.spyOn(semantic, "rememberWorkIntent").mockResolvedValue()
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
 		const { ctx, journal } = await continuePlan(name, content)
-		expect(ctx.ui.notify).toHaveBeenCalledWith(`Work attribution unavailable: ${problem} in ${journal}:1`, "warning")
+		expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("Work attribution unavailable"), "warning")
+		expect(warning).toHaveBeenCalledWith(`kimchi: work attribution unavailable: ${problem} in ${journal}:1`)
 		// The blocked confirmation must not also drop the adopted work's matching memory.
 		expect(remember).toHaveBeenCalledWith(dir, planned, "Implement /plans/plan.md")
 	})

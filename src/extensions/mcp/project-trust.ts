@@ -16,6 +16,14 @@ const DO_NOT_TRUST = "Do not trust"
 export const MCP_PROJECT_TRUST_WARNING =
 	"Project MCP configuration is not trusted. Kimchi did not start project-defined MCP servers; user-level MCP configuration remains available. Use /trust and restart Kimchi to change this decision."
 
+export function hasStoredMcpTrustDecline(cwd: string, agentDir: string = getAgentDir()): boolean {
+	try {
+		return new ProjectTrustStore(agentDir).get(cwd) === false
+	} catch {
+		return false
+	}
+}
+
 interface McpProjectTrustOptions {
 	projectConfig: McpConfig
 	userConfig: McpConfig
@@ -25,9 +33,10 @@ interface McpProjectTrustOptions {
 }
 
 /**
- * Answers to "Trust (this session only)", keyed by cwd. The persisted store
- * never sees these, but subagents spawned by the same process re-run this
- * resolver headlessly — without the cache every child would fail closed and
+ * Session-only trust decisions ("Trust (this session only)"), keyed by cwd.
+ * The persisted store never sees these, but subagents spawned by the same
+ * process re-run this resolver headlessly — without the cache every child
+ * would fail closed and
  * silently drop the project MCP servers the parent is already using. A key
  * is only ever written after a real prompt in a TUI session, so the cache
  * cannot widen trust beyond an explicit interactive pick.

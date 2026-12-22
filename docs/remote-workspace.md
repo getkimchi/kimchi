@@ -85,7 +85,10 @@ Rows show the workspace name as you typed it, the same as the console (for examp
 `QA Test_1`). A workspace without a name shows its SSH alias, then the first 8 characters of
 its ID. Kimchi gives such a workspace the name of your local folder when you start or open a
 session in it, stop a session, or resume it from the panel. Search matches the name a
-row shows, and the SSH alias without its `kimchi-` prefix.
+row shows, and the SSH alias of a named workspace. An alias query must start with `kimchi-`
+and continue past the prefix, for example `kimchi-pay` or the full alias. `kimchi` and
+`kimchi-` alone do not match through the alias, but still match names and the displayed
+aliases of unnamed workspaces as before.
 
 | Key | Action |
 |---|---|
@@ -240,8 +243,8 @@ cancel the sessions show again with no message. `←` goes to the workspace list
 
 The search line is the first line under the title, with a divider under it. When it is empty
 it reads `/ Search workspaces…` or `/ Search sessions…`. `/` focuses it on either level. Typing filters the rows (case-insensitive
-substring): workspaces by name, sessions by title, full folder and tmux name. While the search line has focus, letters are text,
-not shortcuts.
+substring): workspaces by name and SSH alias, sessions by title, full folder and tmux name. For a named workspace, an alias query
+must go past the `kimchi-` prefix, as described above. While the search line has focus, letters are text, not shortcuts.
 
 | Key | Action |
 |---|---|
@@ -527,6 +530,63 @@ when the mode came from a launch flag. This includes YOLO. The org policy still 
 workspace. The resume row and saved chats do not get the local mode: a saved chat keeps its own
 mode.
 
+A new session also starts on the model that your local session uses at that moment. The
+workspace checks the model when kimchi starts there. If the workspace does not serve the model,
+or the model needs a sign-in that the workspace does not have (local sign-ins are not copied),
+the session starts on the workspace default and says why:
+
+| Case | Notice in the session |
+| --- | --- |
+| The model is not served there | `Your local model <provider>/<id> is not available in this workspace. This session uses <model>.` |
+| The model's provider has no sign-in there | `Your local model <provider>/<id> needs a sign-in for <provider>, and this workspace does not have one. This session uses <model>. To use it here, sign in with /login.` |
+
+The model is not saved as the workspace default. `/new` in the session starts on the workspace
+default. The resume row and saved chats keep their own model.
+
+### Local packages in the harness config
+
+Kimchi copies `settings.json` from your harness config to the workspace. Before the copy, it
+takes out the `packages` entries that point to a local path: an absolute path, a relative path,
+a bare path or a `file:` URL. These paths are on your computer, so the workspace cannot load
+them. Kimchi also takes out `npm:@kimchi-dev/kimchictl` (any version) without a notice, because
+nothing in the workspace uses it. Other `packages` entries, such as `npm:` and `git:` sources,
+are copied. All other settings are copied as they are, also when they hold local paths.
+
+Your local `settings.json` does not change. Kimchi writes the filtered copy to a temporary
+folder and cleans it up on a best-effort basis after the copy.
+
+When at least one local package was left out, kimchi shows one warning before the session
+starts. It lists every source that was left out, as it is written in `settings.json`:
+
+```
+Local packages not copied to this workspace:
+  ./packages/team-tools
+  file:///Users/me/my-package
+
+Kimchi will not load these packages from the copied settings. Your local settings.json is unchanged.
+Use npm:/git: sources, or install and configure the packages in the workspace.
+```
+
+The warning stays in the local chat, so you can read it after you leave the session. The remote
+screen shows the same event:
+
+- With tmux, the bottom line shows a short form for 4 seconds, or until you press a key:
+  `2 local packages not copied: team-tools, my-package. Leave to see details.` Each package is
+  named by the last part of its path.
+- Without tmux, the full warning is printed on one line before kimchi starts.
+
+These messages are added to the clone and no-tmux messages, joined with ` · `. They do not
+replace them.
+
+- No local package left out: no package message.
+- The config copy failed: no package message. Kimchi shows its usual
+  `Could not sync harness config to sandbox: <reason>` warning.
+- Opening a saved chat copies the config too, so it shows the same messages as a new session.
+- Reattaching to a running session copies nothing, so it shows no package message.
+
+Kimchi does not check whether the same path exists in the workspace. It always leaves local
+packages out.
+
 ### Attached to a session
 
 While you are attached, the screen belongs to the kimchi in the workspace. tmux shows one line
@@ -560,7 +620,9 @@ handover that is not a warning (`Using the existing folder ~/<repo>.`) is added 
 What you need to know inside the session is also shown on the remote screen. With tmux, a
 failed clone replaces the bottom line for 4 seconds, or until you press a key, with
 `Could not clone <owner/repo>. Started in home. Leave to see why.` Without tmux, the full text
-of the failed clone and the missing tmux is printed before kimchi starts.
+of the failed clone and the missing tmux is printed before kimchi starts. Local packages that
+were not copied are shown the same way, see
+[Local packages in the harness config](#local-packages-in-the-harness-config).
 
 A hibernated workspace stops every process, so its tmux sessions end too. The chats stay
 saved. To continue one, open the workspace with `→` and press `Enter` on
@@ -577,7 +639,8 @@ The same text is printed in the workspace before kimchi starts. The warning stay
 after you come back. The session ends when you leave, so the
 notice after it is always the "ended" one. `Ctrl+\` goes to the remote kimchi in this mode;
 leave with `/quit`. The session level lists the saved chats, and
-`Enter` opens one the same way. A new session also exports `KIMCHI_PERMISSIONS` before the start.
+`Enter` opens one the same way. A new session also exports `KIMCHI_PERMISSIONS` and
+`KIMCHI_START_MODEL` before the start.
 
 ### The remote contract
 
@@ -599,7 +662,9 @@ gets sessions that `/remote-workspaces` lists and attaches, and the other way ar
   chat ID. Without the socket the chat is unknown.
 - The environment has `KIMCHI_TMUX=1`, `KIMCHI_WORKSPACE_NAME=<name>` and
   `COLORTERM=truecolor`. A new session can also have `KIMCHI_PERMISSIONS=<mode>`. A client may
-  leave it out, and kimchi then picks its own mode.
+  leave it out, and kimchi then picks its own mode. It can also have
+  `KIMCHI_START_MODEL=<provider>/<id>`. kimchi reads it once, for its first session, and removes
+  it from its environment. Without it, kimchi starts on its default model.
 - Listing uses `list-sessions -F` with the fields session name, created, last activity,
   attached clients and pane folder, separated by tab characters.
 - Chats are in the remote kimchi's normal session store. No client writes there.
@@ -620,10 +685,10 @@ gets sessions that `/remote-workspaces` lists and attaches, and the other way ar
 - For the same reason, `/resume` inside that session uses the mode from the start and not the
   mode saved in the other chat. A chat that was already open in the same kimchi process keeps its
   mode.
-- A new session does not always start on your current local model. The model reaches the workspace
-  only when it is saved in `settings.json`, which kimchi copies. A model set with `kimchi --model`
-  or `/model <name>` is usually not saved there. When your organization has the Auto model, the
-  session always starts on Auto. Use `/model` in the workspace to change it.
+- The local thinking level is not passed. The session uses the workspace's own setting.
+- tmux keeps `KIMCHI_START_MODEL` and `KIMCHI_PERMISSIONS` in the session's environment. A
+  kimchi that you start by hand in a new tmux window of that session also gets them.
+- A workspace with an older kimchi ignores `KIMCHI_START_MODEL` and starts on its default model.
 
 ## Seeing that you are remote
 

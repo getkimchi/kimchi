@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest"
 import { createCommandContext } from "../__mocks__/context.js"
+import { createModel } from "../__mocks__/model-registry.js"
 import { clearPermissionModeEnv, setPermissionMode } from "../permissions/mode-controller.js"
 import { unregisterSessionPermissionFlagController } from "../permissions/mode-controller-registry.js"
 import { buildContext } from "./context.js"
@@ -41,5 +42,19 @@ describe("buildContext: permission mode", () => {
 
 	it("returns undefined when the session has no mode", () => {
 		expect(contextFor(A).getPermissionMode?.()).toBeUndefined()
+	})
+})
+
+describe("buildContext: model", () => {
+	it("returns the current model, and the new one after a change", () => {
+		const command = createCommandContext({ model: createModel("kimi-k2.6") })
+		const ctx = buildContext(command)
+		expect(ctx.getModel?.()).toBe("kimchi-dev/kimi-k2.6")
+		Object.assign(command, { model: createModel("gpt-5", "openai-codex") })
+		expect(ctx.getModel?.()).toBe("openai-codex/gpt-5")
+	})
+
+	it("returns undefined when no model is selected", () => {
+		expect(buildContext(createCommandContext({ model: undefined })).getModel?.()).toBeUndefined()
 	})
 })

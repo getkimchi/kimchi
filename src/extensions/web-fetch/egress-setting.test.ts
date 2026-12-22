@@ -23,6 +23,7 @@ describe("readEgressPolicy", () => {
 		rmSync(GLOBAL_CONFIG_DIR, { recursive: true, force: true })
 		rmSync(projectDir, { recursive: true, force: true })
 		vi.restoreAllMocks()
+		vi.unstubAllEnvs()
 	})
 
 	it("uses the isolated test home, not the real one", () => {
@@ -35,7 +36,7 @@ describe("readEgressPolicy", () => {
 		writeFileSync(GLOBAL_CONFIG_PATH, JSON.stringify({ webFetch: { allowPrivateNetworks: true } }))
 		const { readEgressPolicy } = await import("./egress-setting.js")
 
-		expect(readEgressPolicy()).toEqual({ allowPrivateNetworks: true })
+		expect(readEgressPolicy()).toEqual({ allowPrivateNetworks: true, proxyHostnameConnect: false })
 	})
 
 	it("readEgressPolicy re-reads the setting on every call", async () => {
@@ -45,6 +46,19 @@ describe("readEgressPolicy", () => {
 
 		writeFileSync(GLOBAL_CONFIG_PATH, JSON.stringify({ webFetch: { allowPrivateNetworks: true } }))
 		expect(readEgressPolicy().allowPrivateNetworks).toBe(true)
+	})
+
+	it("readEgressPolicy reads the proxy hostname-connect env opt-in", async () => {
+		const { readEgressPolicy } = await import("./egress-setting.js")
+
+		vi.stubEnv("KIMCHI_WEB_FETCH_PROXY_HOSTNAME_CONNECT", "1")
+		expect(readEgressPolicy().proxyHostnameConnect).toBe(true)
+
+		vi.stubEnv("KIMCHI_WEB_FETCH_PROXY_HOSTNAME_CONNECT", " TRUE ")
+		expect(readEgressPolicy().proxyHostnameConnect).toBe(true)
+
+		vi.stubEnv("KIMCHI_WEB_FETCH_PROXY_HOSTNAME_CONNECT", "0")
+		expect(readEgressPolicy().proxyHostnameConnect).toBe(false)
 	})
 
 	it("opt-in set only in project config stays blocked", async () => {
@@ -59,5 +73,18 @@ describe("readEgressPolicy", () => {
 
 		expect(readEgressPolicy().allowPrivateNetworks).toBe(false)
 		expect(checkAddress("10.0.0.5", readEgressPolicy()).allowed).toBe(false)
+	})
+
+	it("proxy hostname-connect opt-in set only in project config stays off", async () => {
+		mkdirSync(join(projectDir, ".kimchi"), { recursive: true })
+		writeFileSync(
+			join(projectDir, ".kimchi", "config.json"),
+			JSON.stringify({ webFetch: { proxyHostnameConnect: true } }),
+		)
+		setProjectScopeTrusted(projectDir, true)
+		vi.spyOn(process, "cwd").mockReturnValue(projectDir)
+		const { readEgressPolicy } = await import("./egress-setting.js")
+
+		expect(readEgressPolicy().proxyHostnameConnect).toBe(false)
 	})
 })

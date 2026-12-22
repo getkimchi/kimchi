@@ -3,7 +3,7 @@ import { loadWorkspaceFile, WorkspaceFileError } from "../../../sandbox/cloud/wo
 import type { WorkspaceFileState } from "./state.js"
 
 /**
- * Reads `kimchi_workspace.yaml` for the Default row, as /remote-run does.
+ * Reads `kimchi_workspace.yaml` for the Default row.
  * A broken file is a state, not a throw: it blocks only Default, and templates never use the file.
  */
 export function readWorkspaceFile(cwd: string): WorkspaceFileState {

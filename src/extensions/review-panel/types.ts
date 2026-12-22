@@ -10,17 +10,28 @@ import type {
 	ReviewSummaryRecord,
 } from "../review-submit/store.js"
 import type { ResolvedReviewScope, ResolvedReviewTarget } from "../review-targets/types.js"
+import type { CustomReviewLensSource } from "./custom-lenses.js"
 import type { ReviewLensId, ReviewPanelArguments, ReviewPanelSelectionInput } from "./lenses.js"
 
 export const REVIEW_PANEL_STATE_VERSION = "review-panel/v1"
 export const REVIEW_RECONCILIATION_REQUEST_VERSION = "review-reconciliation-request/v1"
 export const REVIEW_RECONCILIATION_VERSION = "review-reconciliation/v1"
 
+export const REVIEW_FINDING_ADMISSIONS = [
+	"demonstrated_current_defect",
+	"supported_path_failure",
+	"critical_path_test_risk",
+	"low_impact_discrepancy",
+] as const
+
 export const RECONCILIATION_TRIAGE_LIMITS = {
 	originEvidenceCharacters: 2000,
 	deliberateEvidenceCharacters: 2000,
 	safetyBoundaryHarmCharacters: 2000,
 	triggerNoteCharacters: 1000,
+	contraryEvidenceCharacters: 2000,
+	testSearchCharacters: 1000,
+	discrepancyCharacters: 500,
 	failingCommands: 50,
 	failingCommandCharacters: 2000,
 	summaryItems: 20,
@@ -42,6 +53,10 @@ export interface ReviewPanelCandidate {
 
 export interface ReviewLensRunState {
 	id: ReviewLensId
+	/** Custom display name; built-ins use their ID. */
+	name?: string
+	/** Config tier recorded with a custom lens at panel creation. */
+	source?: CustomReviewLensSource
 	writer: string
 	status: ReviewLensStatus
 	reasons: string[]
@@ -56,6 +71,17 @@ export interface ReconciliationDecision {
 	/** Identity of the semantic finding for retained/merged candidates. */
 	finding?: string
 	reason: string
+}
+
+export interface ReconciliationFindingVerification {
+	/** Structured reason this finding is eligible for its submitted priority. */
+	admission: (typeof REVIEW_FINDING_ADMISSIONS)[number]
+	/** Short contrary-evidence check, including the supported caller or entry point examined. */
+	contrary_evidence: string
+	/** Outside-diff test search, or an explicit statement that this is not a missing-test claim. */
+	test_search: string
+	/** Concrete discrepancy required for a low-impact P4 observation; empty means drop. */
+	discrepancy: string
 }
 
 export interface ReconciliationFindingTriage {
@@ -97,8 +123,10 @@ export interface ReconciliationFinding
 	type?: FindingInput["type"]
 	/** Evidence-based rationale required for retained single-candidate body corrections. */
 	correction_reason?: string
-	/** Required for P0–P2 submissions; optional for lower priorities and legacy cached records. */
+	/** Required for P0–P3 and for a P4 that promotes to P3; optional for low-impact P4 and legacy records. */
 	triage?: ReconciliationFindingTriage
+	/** Required on every fresh finding; absent only in legacy cached records. Never published in review-finding/v1. */
+	verification?: ReconciliationFindingVerification
 }
 
 export interface ReconciliationThread {
@@ -149,6 +177,8 @@ export interface ReviewReconciliationState {
 	/** Complete source IDs per final finding; derived_from is capped only in the published file. */
 	provenance?: Record<string, string[]>
 	provenanceTruncatedCount?: number
+	/** Semantic finding IDs with fully validated established-pattern evidence; absent in legacy state. */
+	validatedRootCausePatternIds?: string[]
 	semantic?: SemanticReconciliation
 }
 
@@ -164,6 +194,8 @@ export interface ReviewPanelRunState {
 	panel: ReviewPanelArguments & {
 		resolved: Array<{
 			id: ReviewLensId
+			name?: string
+			source?: CustomReviewLensSource
 			writer: string
 			focus: string
 			reasons: string[]
@@ -181,6 +213,9 @@ export interface ReviewPanelRunState {
 
 export interface ReviewPanelLensProgress {
 	id: ReviewLensId
+	/** Custom display name; omitted for built-ins and when only an ID is carried on the wire. */
+	name?: string
+	source?: CustomReviewLensSource
 	writer: string
 	status: ReviewLensStatus
 	reasons: string[]

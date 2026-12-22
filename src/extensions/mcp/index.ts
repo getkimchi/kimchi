@@ -52,7 +52,7 @@ import {
 import { migrateLegacyOAuthCredentials } from "./oauth-migration.js"
 import { installOfflineAccessAuthorizationUrlTransform } from "./oauth-offline-access.js"
 import { McpOAuthTurnContinuation } from "./oauth-turn-continuation.js"
-import { MCP_PROJECT_TRUST_WARNING, resolveMcpProjectTrust } from "./project-trust.js"
+import { hasStoredMcpTrustDecline, MCP_PROJECT_TRUST_WARNING, resolveMcpProjectTrust } from "./project-trust.js"
 import { collectReadOnlyMcpWireNames } from "./read-only.js"
 import { cleanupStrayMcpOAuthEntriesBestEffort } from "./stray-oauth-entry-cleanup.js"
 
@@ -675,7 +675,7 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 				...selectedResult.warnings,
 				...oauthWarnings,
 				...(legacyConfigWarning === undefined ? [] : [legacyConfigWarning]),
-				...(projectTrusted ? [] : [MCP_PROJECT_TRUST_WARNING]),
+				...(projectTrusted || hasStoredMcpTrustDecline(ctx.cwd) ? [] : [MCP_PROJECT_TRUST_WARNING]),
 			]
 			// Optional candidates join the proxy surface only when their live catalog is usable.
 			baseLookupConfig = withoutBuiltInGateway(effectiveConfig, gateway)
@@ -799,6 +799,7 @@ function installMcpAdapterExtension(pi: ExtensionAPI, options: KimchiMcpAdapterE
 
 		for (const warning of warnings) {
 			if (options.suppressWarnings) continue
+			if (warning === MCP_PROJECT_TRUST_WARNING && hasStoredMcpTrustDecline(ctx.cwd)) continue
 			notifyUser(ctx, warning, "warning")
 		}
 		for (const handler of upstreamHandlers.session_start) await handler(event, ctx)
