@@ -2,12 +2,14 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { startConsoleLineCapture } from "./console-lines.js"
 import { SENTRY_DSN } from "./dsn.js"
 import { createReportingGate } from "./gate.js"
 import { disableReporting, initReporting, type ReportingOptions } from "./report.js"
 import { createSentryDestination } from "./sentry.js"
 import { startReporting } from "./start.js"
 
+vi.mock("./console-lines.js", () => ({ startConsoleLineCapture: vi.fn() }))
 vi.mock("./gate.js", () => ({ createReportingGate: vi.fn() }))
 vi.mock("./report.js", () => ({ disableReporting: vi.fn(), initReporting: vi.fn() }))
 vi.mock("./sentry.js", () => ({ createSentryDestination: vi.fn() }))
@@ -37,6 +39,7 @@ beforeEach(() => {
 })
 
 const createReportingGateMock = vi.mocked(createReportingGate)
+const startConsoleLineCaptureMock = vi.mocked(startConsoleLineCapture)
 const createSentryDestinationMock = vi.mocked(createSentryDestination)
 const initReportingMock = vi.mocked(initReporting)
 
@@ -52,6 +55,7 @@ describe("reporting startup", () => {
 		expect(SENTRY_DSN).toBeUndefined()
 		startReporting(options("1.2.3"))
 		expect(initReportingMock).not.toHaveBeenCalled()
+		expect(startConsoleLineCaptureMock).not.toHaveBeenCalled()
 		expect(vi.mocked(disableReporting)).toHaveBeenCalled()
 	})
 
@@ -82,6 +86,7 @@ describe("reporting startup", () => {
 		vi.stubEnv("KIMCHI_E2E_REPORT_SINK", sinkPath)
 		startReporting(options("dev"))
 		expect(initReportingMock).toHaveBeenCalledTimes(1)
+		expect(startConsoleLineCaptureMock).toHaveBeenCalledTimes(1)
 		const reporting = initReportingMock.mock.calls[0][0] as ReportingOptions
 		expect(reporting).toMatchObject({
 			release: "dev",

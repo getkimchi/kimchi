@@ -4,6 +4,7 @@ import { dirname, join } from "node:path"
 import { Writable } from "node:stream"
 import { getAgentDir } from "@earendil-works/pi-coding-agent"
 import { ProcessTerminal } from "@earendil-works/pi-tui"
+import { instrumentConsoleLines } from "./reporting/console-lines.js"
 
 const MAX_LOG_BYTES = 1024 * 1024
 let uninstall: (() => void) | undefined
@@ -67,6 +68,7 @@ export function installTuiConsoleLogging(): () => void {
 		return (sinkWrite as (...args: unknown[]) => boolean)(chunk, ...rest)
 	}
 	const diagnosticConsole = new Console({ stdout: sink, stderr: sink, colorMode: false })
+	instrumentConsoleLines(diagnosticConsole)
 	const release = (terminal: ProcessTerminal): void => {
 		active.delete(terminal)
 		if (active.size === 0 && previousConsole) {

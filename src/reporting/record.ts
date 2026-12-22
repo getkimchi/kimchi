@@ -1,4 +1,5 @@
 import { type ErrorFacts, parseErrorFacts } from "./error-facts.js"
+import { cleanReportLogLines, cleanUnmatchedLogLineCount, type ReportLogLine } from "./log-texts.js"
 import { scrubText } from "./scrub.js"
 import { cleanSessionFacts, cleanTrail, type SessionFacts, type TrailStep } from "./session-trail.js"
 import { isReason, isSite, type ReportClass, type SiteId, sanitizeValues } from "./sites.js"
@@ -47,6 +48,8 @@ export interface ProblemRecord {
 	facts?: ProcessFacts
 	session?: SessionFacts
 	trail?: TrailStep[]
+	logLines?: ReportLogLine[]
+	unmatchedLogLines?: number
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -152,6 +155,8 @@ export function parseRecord(x: unknown): ProblemRecord | undefined {
 		const facts = parseFacts(x.facts)
 		const session = cleanSessionFacts(x.session)
 		const trail = cleanTrail(x.trail)
+		const logLines = x.class === "issue" ? cleanReportLogLines(x.logLines) : undefined
+		const unmatchedLogLines = x.class === "issue" ? cleanUnmatchedLogLineCount(x.unmatchedLogLines) : undefined
 		const record: ProblemRecord = {
 			v: 1,
 			at: x.at,
@@ -168,6 +173,8 @@ export function parseRecord(x: unknown): ProblemRecord | undefined {
 			...(facts !== undefined ? { facts } : {}),
 			...(session !== undefined ? { session } : {}),
 			...(trail !== undefined ? { trail } : {}),
+			...(logLines !== undefined ? { logLines } : {}),
+			...(unmatchedLogLines !== undefined ? { unmatchedLogLines } : {}),
 		}
 		return record
 	} catch {

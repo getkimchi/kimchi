@@ -12,6 +12,7 @@ import {
 import { ServerRuntimeClient } from "@sentry/core/server"
 import { cleanErrorCode, cleanErrorType, cleanReportFrame, frameInApp } from "./error-facts.js"
 import { isFixedErrorMessage } from "./fixed-messages.js"
+import { type ConsoleLogLevel, cleanUnmatchedLogLineCount, isRenderedLogText } from "./log-texts.js"
 import {
 	type Channel,
 	cleanClientName,
@@ -158,7 +159,8 @@ function sentryOsName(os: string): string {
 }
 
 function eventContexts(record: ProblemRecord): NonNullable<Event["contexts"]> | undefined {
-	if (record.facts === undefined && record.session === undefined) return undefined
+	if (record.facts === undefined && record.session === undefined && record.unmatchedLogLines === undefined)
+		return undefined
 	const system = record.facts?.system
 	const contexts: NonNullable<Event["contexts"]> = {}
 	if (record.facts !== undefined) {
@@ -192,12 +194,20 @@ function eventContexts(record: ProblemRecord): NonNullable<Event["contexts"]> | 
 			...(system?.heapUsedMb !== undefined ? { heap_used_mb: system.heapUsedMb } : {}),
 			...(system?.terminalColumns !== undefined ? { terminal_columns: system.terminalColumns } : {}),
 			...(system?.terminalRows !== undefined ? { terminal_rows: system.terminalRows } : {}),
+			...(record.unmatchedLogLines !== undefined ? { unmatched_log_lines: record.unmatchedLogLines } : {}),
 		}
+	}
+	if (record.facts === undefined && record.unmatchedLogLines !== undefined) {
+		contexts.harness = { unmatched_log_lines: record.unmatchedLogLines }
 	}
 	if (record.session !== undefined) {
 		contexts.harness = { ...contexts.harness, ...sessionContext(record.session) }
 	}
 	return contexts
+}
+
+function sentryLogLevel(level: ConsoleLogLevel): "log" | "info" | "warning" | "error" | "debug" {
+	return level === "warn" ? "warning" : level
 }
 
 export function toEvent(record: ProblemRecord, extras: { organizationId?: string } = {}): Event {
@@ -207,6 +217,27 @@ export function toEvent(record: ProblemRecord, extras: { organizationId?: string
 	const error = record.error
 	const errorClass = error?.code !== undefined ? `${error.type} ${error.code}` : error?.type
 	const contexts = eventContexts(record)
+	const breadcrumbs: NonNullable<Event["breadcrumbs"]> = []
+	for (const step of record.trail ?? []) {
+		breadcrumbs.push({
+			timestamp: Date.parse(step.at) / 1000,
+			category: step.kind,
+			type: "default",
+			level: "info",
+			data: { ...step.values },
+		})
+	}
+	for (const line of record.logLines ?? []) {
+		breadcrumbs.push({
+			timestamp: Date.parse(line.at) / 1000,
+			category: "log",
+			type: "default",
+			level: sentryLogLevel(line.level),
+			message: line.text,
+			...(line.count !== undefined ? { data: { count: line.count } } : {}),
+		})
+	}
+	breadcrumbs.sort((left, right) => (left.timestamp ?? 0) - (right.timestamp ?? 0))
 	return {
 		platform: "node",
 		level: "error",
@@ -214,17 +245,7 @@ export function toEvent(record: ProblemRecord, extras: { organizationId?: string
 		...(record.facts?.version !== undefined ? { release: record.facts.version } : {}),
 		...(contexts !== undefined ? { contexts } : {}),
 		...(organizationId !== undefined ? { user: { id: organizationId } } : {}),
-		...(record.trail !== undefined && record.trail.length > 0
-			? {
-					breadcrumbs: record.trail.map((step) => ({
-						timestamp: Date.parse(step.at) / 1000,
-						category: step.kind,
-						type: "default",
-						level: "info" as const,
-						data: { ...step.values },
-					})),
-				}
-			: {}),
+		...(breadcrumbs.length > 0 ? { breadcrumbs } : {}),
 		...(error === undefined
 			? { message: recordMessage(record) }
 			: {
@@ -426,6 +447,7 @@ const HARNESS_CONTEXT: ContextAllowList = {
 	heap_used_mb: cleanSystemContextFact("heapUsedMb"),
 	terminal_columns: cleanSystemContextFact("terminalColumns"),
 	terminal_rows: cleanSystemContextFact("terminalRows"),
+	unmatched_log_lines: cleanUnmatchedLogLineCount,
 	...Object.fromEntries(
 		Object.entries(HARNESS_SESSION_FACTS).map(([key, fact]) => [
 			key,
@@ -456,28 +478,52 @@ function cleanEventBreadcrumbs(value: unknown): NonNullable<Event["breadcrumbs"]
 	try {
 		if (!Array.isArray(value)) return undefined
 		const steps = []
-		for (const breadcrumb of value.slice(-50)) {
+		const logs: NonNullable<Event["breadcrumbs"]> = []
+		for (const breadcrumb of value.slice(-80)) {
 			try {
 				if (!isObject(breadcrumb) || typeof breadcrumb.timestamp !== "number") continue
 				if (!Number.isFinite(breadcrumb.timestamp)) continue
-				steps.push({
-					at: new Date(breadcrumb.timestamp * 1000).toISOString(),
-					kind: breadcrumb.category,
-					values: breadcrumb.data,
-				})
+				const at = new Date(breadcrumb.timestamp * 1000).toISOString()
+				if (breadcrumb.category === "log") {
+					if (!isRenderedLogText(breadcrumb.message)) continue
+					const level =
+						breadcrumb.level === "log" ||
+						breadcrumb.level === "info" ||
+						breadcrumb.level === "error" ||
+						breadcrumb.level === "debug"
+							? breadcrumb.level
+							: breadcrumb.level === "warning"
+								? "warning"
+								: undefined
+					if (level === undefined) continue
+					const count = isObject(breadcrumb.data) ? breadcrumb.data.count : undefined
+					if (count !== undefined && cleanUnmatchedLogLineCount(count) === undefined) continue
+					logs.push({
+						timestamp: breadcrumb.timestamp,
+						category: "log",
+						type: "default",
+						level,
+						message: breadcrumb.message,
+						...(count !== undefined ? { data: { count } } : {}),
+					})
+					continue
+				}
+				steps.push({ at, kind: breadcrumb.category, values: breadcrumb.data })
 			} catch {
 				// One malformed breadcrumb does not affect the others.
 			}
 		}
 		const trail = cleanTrail(steps)
-		if (trail === undefined || trail.length === 0) return undefined
-		return trail.map((step) => ({
+		const cleaned: NonNullable<Event["breadcrumbs"]> = (trail ?? []).map((step) => ({
 			timestamp: Date.parse(step.at) / 1000,
 			category: step.kind,
 			type: "default",
 			level: "info",
 			data: { ...step.values },
 		}))
+		cleaned.push(...logs.slice(-30))
+		cleaned.sort((left, right) => (left.timestamp ?? 0) - (right.timestamp ?? 0))
+		return cleaned.length > 0 ? cleaned : undefined
 	} catch {
 		return undefined
 	}

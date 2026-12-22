@@ -1,5 +1,7 @@
+import { rememberedConsoleLines, stopConsoleLineCapture } from "./console-lines.js"
 import { describeError } from "./error-facts.js"
 import type { ReportingGate } from "./gate.js"
+import { renderConsoleLines } from "./log-texts.js"
 import { appendPending, takePending } from "./pending.js"
 import { type Channel, cleanSessionId, cleanTraceId, type ProblemRecord, type ProcessFacts } from "./record.js"
 import {
@@ -383,6 +385,7 @@ export function reportProblem<S extends SiteId>(problem: Problem<S>): void {
 		const sanitized = sanitizeValues(problem.site, problem.values)
 		dropped.undeclaredValues += sanitized.dropped
 		const snapshot = sessionSnapshot(sessionId)
+		const logs = problem.class === "issue" ? renderConsoleLines(rememberedConsoleLines()) : undefined
 		const record: ProblemRecord = {
 			v: 1,
 			at: new Date(clock()).toISOString(),
@@ -397,6 +400,7 @@ export function reportProblem<S extends SiteId>(problem: Problem<S>): void {
 			...(problem.class === "issue" && snapshot.trail !== undefined && snapshot.trail.length > 0
 				? { trail: snapshot.trail }
 				: {}),
+			...(logs !== undefined ? { logLines: logs.logLines, unmatchedLogLines: logs.unmatchedLogLines } : {}),
 		}
 		route(record)
 		recordStep(sessionId, "report", { scope: problem.site, errorCode: problem.reason })
@@ -440,6 +444,7 @@ export function endReportingSession(sessionId: string): void {
 /** A dark build discards reports instead of retaining process state for them. */
 export function disableReporting(): void {
 	disabled = true
+	stopConsoleLineCapture()
 	held = []
 	try {
 		unsubscribeGate?.()

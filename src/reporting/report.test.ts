@@ -2,7 +2,9 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { rememberConsoleLineForTests, startConsoleLineCapture } from "./console-lines.js"
 import type { GateState, ReportingGate } from "./gate.js"
+import { setLogTextsForTests } from "./log-texts.js"
 import { appendPending } from "./pending.js"
 import type { ProblemRecord, ProcessFacts } from "./record.js"
 import {
@@ -149,9 +151,31 @@ function fixture(initial: GateState = "allowed", existingPendingDir?: string, in
 }
 
 afterEach(() => {
+	setLogTextsForTests(undefined)
 	resetReportingForTests()
 	resetSessionTrailForTests()
 	for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
+})
+
+describe("issue console lines", () => {
+	it("attaches rendered issue lines and their other-line count, but none to handled reports", async () => {
+		setLogTextsForTests([["item ", " finished"]])
+		startConsoleLineCapture()
+		rememberConsoleLineForTests("warn", ["item", "private-console-value", "finished"], NOW)
+		rememberConsoleLineForTests("error", ["private unmatched console value"], NOW + 1)
+		const subject = fixture()
+		reportProblem({ site: "model_request", reason: "bad_request", class: "issue" })
+		reportProblem({ sessionId: session(1), site: "model_request", reason: "provider_5xx", class: "handled" })
+		await flushReporting()
+
+		expect(subject.sent[0]).toMatchObject({
+			logLines: [{ at: NOW_ISO, level: "warn", text: "item <…> finished" }],
+			unmatchedLogLines: 1,
+		})
+		expect(JSON.stringify(subject.sent[0])).not.toContain("private-console-value")
+		expect(subject.sent[1]).not.toHaveProperty("logLines")
+		expect(subject.sent[1]).not.toHaveProperty("unmatchedLogLines")
+	})
 })
 
 describe("report routing", () => {
