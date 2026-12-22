@@ -1275,27 +1275,42 @@ describe("christmas todo celebration", () => {
 		delete process.env.KIMCHI_XMAS
 	})
 
-	it("builds a small tree with one ornament per completed todo", () => {
-		const lines = buildTodoChristmasTree(theme, 3)
-		expect(lines).toHaveLength(5)
+	it("builds a balanced small tree with one ornament per completed todo", () => {
+		const lines = buildTodoChristmasTree(theme, 2)
+		// Four rows: star, crown, ornament tier, trunk — all at one width.
+		expect(lines).toHaveLength(4)
+		expect(new Set(lines.map((line) => visibleWidth(line))).size).toBe(1)
 		expect(lines[0]).toContain("★")
-		expect(lines[4]).toContain("┃")
-		// 3 ornaments placed, remaining slots stay tree.
-		const ornaments = lines.join("").match(/●/g)?.length ?? 0
-		expect(ornaments).toBe(3)
+		expect(lines[1]).toContain("▲▲▲")
+		expect(lines[3]).toContain("┃")
+		expect((lines.join("").match(/●/g) ?? []).length).toBe(2)
 	})
 
-	it("scales to the large tree past five todos and notes the surplus past nine", () => {
-		const large = buildTodoChristmasTree(theme, 7)
-		expect((large.join("").match(/●/g) ?? []).length).toBe(7)
+	it("scales to the large tree past two todos without an overflow counter", () => {
+		const ornamentColors: string[] = []
+		const colorTheme = {
+			fg: (color: string, text: string) => {
+				if (text === "●") ornamentColors.push(color)
+				return text
+			},
+		} as Theme
+		const large = buildTodoChristmasTree(colorTheme, 7)
+		expect(large).toHaveLength(5)
+		expect(new Set(large.map((line) => visibleWidth(line))).size).toBe(1)
+		expect((large.join("").match(/●/g) ?? []).length).toBe(5)
+		// The final tier has two blue ornaments followed by a red one.
+		expect(ornamentColors).toEqual(["mdLink", "error", "mdLink", "mdLink", "error"])
+		expect(large[4]).toContain("┃")
+		expect(large.join("")).not.toContain("+")
 
 		const overflowing = buildTodoChristmasTree(theme, 12)
-		expect(overflowing).toHaveLength(6)
-		expect((overflowing.join("").match(/●/g) ?? []).length).toBe(9)
-		expect(overflowing[5]).toContain("+3")
+		expect(overflowing).toHaveLength(5)
+		expect((overflowing.join("").match(/●/g) ?? []).length).toBe(5)
+		expect(overflowing[4]).toContain("┃")
+		expect(overflowing.join("")).not.toContain("+")
 	})
 
-	it("renders the tree as the strip body when every todo is completed", () => {
+	it("keeps the todo items visible and puts the tree beside them when every todo is completed", () => {
 		const setWidget = vi.fn()
 		const ctx = createUiContext(TEST_SESSION_ID, setWidget)
 		applyWriteTodos(
@@ -1312,9 +1327,16 @@ describe("christmas todo celebration", () => {
 		const component = setWidget.mock.calls[0][1]
 		const instance = component({ requestRender: vi.fn() }, theme)
 		const lines = instance.render(80)
+		const text = lines.join("\n")
 		expect(lines[0]).toContain("2/2 ✓")
-		expect(lines.join("")).toContain("★")
-		expect(lines.join("")).toContain("●")
+		// Items share rows with the tree (left of them): same strip height.
+		expect(lines[1]).toContain("★")
+		expect(lines[1]).toContain("wrap")
+		expect(lines[1].indexOf("★")).toBeLessThan(lines[1].indexOf("wrap"))
+		expect(lines[2]).toContain("deliver")
+		expect(text).toContain("●")
+		// Header + small tree's four rows; the tree is not stacked below.
+		expect(lines).toHaveLength(1 + buildTodoChristmasTree(theme, 2).length)
 	})
 
 	it("keeps the strip visible on all-done instead of auto-hiding", () => {
