@@ -1,6 +1,6 @@
 const MARKER = "[REDACTED-SECRET_FIELD]"
 const PRIVATE_KEY_MARKER = "[REDACTED-PRIVATE_KEY]"
-const SECRET_KEY_RE =
+export const SECRET_KEY_RE =
 	/password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|^key$/i
 const PRIVATE_KEY_LABEL_RE = /^[A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*$/
 const REDACTION_MARKERS_RE = /\[REDACTED-[^\]\r\n]+\]/g

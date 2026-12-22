@@ -637,6 +637,186 @@ describe("buildConversation — export parity", () => {
 		expect(custom?.data).toEqual({ duplicate: "first value", "duplicate (2)": "second value" })
 	})
 
+	it("redacts string values under secret-like keys throughout the conversation with the real redaction", async () => {
+		const keys = ["dbPassword", "authToken", "accessKey", "passphrase", "private_key", "credentials"]
+		const planted: string[] = []
+		let serial = 0
+		const secretFields = (): Record<string, string> =>
+			Object.fromEntries(
+				keys.map((key) => {
+					const value = ["v", (serial++).toString(36).padStart(7, "0")].join("")
+					planted.push(value)
+					return [key, value]
+				}),
+			)
+		const directory = temporaryDirectory()
+		const outputFile = join(directory, "secret-fields.output")
+		const transcript = [
+			{
+				isSidechain: true,
+				agentId: "secret-fields-agent",
+				type: "assistant",
+				message: {
+					role: "assistant",
+					content: [{ type: "toolCall", id: "secret-fields-call", name: "run", arguments: secretFields() }],
+				},
+				timestamp: "2026-01-08T00:00:00.000Z",
+			},
+		]
+		writeFileSync(outputFile, `${transcript.map((line) => JSON.stringify(line)).join("\n")}\n`)
+		const launchMetadata = metadata()
+		Object.assign(launchMetadata.config, secretFields())
+		const entries = [
+			message("secret-call", "assistant", {
+				content: [{ type: "toolCall", id: "secret-call-id", name: "run", arguments: secretFields() }],
+			}),
+			message("secret-result", "toolResult", {
+				toolCallId: "secret-call-id",
+				toolName: "run",
+				details: secretFields(),
+			}),
+			entry("custom", "secret-custom", {
+				customType: "extension.secrets",
+				data: { outer: { inner: secretFields() } },
+			}),
+			entry("custom", "secret-subagent", {
+				customType: "subagents:record",
+				data: { id: "secret-fields-agent", type: "Explore", status: "completed", outputFile },
+			}),
+		]
+
+		const result = await buildConversation(
+			{
+				sessionId: "s",
+				cwd: "/work",
+				entries,
+				crashes: [],
+				exportOptions: { metadata: launchMetadata, configChanges: [] },
+			},
+			{ homeDir: "", userName: "", hostName: "" },
+		)
+		const lines = parsedLines(result.text)
+		const expected = Object.fromEntries(keys.map((key) => [key, "[REDACTED-SECRET_FIELD]"]))
+		const assistant = lines.find(
+			(line) => line.type === "message" && (line.message as { role?: string }).role === "assistant",
+		)
+		const resultEntry = lines.find(
+			(line) => line.type === "message" && (line.message as { role?: string }).role === "toolResult",
+		)
+		const custom = lines.find((line) => line.customType === "extension.secrets")
+		const subagent = lines.find((line) => line.customType === "subagents:record")
+		const toolCall = (assistant?.message as { content: Array<{ arguments: unknown }> }).content[0]
+		const transcriptCall = (
+			subagent?.data as { transcript: Array<{ message: { content: Array<{ arguments: unknown }> } }> }
+		).transcript[0]?.message.content[0]
+
+		expect(planted.every((value) => value.length === 8 && /^[A-Za-z0-9]+$/.test(value))).toBe(true)
+		for (const value of planted) expect(result.text).not.toContain(value)
+		expect(toolCall?.arguments).toEqual(expected)
+		expect((resultEntry?.message as { details: unknown }).details).toEqual(expected)
+		expect(custom?.data).toEqual({ outer: { inner: expected } })
+		expect(transcriptCall?.arguments).toEqual(expected)
+		expect(Object.fromEntries(keys.map((key) => [key, lines[0]?.[key]]))).toEqual(expected)
+		expect(result.redactions).toBeGreaterThanOrEqual(30)
+	})
+
+	it("redacts every string in an array under a secret-like key with the real redaction", async () => {
+		const first = ["array", "001"].join("")
+		const second = ["array", "002"].join("")
+		const result = await buildConversation(
+			{
+				sessionId: "s",
+				cwd: "/work",
+				entries: [
+					entry("custom", "secret-array", {
+						customType: "extension.secret_array",
+						data: { tokens: [first, second], totalTokens: 1234 },
+					}),
+				],
+				crashes: [],
+				exportOptions: { configChanges: [] },
+			},
+			{ homeDir: "", userName: "", hostName: "" },
+		)
+		const custom = parsedLines(result.text).find((line) => line.customType === "extension.secret_array")
+
+		expect(first).toHaveLength(8)
+		expect(second).toHaveLength(8)
+		expect(result.text).not.toContain(first)
+		expect(result.text).not.toContain(second)
+		expect(custom?.data).toEqual({
+			tokens: ["[REDACTED-SECRET_FIELD]", "[REDACTED-SECRET_FIELD]"],
+			totalTokens: 1234,
+		})
+		expect(result.redactions).toBeGreaterThanOrEqual(2)
+	})
+
+	it("keeps empty strings under secret-like keys with the real redaction", async () => {
+		const planted = ["array", "003"].join("")
+		const result = await buildConversation(
+			{
+				sessionId: "s",
+				cwd: "/work",
+				entries: [
+					entry("custom", "secret-empty", {
+						customType: "extension.secret_empty",
+						data: { authToken: "", tokens: ["", planted] },
+					}),
+				],
+				crashes: [],
+				exportOptions: { configChanges: [] },
+			},
+			{ homeDir: "", userName: "", hostName: "" },
+		)
+		const custom = parsedLines(result.text).find((line) => line.customType === "extension.secret_empty")
+
+		expect(result.text).not.toContain(planted)
+		expect(custom?.data).toEqual({ authToken: "", tokens: ["", "[REDACTED-SECRET_FIELD]"] })
+		expect(result.redactions).toBe(1)
+	})
+
+	it("keeps numbers and nested objects under secret-like keys with the real redaction", async () => {
+		const result = await buildConversation(
+			{
+				sessionId: "s",
+				cwd: "/work",
+				entries: [
+					entry("custom", "secret-structure", {
+						customType: "extension.secret_structure",
+						data: { totalTokens: 1234, credentials: { retries: 2, enabled: true, region: "safe-region" } },
+					}),
+				],
+				crashes: [],
+				exportOptions: { configChanges: [] },
+			},
+			{ homeDir: "", userName: "", hostName: "" },
+		)
+		const custom = parsedLines(result.text).find((line) => line.customType === "extension.secret_structure")
+
+		expect(custom?.data).toEqual({
+			totalTokens: 1234,
+			credentials: { retries: 2, enabled: true, region: "safe-region" },
+		})
+	})
+
+	it("keeps configuration-change key and value fields unchanged with the real redaction", async () => {
+		const result = await buildConversation(
+			{
+				sessionId: "s",
+				cwd: "/work",
+				entries: [],
+				crashes: [],
+				exportOptions: { configChanges: [{ key: "theme", value: "dark", timestamp: 1_700_000_000_100 }] },
+			},
+			{ homeDir: "", userName: "", hostName: "" },
+		)
+		const configuration = parsedLines(result.text).find(
+			(line) => (line.data as { key?: string } | undefined)?.key === "theme",
+		)
+
+		expect(configuration?.data).toMatchObject({ key: "theme", value: "dark" })
+	})
+
 	it("renames no ordinary field name with the real redaction across the parity fixture", async () => {
 		const { entries, exportOptions } = parityFixture()
 		const expected = expectedExportEntries(entries, exportOptions)

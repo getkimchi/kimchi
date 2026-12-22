@@ -11,7 +11,7 @@ import {
 import type { ReportConversation } from "../../reporting/user-report.js"
 import { assembleJsonlExportEntries, type ExportPipelineOptions } from "../../utils/export-post-process.js"
 import { redactObjectStringsMostPrivate } from "../pii-redaction/redactor.js"
-import { scrubKeyMaterial, scrubPrivateKeys, scrubSecretAssignments } from "./secret-assignments.js"
+import { SECRET_KEY_RE, scrubKeyMaterial, scrubPrivateKeys, scrubSecretAssignments } from "./secret-assignments.js"
 
 const MAX_BYTES = 10 * 1024 * 1024
 const MAX_STRING_CHARS = 200_000
@@ -22,6 +22,7 @@ const SAFE_IDENTIFIER_RE = /^[A-Za-z][A-Za-z0-9_.:-]{0,79}$/
 const FINAL_BASE64_RE = /;base64,[A-Za-z0-9+/=]{16}/
 const FINAL_IMAGE_DATA_URL_RE = /data:image\//i
 const REDACTION_MARKER_RE = /\[REDACTED-[^\]\r\n]+\]/g
+const SECRET_FIELD_MARKER = "[REDACTED-SECRET_FIELD]"
 const INVISIBLE_RE = /[\u200B-\u200D\u2060\uFEFF\u00AD\u{E0000}-\u{E007F}]/gu
 const IMAGE_DATA_URL_RE = /data:image\/[^;,\s]+;base64,(?:[A-Za-z0-9+/=]|\r|\n|\\+[rn])*/gi
 const OTHER_DATA_URL_RE = /data:(?!image\/)[^;,\s]*;base64,(?:[A-Za-z0-9+/=]|\r|\n|\\+[rn])*/gi
@@ -474,6 +475,24 @@ function removeInvalidTraceValues(value: unknown, depth = 0): unknown {
 	return result
 }
 
+function redactSecretFields(value: unknown, depth = 0): unknown {
+	if (depth > 100) throw new Error("The conversation is nested too deeply")
+	if (Array.isArray(value)) return value.map((item) => redactSecretFields(item, depth + 1))
+	const source = object(value)
+	if (!source) return value
+	const result: RecordValue = {}
+	for (const [key, child] of Object.entries(source)) {
+		const secretKey = key !== "key" && SECRET_KEY_RE.test(key)
+		if (secretKey && typeof child === "string" && child.length > 0) result[key] = SECRET_FIELD_MARKER
+		else if (secretKey && Array.isArray(child)) {
+			result[key] = child.map((item) =>
+				typeof item === "string" && item.length > 0 ? SECRET_FIELD_MARKER : redactSecretFields(item, depth + 1),
+			)
+		} else result[key] = redactSecretFields(child, depth + 1)
+	}
+	return result
+}
+
 async function cleanUnit(
 	value: unknown,
 	redact: <T>(input: T) => Promise<T>,
@@ -484,6 +503,8 @@ async function cleanUnit(
 	const prepared = removeInvalidTraceValues(prepareStrings(value))
 	assertBuildable(prepared)
 	let cleaned = await redact(prepared)
+	restore(cleaned)
+	cleaned = redactSecretFields(cleaned)
 	restore(cleaned)
 	cleaned = transformStrings(cleaned, scrubSecretAssignments)
 	restore(cleaned)
@@ -559,6 +580,8 @@ async function cleanHeader(
 		cleaned.id = header.id
 		cleaned.timestamp = header.timestamp
 	}
+	restore()
+	cleaned = redactSecretFields(cleaned) as RecordValue
 	restore()
 	cleaned = transformStrings(cleaned, scrubSecretAssignments) as RecordValue
 	restore()

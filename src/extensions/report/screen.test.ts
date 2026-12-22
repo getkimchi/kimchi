@@ -1191,6 +1191,41 @@ describe("ReportScreenComponent — conversation question", () => {
 		expect(textOf(component)).toContain("Conversation: included, 1 entry")
 	})
 
+	it("confirms a preselected Yes immediately after Left and reuses the prepared conversation", async () => {
+		const { component, deps } = make({ now: () => 0 })
+		await question(component)
+		await chooseYes(component)
+		component.handleInput(ARROW_LEFT)
+		expect(textOf(component)).toContain("→ Yes, include the conversation and the log")
+		component.handleInput(ENTER)
+		await flush()
+
+		expect(deps.buildConversation).toHaveBeenCalledOnce()
+		expect(textOf(component)).toContain("This is everything that will be sent")
+		expect(textOf(component)).toContain("Conversation: included, 1 entry")
+	})
+
+	it("confirms Yes immediately when the question opens for the first time", async () => {
+		const { component, deps } = make({ now: () => 0 })
+		await question(component)
+		component.handleInput(ARROW_DOWN)
+		component.handleInput(ENTER)
+		await flush()
+
+		expect(deps.buildConversation).toHaveBeenCalledOnce()
+		expect(textOf(component)).toContain("Conversation: included, 1 entry")
+	})
+
+	it("answers No immediately when the question opens on No", async () => {
+		const { component, deps } = make({ now: () => 0 })
+		await question(component)
+		component.handleInput(ENTER)
+		await flush()
+
+		expect(deps.buildConversation).not.toHaveBeenCalled()
+		expect(textOf(component)).toContain("Conversation: not included")
+	})
+
 	it("can switch No then Yes and builds the conversation a second time", async () => {
 		const { component, deps } = make()
 		await question(component)
