@@ -48,17 +48,17 @@ afterEach(() => {
 
 describe("isChristmasSeason", () => {
 	it("should be active on December days 1 through 31", () => {
-		expect(isChristmasSeason(new Date("2025-12-01T12:00:00"))).toBe(true)
-		expect(isChristmasSeason(new Date("2025-12-13T12:00:00"))).toBe(true)
-		expect(isChristmasSeason(new Date("2025-12-26T12:00:00"))).toBe(true)
-		expect(isChristmasSeason(new Date("2025-12-31T12:00:00"))).toBe(true)
+		expect(isChristmasSeason(new Date(2025, 11, 1))).toBe(true)
+		expect(isChristmasSeason(new Date(2025, 11, 13))).toBe(true)
+		expect(isChristmasSeason(new Date(2025, 11, 26))).toBe(true)
+		expect(isChristmasSeason(new Date(2025, 11, 31))).toBe(true)
 	})
 
 	it("should be inactive outside the season window", () => {
-		expect(isChristmasSeason(new Date("2025-11-30T12:00:00"))).toBe(false)
-		expect(isChristmasSeason(new Date("2026-01-01T12:00:00"))).toBe(false)
-		expect(isChristmasSeason(new Date("2025-01-05T12:00:00"))).toBe(false)
-		expect(isChristmasSeason(new Date("2025-06-15T12:00:00"))).toBe(false)
+		expect(isChristmasSeason(new Date(2025, 10, 30))).toBe(false) // Nov 30
+		expect(isChristmasSeason(new Date(2026, 0, 1))).toBe(false) // Jan 1
+		expect(isChristmasSeason(new Date(2025, 0, 5))).toBe(false) // Jan 5
+		expect(isChristmasSeason(new Date(2025, 5, 15))).toBe(false) // Jun 15
 	})
 })
 
@@ -98,25 +98,25 @@ describe("readChristmasMode", () => {
 
 describe("isChristmasActive", () => {
 	it("should follow the season in auto mode", () => {
-		expect(isChristmasActive(new Date("2025-12-24T12:00:00"))).toBe(true)
-		expect(isChristmasActive(new Date("2026-01-01T12:00:00"))).toBe(false)
+		expect(isChristmasActive(new Date(2025, 11, 24))).toBe(true)
+		expect(isChristmasActive(new Date(2026, 0, 1))).toBe(false)
 	})
 
 	it("should ignore the date when forced on", () => {
 		process.env.KIMCHI_XMAS = "on"
-		expect(isChristmasActive(new Date("2025-06-15T12:00:00"))).toBe(true)
+		expect(isChristmasActive(new Date(2025, 5, 15))).toBe(true)
 	})
 
 	it("should ignore the date when forced off", () => {
 		seed(JSON.stringify({ christmas: "off" }))
 		_invalidateChristmasConfigCache()
-		expect(isChristmasActive(new Date("2025-12-25T12:00:00"))).toBe(false)
+		expect(isChristmasActive(new Date(2025, 11, 25))).toBe(false)
 	})
 
 	it("should not throw when settings are unreadable", () => {
 		seed("not json {")
 		_invalidateChristmasConfigCache()
-		expect(() => isChristmasActive(new Date("2025-12-25T12:00:00"))).not.toThrow()
+		expect(() => isChristmasActive(new Date(2025, 11, 25))).not.toThrow()
 	})
 })
 
