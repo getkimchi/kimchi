@@ -58,4 +58,12 @@ describe("review thread reply preference", () => {
 		writeFileSync(join(directory, "pr-watch.json"), '{"replies":')
 		expect(readPRWatchReplies()).toBe(false)
 	})
+
+	it("fails closed on a present but malformed value instead of keeping the default", () => {
+		const path = join(directory, "pr-watch.json")
+		for (const raw of ['{"replies":"false"}', '{"replies":0}', '{"replies":null}', '{"replies":1}']) {
+			writeFileSync(path, raw)
+			expect(readPRWatchReplies()).toBe(false)
+		}
+	})
 })

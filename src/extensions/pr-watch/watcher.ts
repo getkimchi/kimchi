@@ -487,7 +487,9 @@ export class PRWatcher {
 				await this.pollTarget(target, signal)
 				if (target.phase !== "error" && target.pullRequest && target.pullRequest.headSha !== repair.head) {
 					// Reviews wait for green checks here; the watcher answers them itself (settleReviews).
-					target.handled.push(...repair.events.filter((event) => !event.startsWith("review:")))
+					// Review events stay in handled too, so an older build restoring this state still
+					// recognizes the repair and does not enqueue the same feedback again.
+					target.handled.push(...repair.events)
 					// One pending entry per thread: a follow-up comment on the same thread supersedes the old one.
 					const threads = new Set(
 						repair.events.filter((event) => event.startsWith("review:")).map((event) => reviewThreadId(event) ?? event),
@@ -540,24 +542,32 @@ export class PRWatcher {
 			pr.checks.some((check) => check.state === "pending" || check.state === "failed" || check.state === "cancelled")
 		) {
 			if (pending.some((item) => item.emptySince)) {
-				target.pending = pending.map(({ emptySince: _grace, ...item }) => item)
+				target.pending = pending.map(({ emptySince: _grace, emptyHead: _observed, ...item }) => item)
 				this.persistAndPublish()
 			}
 			return
 		}
 		if (!pr.checks.length) {
 			const waited = pending.find((item) => item.emptySince !== undefined)
-			if (!waited?.emptySince) {
-				target.pending = pending.map((item) => ({ ...item, emptySince: new Date(now).toISOString() }))
+			// The grace belongs to one head: a newer head's checks have not registered yet, so it
+			// earns its own observation window instead of inheriting the expired one.
+			if (!waited?.emptySince || waited.emptyHead !== pr.headSha) {
+				target.pending = pending.map((item) => ({
+					...item,
+					emptyHead: pr.headSha,
+					emptySince: new Date(now).toISOString(),
+				}))
 				this.persistAndPublish()
 				return
 			}
 			if (now - Date.parse(waited.emptySince) < SETTLE_GRACE_MS) return
 		}
 		const remote = parsePRUrl(pr.url).repository
-		const settled: PendingReply[] = []
+		// One authorization for every write: a pause or stop between the two writes must leave the
+		// resolution to the user instead of answering behind their back.
+		const settling = () => target.enabled && target.autoFix && !signal.aborted && readPRWatchReplies()
 		for (const item of pending) {
-			if (!target.enabled || signal.aborted) break
+			if (!settling()) break
 			// A reviewer may comment again while CI turns green: settling now would resolve their
 			// words unanswered and quiet the thread for good. Leave the thread to a repair instead;
 			// that repair re-queues the thread with the newer comment.
@@ -577,28 +587,35 @@ export class PRWatcher {
 				const body = `Fixed in ${item.sha}; the PR watcher confirmed the checks are green afterwards. Resolving this thread.`
 				if (!(await replyOnReviewThread(remote, pr.number, item.event, body, target.cwd, signal)))
 					throw new Error("the provider CLI did not confirm the write")
-				if (!target.enabled || signal.aborted) {
-					// Stopped between the two writes: the reply landed, so quiet the thread without resolving.
-					target.handled.push(item.event)
-					target.quiet = [...new Set([...(target.quiet ?? []), item.thread])]
-					settled.push(item)
-					this.persistAndPublish()
-					continue
-				}
+			} catch (error) {
+				// An aborted reply may still land server-side; leaving the item queued retries the
+				// whole settlement on resume rather than doubling the record.
+				if (signal.aborted) return
+				target.message = `Could not resolve ${url}: ${errorMessage(error)}`
+				this.recordSettled(target, item)
+				continue
+			}
+			// The reply is public: record it durably before resolving, so an abort here can cost the
+			// resolve but never repeat the reply.
+			this.recordSettled(target, item)
+			if (!settling()) continue
+			try {
 				if (!(await resolveReviewThread(remote, pr.number, item.event, target.cwd, signal)))
 					throw new Error("the provider CLI did not confirm the write")
 			} catch (error) {
 				if (signal.aborted) return
 				target.message = `Could not resolve ${url}: ${errorMessage(error)}`
+				this.persistAndPublish()
 			}
-			// One settlement attempt per thread: mark it handled and quiet either way, so neither its
-			// outcome nor the watcher's own reply can trigger another repair turn.
-			target.handled.push(item.event)
-			target.quiet = [...new Set([...(target.quiet ?? []), item.thread])]
-			settled.push(item)
-			this.persistAndPublish()
 		}
-		target.pending = pending.filter((item) => !settled.includes(item))
+	}
+
+	/** One settlement attempt per thread: prune the queue and mark it handled and quiet either way,
+	 * so neither its outcome nor the watcher's own reply can trigger another repair turn. */
+	private recordSettled(target: TargetState, item: PendingReply): void {
+		target.pending = (target.pending ?? []).filter((queued) => queued.event !== item.event)
+		target.handled.push(item.event)
+		target.quiet = [...new Set([...(target.quiet ?? []), item.thread])]
 		this.persistAndPublish()
 	}
 

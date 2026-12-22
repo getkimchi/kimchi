@@ -24,8 +24,10 @@ export function writePRWatchPreference(enabled: boolean): void {
 /** Whether finished repairs may answer and resolve the review threads they fixed. Defaults to yes. */
 export function readPRWatchReplies(): boolean {
 	try {
-		const value = readJsonCached(settingsPath()).replies
-		return typeof value === "boolean" ? value : true
+		const { replies } = readJsonCached(settingsPath())
+		// Only an absent key keeps the default; a present but malformed value must not open the writes.
+		if (replies === undefined) return true
+		return typeof replies === "boolean" ? replies : false
 	} catch {
 		// A corrupt settings file must not open the reply writes; only a readable file may allow them.
 		return false

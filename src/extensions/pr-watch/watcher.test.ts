@@ -573,6 +573,103 @@ describe("PR watcher", () => {
 		])
 	})
 
+	it("keeps repaired review events handled for older sessions too", async () => {
+		vi.mocked(readPRSnapshot).mockResolvedValue(pr({ checks: [], feedback: [review(true)] }))
+		const { watcher, watchHere } = setup()
+		await watchHere(true, "reviews")
+		vi.mocked(readPRSnapshot).mockResolvedValue(pr({ headSha: "b".repeat(40), checks: [], feedback: [review(true)] }))
+		await watcher.settled(false)
+		// Older builds deduplicate on handled alone, so the queued event must appear in both fields.
+		expect(watcher.snapshot.targets[0].handled).toContain("review:thread-1:comment-1:1")
+		expect(watcher.snapshot.targets[0].pending).toEqual([
+			expect.objectContaining({ event: "review:thread-1:comment-1:1" }),
+		])
+	})
+
+	it("makes a newer head earn its own empty-check grace", async () => {
+		vi.mocked(readPRSnapshot).mockResolvedValue(pr({ checks: [], feedback: [review(true)] }))
+		const { watcher, watchHere } = setup()
+		await watchHere(true, "reviews")
+		vi.mocked(readPRSnapshot).mockResolvedValue(pr({ headSha: "b".repeat(40), checks: [], feedback: [review(true)] }))
+		await watcher.settled(false)
+		vi.setSystemTime(Date.now() + SETTLE_GRACE_MS + 1000)
+		// A newer head lands after the grace expired: its checks have not registered yet, and the
+		// old observation must not settle it before its own window passes.
+		vi.mocked(readPRSnapshot).mockResolvedValue(pr({ headSha: "c".repeat(40), checks: [], feedback: [review(true)] }))
+		await watcher.refresh()
+		expect(replyOnReviewThread).not.toHaveBeenCalled()
+		vi.setSystemTime(Date.now() + SETTLE_GRACE_MS + 1000)
+		await watcher.refresh()
+		expect(replyOnReviewThread).toHaveBeenCalledOnce()
+		expect(resolveReviewThread).toHaveBeenCalledOnce()
+	})
+
+	it("stops resolving a thread when fixes are paused mid-reply", async () => {
+		vi.mocked(readPRSnapshot).mockResolvedValue(pr({ checks: [], feedback: [review(true)] }))
+		const { watcher, watchHere } = setup()
+		await watchHere(true, "reviews")
+		vi.mocked(readPRSnapshot).mockResolvedValue(pr({ headSha: "b".repeat(40), checks: [], feedback: [review(true)] }))
+		await watcher.settled(false)
+		vi.setSystemTime(Date.now() + SETTLE_GRACE_MS + 1000)
+		let release: (() => void) | undefined
+		const gate = new Promise<void>((done) => {
+			release = done
+		})
+		let started: (() => void) | undefined
+		const inFlight = new Promise<void>((done) => {
+			started = done
+		})
+		vi.mocked(replyOnReviewThread).mockImplementation(async () => {
+			started?.()
+			await gate
+			return true
+		})
+		const settling = watcher.refresh()
+		await inFlight
+		// Pausing mid-write must cost the thread its resolution, not answer behind the user's back.
+		watcher.pause()
+		release?.()
+		await settling
+		expect(resolveReviewThread).not.toHaveBeenCalled()
+		// The answer stands; the thread is quiet and left open for a manual resolve.
+		expect(watcher.snapshot.targets[0]).toMatchObject({ pending: [], quiet: ["thread-1"] })
+	})
+
+	it("records a reply durably before resolving it", async () => {
+		vi.mocked(readPRSnapshot).mockResolvedValue(pr({ checks: [], feedback: [review(true)] }))
+		const { watcher, watchHere } = setup()
+		await watchHere(true, "reviews")
+		vi.mocked(readPRSnapshot).mockResolvedValue(pr({ headSha: "b".repeat(40), checks: [], feedback: [review(true)] }))
+		await watcher.settled(false)
+		vi.setSystemTime(Date.now() + SETTLE_GRACE_MS + 1000)
+		let release: (() => void) | undefined
+		const gate = new Promise<void>((done) => {
+			release = done
+		})
+		let started: (() => void) | undefined
+		const inFlight = new Promise<void>((done) => {
+			started = done
+		})
+		vi.mocked(resolveReviewThread).mockImplementationOnce(async (_remote, _number, _id, _cwd, signal) => {
+			started?.()
+			await gate
+			if (signal.aborted) throw new Error("the write was aborted")
+			return true
+		})
+		const settling = watcher.refresh()
+		await inFlight
+		// Stopping while the resolve is in flight: the already-posted reply must be recorded, so a
+		// resume resolves the thread instead of posting the same reply twice.
+		watcher.stop()
+		release?.()
+		await settling
+		expect(replyOnReviewThread).toHaveBeenCalledOnce()
+		const target = watcher.snapshot.targets[0]
+		expect(target.pending).toEqual([])
+		expect(target.handled).toContain("review:thread-1:comment-1:1")
+		expect(target.quiet).toContain("thread-1")
+	})
+
 	it("leaves review threads alone while checks are cancelled", async () => {
 		vi.mocked(readPRSnapshot).mockResolvedValue(pr({ checks: [], feedback: [review(true)] }))
 		const { watcher, watchHere } = setup()

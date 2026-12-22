@@ -60,6 +60,8 @@ export interface PendingReply {
 	sha: string
 	/** When a poll first saw no checks at all, so a green settle waits one poll for CI to register. */
 	emptySince?: string
+	/** The head the empty observation belongs to; a newer head earns its own observation window. */
+	emptyHead?: string
 }
 
 export interface TargetState extends WatchTarget {
