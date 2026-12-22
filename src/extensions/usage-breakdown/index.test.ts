@@ -240,6 +240,109 @@ describe("usage breakdown extension", () => {
 		expect(entries[0].input.some((row) => row.category === "userPrompt")).toBe(true)
 	})
 
+	it("splits rules and skills when the system message content is a block array", () => {
+		const harness = createExtensionApi()
+		usageBreakdownExtension(harness.api)
+		runCall(harness, {
+			messages: [
+				{
+					role: "system",
+					content: [{ type: "text", text: "## Skills\nskill catalogue", cache_control: { type: "ephemeral" } }],
+				},
+			],
+			tools: OPENAI_PAYLOAD.tools,
+		})
+		const entry = harness.appendEntry.mock.calls[0][1] as UsageBreakdownEntry
+		expect(entry.input.map((row) => row.category)).toContain("skills")
+	})
+
+	it("writes the same rows for a block-array system message as for the same text as a string", () => {
+		const text = "intro\n## Project Guidelines\nproject rules\n## Skills\nskill catalogue"
+		const stringHarness = createExtensionApi()
+		usageBreakdownExtension(stringHarness.api)
+		runCall(stringHarness, { messages: [{ role: "system", content: text }], tools: OPENAI_PAYLOAD.tools })
+		const blockHarness = createExtensionApi()
+		usageBreakdownExtension(blockHarness.api)
+		runCall(blockHarness, {
+			messages: [{ role: "system", content: [{ type: "text", text, cache_control: { type: "ephemeral" } }] }],
+			tools: OPENAI_PAYLOAD.tools,
+		})
+
+		const fromString = stringHarness.getAppendedEntries<UsageBreakdownEntry>(USAGE_BREAKDOWN_ENTRY_TYPE)
+		const fromBlocks = blockHarness.getAppendedEntries<UsageBreakdownEntry>(USAGE_BREAKDOWN_ENTRY_TYPE)
+		expect(fromBlocks).toHaveLength(1)
+		expect(fromBlocks[0].input).toEqual(fromString[0].input)
+		expect(fromBlocks[0].input.map((row) => row.category)).toEqual(
+			expect.arrayContaining(["systemPrompt", "rules", "skills"]),
+		)
+	})
+
+	it("joins text blocks and ignores blocks without text", () => {
+		const harness = createExtensionApi()
+		usageBreakdownExtension(harness.api)
+
+		expect(() =>
+			runCall(harness, {
+				messages: [
+					{
+						role: "system",
+						content: [
+							{ type: "text", text: "intro" },
+							{ type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } },
+							null,
+							{ type: "text", text: "## Project Guidelines\nrules" },
+						],
+					},
+				],
+				tools: OPENAI_PAYLOAD.tools,
+			}),
+		).not.toThrow()
+
+		const entries = harness.getAppendedEntries<UsageBreakdownEntry>(USAGE_BREAKDOWN_ENTRY_TYPE)
+		expect(entries).toHaveLength(1)
+		expect(entries[0].input.some((row) => row.category === "rules" && row.name === "projectGuidelines")).toBe(true)
+	})
+
+	it("reads a developer message with block-array content", () => {
+		const harness = createExtensionApi()
+		usageBreakdownExtension(harness.api)
+		runCall(harness, {
+			messages: [{ role: "developer", content: [{ type: "text", text: "## Skills\nskill catalogue" }] }],
+			tools: OPENAI_PAYLOAD.tools,
+		})
+
+		const entries = harness.getAppendedEntries<UsageBreakdownEntry>(USAGE_BREAKDOWN_ENTRY_TYPE)
+		expect(entries[0].input.map((row) => row.category)).toContain("skills")
+	})
+
+	it("writes the same entry as before for a string system message", () => {
+		const harness = createExtensionApi()
+		usageBreakdownExtension(harness.api)
+		runCall(harness, OPENAI_PAYLOAD)
+
+		const entries = harness.getAppendedEntries<UsageBreakdownEntry>(USAGE_BREAKDOWN_ENTRY_TYPE)
+		expect(entries).toEqual([
+			{
+				schemaVersion: 1,
+				model: "test-model",
+				provider: "test-provider",
+				responseId: "response-1",
+				timestamp: 1234,
+				stopReason: "stop",
+				usage: { input: 40, output: 8, cacheRead: 5, cacheWrite: 5 },
+				measured: true,
+				charsPerToken: 1.24,
+				input: [
+					{ category: "skills", name: "catalogue", chars: 25, cacheRead: 5, cacheWrite: 5, input: 10 },
+					{ category: "toolDefinitions", chars: 32, input: 26 },
+					{ category: "userPrompt", chars: 5, input: 4 },
+				],
+				output: [{ kind: "text", chars: 6, tokens: 8 }],
+			},
+		])
+		expect(inputTokens(entries[0])).toBe(50)
+	})
+
 	it.each([
 		["function declarations", FUNCTION_DECLARATIONS_PAYLOAD],
 		["tool specifications", TOOL_SPEC_PAYLOAD],

@@ -1,5 +1,6 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent"
-import { describe, expect, it, vi } from "vitest"
+import { visibleWidth } from "@earendil-works/pi-tui"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createCommandContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import type { UsageBreakdownEntry } from "./attribution.js"
@@ -135,6 +136,49 @@ describe("usage command", () => {
 
 		await expect(run()).resolves.toBeUndefined()
 		expect(ctx.ui.notify).toHaveBeenCalledWith("Could not show the usage breakdown: log unavailable", "error")
+	})
+
+	describe("details width", () => {
+		let savedColumns: PropertyDescriptor | undefined
+
+		beforeEach(() => {
+			savedColumns = Object.getOwnPropertyDescriptor(process.stdout, "columns")
+		})
+
+		afterEach(() => {
+			if (savedColumns) Object.defineProperty(process.stdout, "columns", savedColumns)
+			else Reflect.deleteProperty(process.stdout, "columns")
+		})
+
+		function setColumns(columns: number | undefined) {
+			Object.defineProperty(process.stdout, "columns", { value: columns, writable: true, configurable: true })
+		}
+
+		function notifiedLines(ctx: ExtensionCommandContext): string[] {
+			return String(vi.mocked(ctx.ui.notify).mock.calls[0][0]).split("\n")
+		}
+
+		it.each([
+			{ columns: 60, limit: 58 },
+			{ columns: undefined, limit: 98 },
+		])("leaves room for the notice padding at $columns columns", async ({ columns, limit }) => {
+			setColumns(columns)
+			const { ctx, run } = setup()
+
+			await run("all")
+
+			expect(ctx.ui.notify).toHaveBeenCalledOnce()
+			for (const line of notifiedLines(ctx)) expect(visibleWidth(line)).toBeLessThanOrEqual(limit)
+		})
+
+		it("still prints details on a one-column terminal", async () => {
+			setColumns(1)
+			const { ctx, run } = setup()
+
+			await expect(run("all")).resolves.toBeUndefined()
+			expect(ctx.ui.notify).toHaveBeenCalledOnce()
+			expect(vi.mocked(ctx.ui.notify).mock.calls[0][1]).toBe("info")
+		})
 	})
 
 	describe("errorText", () => {

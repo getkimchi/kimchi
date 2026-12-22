@@ -76,6 +76,30 @@ function requestSurface(payload: unknown): {
 		const record = asRecord(payload)
 		const config = asRecord(record?.config)
 
+		// extractPayloadSurface turns block-array system content into JSON text, which hides its headings.
+		const system = record?.system
+		if (typeof system !== "string" && !Array.isArray(system) && Array.isArray(record?.messages)) {
+			const texts: string[] = []
+			let hasBlockContent = false
+			for (const value of record.messages) {
+				const message = asRecord(value)
+				if (message?.role !== "system" && message?.role !== "developer") continue
+				const content = message.content
+				if (typeof content === "string") {
+					texts.push(content)
+				} else if (Array.isArray(content)) {
+					hasBlockContent = true
+					const blockTexts: string[] = []
+					for (const block of content) {
+						const text = asRecord(block)?.text
+						if (typeof text === "string") blockTexts.push(text)
+					}
+					texts.push(blockTexts.join("\n"))
+				}
+			}
+			if (hasBlockContent) systemText = texts.join("\n")
+		}
+
 		if (tools.length === 0 && Array.isArray(config?.tools)) {
 			for (const value of config.tools) {
 				const declarations = asRecord(value)?.functionDeclarations

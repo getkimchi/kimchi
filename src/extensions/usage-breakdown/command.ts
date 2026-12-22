@@ -10,6 +10,9 @@ export function errorText(err: unknown): string {
 	return cleanName(text) || "unknown error"
 }
 
+// A notice is shown with one column of padding on each side.
+const NOTICE_PADDING_COLUMNS = 2
+
 export const USAGE_COMMAND_DESCRIPTION =
 	"Show what fills the context window and the session's tokens by category (/usage all for details)"
 
@@ -38,7 +41,10 @@ export default function usageCommandExtension(pi: ExtensionAPI): void {
 				if (mode === "all") {
 					const columns = process.stdout.columns
 					const width = typeof columns === "number" && columns > 0 ? columns : 100
-					ctx.ui.notify(renderUsageDetails(view, ctx.ui.theme, width).join("\n"), "info")
+					ctx.ui.notify(
+						renderUsageDetails(view, ctx.ui.theme, Math.max(1, width - NOTICE_PADDING_COLUMNS)).join("\n"),
+						"info",
+					)
 					return
 				}
 				if (ctx.mode === "tui") {
