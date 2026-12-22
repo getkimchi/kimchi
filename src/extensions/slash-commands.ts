@@ -27,7 +27,7 @@ export const SLASH_COMMANDS = {
 	agents: { hint: "Manage background agents" },
 	permissions: { hint: "View or change permission mode and rules" },
 	language: { hint: "Show or pin the language Kimchi replies in" },
-	christmas: { hint: "Toggle Christmas mode: on | off | auto (default: auto, Dec 1–26)" },
+	christmas: { hint: "Toggle Christmas mode: on | off | auto (default: auto, Dec 1–31)" },
 	timestamps: { hint: "Show or configure transcript timestamps" },
 	hooks: { hint: "View or change Kimchi hooks" },
 	resources: { hint: "View or change Kimchi hooks, tools, extensions, and plugins" },
