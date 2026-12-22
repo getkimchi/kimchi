@@ -515,9 +515,9 @@ const TREE_LARGE_ROWS: TreeRow[] = [
 ]
 
 /** Celebration tree: one ornament per completed todo, cycling the shared
- *  colors. Small tree for up to two todos, large for more. */
+ *  colors. Small tree for up to three todos, large for more. */
 export function buildTodoChristmasTree(theme: Theme, completedCount: number): string[] {
-	const rows = completedCount > 2 ? TREE_LARGE_ROWS : TREE_SMALL_ROWS
+	const rows = completedCount > 3 ? TREE_LARGE_ROWS : TREE_SMALL_ROWS
 	let ornamentIndex = 0
 	const lines = rows.map(({ text }) => {
 		let line = ""

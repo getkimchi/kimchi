@@ -1284,9 +1284,11 @@ describe("christmas todo celebration", () => {
 		expect(lines[1]).toContain("▲▲▲")
 		expect(lines[3]).toContain("┃")
 		expect((lines.join("").match(/●/g) ?? []).length).toBe(2)
+		// Three completed todos still use the small tree.
+		expect(buildTodoChristmasTree(theme, 3)).toHaveLength(4)
 	})
 
-	it("scales to the large tree past two todos without an overflow counter", () => {
+	it("scales to the large tree past three todos without an overflow counter", () => {
 		const ornamentColors: string[] = []
 		const colorTheme = {
 			fg: (color: string, text: string) => {
