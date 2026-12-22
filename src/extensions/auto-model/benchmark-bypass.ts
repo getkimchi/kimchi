@@ -5,6 +5,7 @@ import type {
 	ExtensionAPI,
 	ExtensionContext,
 } from "@earendil-works/pi-coding-agent"
+import { splitModelRef } from "../../shared/model-ref.js"
 import { isAutoRoutedModel } from "./constants.js"
 
 export const BENCHMARK_ROUTER_ASSIGNMENT_ENV = "KIMCHI_BENCHMARK_ROUTER_ASSIGNMENT"
@@ -17,6 +18,31 @@ type Owner = ExtensionContext["sessionManager"]
 type RoutedModel = Pick<Model<Api>, "provider" | "id">
 
 const requestedModelByOwner = new WeakMap<Owner, string>()
+
+function record(value: unknown): Record<string, unknown> | undefined {
+	return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
+}
+
+/**
+ * Keep provider-internal retries from hiding unacknowledged attempts. The CLI
+ * model overrides the persisted default; workflow subprocesses use the latter.
+ */
+export function forceBenchmarkProviderRetriesOff(
+	settings: Record<string, unknown>,
+	cliModelRef?: string,
+	cliProvider?: string,
+): boolean {
+	if (process.env[BENCHMARK_ROUTER_ASSIGNMENT_ENV] !== "1") return false
+	const cliModel = cliModelRef ? splitModelRef(cliModelRef) : undefined
+	const provider = cliModel?.provider ?? (cliModelRef ? cliProvider : undefined) ?? settings.defaultProvider
+	const id = cliModel?.modelId ?? cliModelRef ?? settings.defaultModel
+	if (typeof provider !== "string" || typeof id !== "string" || !isAutoRoutedModel({ provider, id })) return false
+	const retry = record(settings.retry) ?? {}
+	const providerRetry = record(retry.provider) ?? {}
+	if (providerRetry.maxRetries === 0) return false
+	settings.retry = { ...retry, provider: { ...providerRetry, maxRetries: 0 } }
+	return true
+}
 
 function responseHeader(event: AfterProviderResponseEvent | undefined, name: string): string | undefined {
 	if (!event) return undefined

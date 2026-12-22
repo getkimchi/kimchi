@@ -139,6 +139,12 @@ async function withFixture(
 		mkdirSync(homeDir, { recursive: true })
 		mkdirSync(workDir, { recursive: true })
 		writeKimchiConfig(homeDir, fake.baseUrl)
+		const settingsPath = join(homeDir, ".config", "kimchi", "harness", "settings.json")
+		const settings = JSON.parse(readFileSync(settingsPath, "utf8")) as { retry: Record<string, unknown> }
+		// Opted-in Auto must override this deliberately unsafe provider retry
+		// budget; otherwise the intermediate 500 response is invisible to hooks.
+		settings.retry.provider = { maxRetries: 1, maxRetryDelayMs: 10 }
+		writeFileSync(settingsPath, JSON.stringify(settings))
 		routeAutoToFake(homeDir)
 		const result = await runPrint(homeDir, workDir, sessionPath, {
 			KIMCHI_REMOTE_ENDPOINT: fake.baseUrl,

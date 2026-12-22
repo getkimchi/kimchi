@@ -83,9 +83,11 @@ The Kimchi Harbor adapter opts Auto benchmark runs into deterministic router
 assignments with `KIMCHI_BENCHMARK_ROUTER_ASSIGNMENT=1`. The harness converts
 that client opt-in into the request-scoped
 `X-Kimchi-Router-Bypass-Randomization: 1` header on every Auto request,
-including retries and nested subagents. This environment variable controls only
-client traffic; it is not a proxy process setting. Concrete models and other
-scaffolds do not opt in.
+including retries and nested subagents. The harness disables provider-level
+retries for opted-in Auto launches so an intermediate failed response cannot
+disappear inside the provider client; agent-level retries still produce per-attempt
+audits. This environment variable controls only client traffic; it is not a
+proxy process setting. Concrete models and other scaffolds do not opt in.
 
 For a valid Auto trial, every recorded provider response must report
 `X-Kimchi-Router-Assignment-Source: router` and
@@ -94,8 +96,9 @@ models plus every response acknowledgement in `context.metadata`. A valid trial
 has `bypass_verified=true`, `random_assignment_count=0`, and no
 `invalid_reason`. Mark the trial invalid and rerun it when any acknowledgement
 is missing or unknown, the bypass was not applied, any source is `random`, or
-session evidence is missing or unreadable. Missing session directories are
-therefore invalid rather than vacuously verified. Existing reports without
+session evidence is missing, unreadable, or uses an unsupported audit schema.
+Missing session directories are therefore invalid rather than vacuously
+verified. Existing reports without
 complete per-response acknowledgements are contaminated for router comparisons;
 Jose Monteiro owns marking those results invalid for rerun.
 

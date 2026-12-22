@@ -1025,6 +1025,19 @@ class Kimchi(HarborCompatMixin, BaseInstalledAgent):
             merged.append(user_raw)
         return ",".join(merged)
 
+    @staticmethod
+    def _is_router_assignment_audit(audit: dict[str, Any]) -> bool:
+        status = audit.get("status")
+        return (
+            type(audit.get("version")) is int
+            and audit["version"] == 1
+            and isinstance(audit.get("requestedModel"), str)
+            # "unknown" is the harness's explicit unacknowledged-attempt value.
+            and audit.get("source") in ("router", "random", "unknown")
+            and type(audit.get("bypassApplied")) is bool
+            and ("status" not in audit or (type(status) is int))
+        )
+
     def _record_router_bypass_metadata(
         self,
         context: AgentContext,
@@ -1039,6 +1052,8 @@ class Kimchi(HarborCompatMixin, BaseInstalledAgent):
             reasons.append(evidence_error)
         if not audits:
             reasons.append("no router assignment acknowledgements were recorded")
+        if len(audits) < len(model_assignments):
+            reasons.append("fewer router assignment acknowledgements than Auto assistant responses were recorded")
         random_count = sum(audit.get("source") == "random" for audit in audits)
         if random_count:
             reasons.append(f"{random_count} provider response(s) reported random assignment")
@@ -1101,7 +1116,11 @@ class Kimchi(HarborCompatMixin, BaseInstalledAgent):
                     continue
                 if entry.type == "custom" and entry.custom_type == KIMCHI_BENCHMARK_ROUTER_ASSIGNMENT_TYPE:
                     if isinstance(entry.data, dict):
+                        # Retain malformed evidence for diagnosis, but never let it
+                        # verify the trial.
                         router_audits.append(dict(entry.data))
+                        if not self._is_router_assignment_audit(entry.data):
+                            incomplete_session_evidence = True
                     else:
                         incomplete_session_evidence = True
                 if entry.type == "message" and entry.message.role == "assistant" and auto_benchmark:

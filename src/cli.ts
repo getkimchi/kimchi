@@ -86,6 +86,7 @@ import createApiKeyWarningExtension from "./extensions/api-key-warning.js"
 import { artifactRecorderExtension } from "./extensions/artifacts/recorder.js"
 import assistantPrefixExtension from "./extensions/assistant-prefix.js"
 import { installAutoModelAdapters } from "./extensions/auto-model/adapters.js"
+import { forceBenchmarkProviderRetriesOff } from "./extensions/auto-model/benchmark-bypass.js"
 import autoModelRoutingExtension from "./extensions/auto-model/index.js"
 import autoUpdateSettingsExtension from "./extensions/auto-update-settings.js"
 import backgroundUpdateExtension from "./extensions/background-update.js"
@@ -799,6 +800,8 @@ async function cliMain(): Promise<void> {
 					existing.retry = upgraded
 					changed = true
 				}
+				const cliOptions = getParsedCliArgs().options
+				if (forceBenchmarkProviderRetriesOff(existing, cliOptions.model, cliOptions.provider)) changed = true
 				if (syncWheelScrollToPiSettings(existing, config)) changed = true
 				if (changed) {
 					writeFileSync(settingsPath, `${JSON.stringify(existing, null, 2)}\n`)

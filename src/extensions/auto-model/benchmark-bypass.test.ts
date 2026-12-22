@@ -9,6 +9,7 @@ import { createExtensionApi } from "../__mocks__/extension-api.js"
 import {
 	BENCHMARK_ROUTER_ASSIGNMENT_CUSTOM_TYPE,
 	BENCHMARK_ROUTER_ASSIGNMENT_ENV,
+	forceBenchmarkProviderRetriesOff,
 	ROUTER_ASSIGNMENT_SOURCE_HEADER,
 	ROUTER_BYPASS_APPLIED_HEADER,
 	ROUTER_BYPASS_RANDOMIZATION_HEADER,
@@ -38,6 +39,56 @@ function setup(model = { provider: "kimchi-dev", id: "auto" }) {
 afterEach(() => vi.unstubAllEnvs())
 
 describe("Auto benchmark randomization bypass", () => {
+	it("pins the external transport protocol to its literal wire strings", () => {
+		expect({
+			environment: BENCHMARK_ROUTER_ASSIGNMENT_ENV,
+			customType: BENCHMARK_ROUTER_ASSIGNMENT_CUSTOM_TYPE,
+			request: ROUTER_BYPASS_RANDOMIZATION_HEADER,
+			source: ROUTER_ASSIGNMENT_SOURCE_HEADER,
+			applied: ROUTER_BYPASS_APPLIED_HEADER,
+		}).toEqual({
+			environment: "KIMCHI_BENCHMARK_ROUTER_ASSIGNMENT",
+			customType: "kimchi_benchmark_router_assignment",
+			request: "X-Kimchi-Router-Bypass-Randomization",
+			source: "X-Kimchi-Router-Assignment-Source",
+			applied: "X-Kimchi-Router-Bypass-Applied",
+		})
+	})
+
+	it("disables provider retries only for the selected opted-in Auto model", () => {
+		vi.stubEnv(BENCHMARK_ROUTER_ASSIGNMENT_ENV, "1")
+		const settings = {
+			defaultProvider: "kimchi-dev",
+			defaultModel: "kimi-k3",
+			retry: { enabled: true, maxRetries: 2, provider: { maxRetries: 3, timeoutMs: 1000 } },
+		}
+		expect(forceBenchmarkProviderRetriesOff(settings, "kimchi-dev/auto-beta")).toBe(true)
+		expect(settings.retry).toEqual({ enabled: true, maxRetries: 2, provider: { maxRetries: 0, timeoutMs: 1000 } })
+		expect(forceBenchmarkProviderRetriesOff(settings, "kimchi-dev/auto-beta")).toBe(false)
+
+		const workflow = { defaultProvider: "kimchi-dev", defaultModel: "auto", retry: { provider: { maxRetries: 1 } } }
+		expect(forceBenchmarkProviderRetriesOff(workflow)).toBe(true)
+		expect(workflow.retry.provider.maxRetries).toBe(0)
+
+		const bareCliModel = { retry: { provider: { maxRetries: 2 } } }
+		expect(forceBenchmarkProviderRetriesOff(bareCliModel, "auto", "kimchi-dev")).toBe(true)
+		expect(bareCliModel.retry.provider.maxRetries).toBe(0)
+
+		const concrete = { retry: { provider: { maxRetries: 2 } } }
+		expect(forceBenchmarkProviderRetriesOff(concrete, "kimchi-dev/kimi-k3")).toBe(false)
+		expect(concrete.retry.provider.maxRetries).toBe(2)
+	})
+
+	it("leaves retry settings untouched without the exact Auto opt-in", () => {
+		const settings = {
+			defaultProvider: "kimchi-dev",
+			defaultModel: "auto",
+			retry: { provider: { maxRetries: 2 } },
+		}
+		expect(forceBenchmarkProviderRetriesOff(settings)).toBe(false)
+		expect(settings.retry.provider.maxRetries).toBe(2)
+	})
+
 	it("stamps every opted-in Auto response and preserves raw response evidence", async () => {
 		vi.stubEnv(BENCHMARK_ROUTER_ASSIGNMENT_ENV, "1")
 		const { pi, ctx } = setup()
