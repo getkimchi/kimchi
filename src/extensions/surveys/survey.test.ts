@@ -4,6 +4,7 @@ import { join } from "node:path"
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent"
 import { type Component, type TUI, visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import * as config from "../../config.js"
 import { _resetSurveyStateForTests, INITIAL_SURVEY, InitialSurveyComponent, showInitialSurvey } from "./survey.js"
 
 const tipWidgetLocationMock = vi.hoisted(() => ({
@@ -127,6 +128,41 @@ describe("initial survey UI", () => {
 			expect(tipWidgetLocationMock.set).toHaveBeenCalledWith("hidden")
 			expect(tipWidgetLocationMock.restore).toHaveBeenCalledTimes(1)
 		} finally {
+			rmSync(tempDir, { recursive: true, force: true })
+		}
+	})
+
+	it("logs a state-save failure and still calls onShown", async () => {
+		const tempDir = mkdtempSync(join(tmpdir(), "kimchi-survey-"))
+		const configPath = join(tempDir, "config.json")
+		vi.spyOn(config, "writeSurveySeenAt").mockImplementation(() => {
+			throw new Error("read-only config")
+		})
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
+		const onShown = vi.fn()
+		const custom = vi.fn(async (factory: Parameters<ExtensionContext["ui"]["custom"]>[0]) => {
+			const component = factory(
+				{ requestRender: vi.fn() } as unknown as TUI,
+				theme(),
+				{} as Parameters<Parameters<ExtensionContext["ui"]["custom"]>[0]>[2],
+				vi.fn(),
+			) as Component
+			component.render(80)
+			return { kind: "dismissed", reason: "escape" }
+		})
+		const ctx = {
+			hasUI: true,
+			mode: "tui",
+			ui: { custom, notify: vi.fn() },
+		} as unknown as ExtensionContext
+
+		try {
+			expect(await showInitialSurvey(ctx, { configPath, trigger: "third_coding_prompt", onShown })).toBe(true)
+			expect(ctx.ui.notify).not.toHaveBeenCalled()
+			expect(warning).toHaveBeenCalledWith("kimchi: could not save survey state: read-only config")
+			expect(onShown).toHaveBeenCalledWith("third_coding_prompt")
+		} finally {
+			vi.restoreAllMocks()
 			rmSync(tempDir, { recursive: true, force: true })
 		}
 	})

@@ -23,7 +23,13 @@ import {
 	refreshOrgPolicyAfterLogin,
 	withOrgPolicySignInTransition,
 } from "./auth/org-policy-lifecycle.js"
-import { endpointsForRegion, loadConfig } from "./config.js"
+import { getParsedCliArgs } from "./cli-args.js"
+import {
+	endpointsForRegion,
+	loadConfig,
+	readTmuxKeyboardWarningSeenText,
+	writeTmuxKeyboardWarningSeenAt,
+} from "./config.js"
 import { removeKimchiRuntimeApiKeys } from "./environment-models.js"
 import { refreshBillingStatusFromConfig } from "./extensions/billing/status.js"
 import { filterCodexSubscription } from "./extensions/login/codex-gateway.js"
@@ -43,6 +49,7 @@ import { isKimchiProvider, KIMCHI_PROVIDER_ID } from "./kimchi-provider.js"
 import { setPendingOAuthRegion, ssoAvailableRegions } from "./oauth-config.js"
 import type { RegionId, SelfHostedEndpoints } from "./regions.js"
 import { needsOrgPolicyRebind } from "./resources/filter.js"
+import { logTuiNotice } from "./tui-console.js"
 
 // ---------------------------------------------------------------------------
 // Intercept the upstream login flow to add the Kimchi browser auth choice
@@ -743,6 +750,31 @@ async function patchedHandleLoginCommand(this: InteractiveMode, providerRef?: st
 }
 
 function patchedShowWarning(this: InteractiveMode, warningMessage: string): void {
+	if (warningMessage.startsWith("Migrated credentials to auth.json:")) {
+		logTuiNotice(warningMessage)
+		return
+	}
+	if (warningMessage.startsWith("No models match pattern ")) {
+		try {
+			if (!getParsedCliArgs().options.models) {
+				logTuiNotice(warningMessage)
+				return
+			}
+		} catch {
+			// If the arguments cannot be read, keep the upstream warning visible.
+		}
+	}
+	if (warningMessage.startsWith("tmux extended-keys")) {
+		if (readTmuxKeyboardWarningSeenText() === warningMessage) {
+			logTuiNotice(warningMessage)
+			return
+		}
+		try {
+			writeTmuxKeyboardWarningSeenAt(new Date().toISOString(), warningMessage)
+		} catch {
+			// If the config cannot be written, keep showing the warning on later launches.
+		}
+	}
 	if (warningMessage.startsWith("No models available.") && hasModelsAfterStartupAuth(this)) {
 		return
 	}

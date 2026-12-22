@@ -232,7 +232,7 @@ test("keeps a direct MCP tool available when its server lists it twice", async (
 	)
 })
 
-test("names only genuinely conflicting MCP tools in the startup warning", async ({ terminal }) => {
+test("keeps usable MCP tools when two catalog tools conflict, without a startup warning", async ({ terminal }) => {
 	const echo = gatewayMcpCall("echo", { message: "session still works" })
 	await runMcpKimchiSession(
 		terminal,
@@ -254,8 +254,6 @@ test("names only genuinely conflicting MCP tools in the startup warning", async 
 			responses: [echo.response, modelReply("Usable MCP tools remain available after a name conflict.")],
 		},
 		async (fixture, trace) => {
-			await waitForText(terminal, "2 tools skipped", { timeoutMs: STREAM_TIMEOUT_MS })
-			await waitForText(terminal, "search.docs, search_docs", { timeoutMs: STREAM_TIMEOUT_MS })
 			terminal.submit("Call an unaffected MCP tool after a name conflict")
 			await waitForText(terminal, "Usable MCP tools remain available after a name conflict.", {
 				timeoutMs: STREAM_TIMEOUT_MS,
@@ -263,7 +261,8 @@ test("names only genuinely conflicting MCP tools in the startup warning", async 
 			expect(fixture.mcp.hasEvent("tool_called", { name: "echo", arguments: { message: "session still works" } })).toBe(
 				true,
 			)
-			trace.step("the duplicate stayed silent; two conflicting original names kept the bounded warning")
+			expect(fullText(terminal)).not.toContain("tools skipped")
+			trace.step("the conflicting tools were skipped silently and the unaffected tool still works")
 		},
 	)
 })

@@ -72,7 +72,7 @@ export function registerDispatchToCloudAgentTool(pi: ExtensionAPI): void {
 					content: [
 						{
 							type: "text" as const,
-							text: "Cannot dispatch: this session has no interactive UI to confirm with. Tell the user to re-run interactively or use the /remote-run command.",
+							text: "Cannot dispatch: this session has no interactive UI to confirm with. Tell the user to re-run interactively.",
 						},
 					],
 					details: { error: "no_ui" },

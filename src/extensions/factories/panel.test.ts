@@ -1,10 +1,15 @@
 import { stripVTControlCharacters } from "node:util"
 import { visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, expect, it, vi } from "vitest"
-import { factoryRuns } from "../__mocks__/factory-runs.js"
+import {
+	coordinationFactoryRuns,
+	factoryCatalogFixture,
+	factoryRuns,
+	runtimeConfigFixture,
+} from "../__mocks__/factory-runs.js"
 import { testTheme } from "../__mocks__/theme.js"
 import type { Action, Detail, FactoryClient } from "./client.js"
-import { FactoriesPanel } from "./panel.js"
+import { FactoriesPanel, type FactoriesPanelClient } from "./panel.js"
 
 const waiting: Detail = {
 	id: "test-run-1",
@@ -46,7 +51,7 @@ const stopped: Detail = {
 	},
 }
 
-function fixture(rows: Detail[] = [waiting, stopped]) {
+function fixture(rows: Detail[] = [waiting, stopped], extra?: Partial<FactoriesPanelClient>) {
 	const list = vi.fn<FactoryClient["list"]>(async () => ({ runs: [...rows], nextCursor: "" }))
 	const get = vi.fn(async (id: string) => {
 		const row = rows.find((r) => r.id === id)
@@ -57,7 +62,7 @@ function fixture(rows: Detail[] = [waiting, stopped]) {
 	const answer = vi.fn(async (_choice: Action, _run: Detail, _note?: string) => "Recorded by the reviewer.")
 	const screen = { requestRender: vi.fn(), terminal: { rows: 40 } }
 	const done = vi.fn()
-	const view = new FactoriesPanel(screen, testTheme, { list, get, step, answer }, done)
+	const view = new FactoriesPanel(screen, testTheme, { list, get, step, answer, ...extra }, done)
 	const text = (width = 95) => stripVTControlCharacters(view.render(width).join("\n"))
 	return { list, get, step, answer, screen, view, text, done }
 }
@@ -739,4 +744,224 @@ it("resets submitting when selection changes while a submission is in flight", a
 	// Panel must not be wedged in submitting=true: navigation keys work again.
 	f.view.handleInput("j")
 	await vi.waitFor(() => expect(f.text()).toContain(`› ${stopped.task}`))
+})
+
+it("answers coordination requests, opens board events and browses the catalog tab", async () => {
+	const [coordinator, child] = coordinationFactoryRuns()
+	const req = child.requests?.[0]
+	if (!req) throw new Error("expected request")
+	const declineOnlyChild: Detail = {
+		...child,
+		requests: [{ ...req, allowed_responses: ["decline"] }],
+	}
+	const answerCoordination = vi.fn<FactoryClient["answerCoordination"]>(async () => "Recorded decline · now.")
+	const listFactories = vi.fn<FactoryClient["listFactories"]>(async () => factoryCatalogFixture())
+	const getRuntimeConfig = vi.fn<FactoryClient["getRuntimeConfig"]>(async () => runtimeConfigFixture())
+	const f = fixture([coordinator, declineOnlyChild], { answerCoordination, listFactories, getRuntimeConfig })
+
+	await f.view.refresh()
+	expect(f.text(80)).toContain("[a] Approve repo")
+	expect(f.text(80)).toContain("[d] Decline repo")
+	expect(f.text(80)).toContain("[b] Board")
+
+	f.view.handleInput("b")
+	expect(f.text(80)).toContain("Needs shared UI schema in web-app.")
+	f.view.handleInput("\x1b")
+
+	// Move to decline-only child flow: Approve repo is blocked; Decline repo works with optional note.
+	f.view.handleInput("j")
+	await vi.waitFor(() => expect(f.text(80)).toContain("[d] Decline repo"))
+	expect(f.text(80)).not.toContain("[a] Approve repo")
+	f.view.handleInput("a")
+	f.view.handleInput("y")
+	expect(answerCoordination).not.toHaveBeenCalled()
+
+	f.view.handleInput("d")
+	await vi.waitFor(() => expect(f.text(80)).toContain("Decline repo web-app?"))
+	f.view.handleInput("e")
+	for (const ch of "keep here") f.view.handleInput(ch)
+	f.view.handleInput("\r")
+	expect(f.text(80)).toContain("Note  keep here")
+	f.view.handleInput("y")
+	await vi.waitFor(() => expect(answerCoordination).toHaveBeenCalledOnce())
+	expect(answerCoordination.mock.calls).toEqual([[child.id, req.id, "decline", "keep here"]])
+
+	// Tab to Full flow, then Catalog, and return to Runs.
+	f.view.handleInput("k")
+	await vi.waitFor(() => expect(f.text(80)).toContain("Role  org coordinator"))
+	f.view.handleInput("\t")
+	expect(f.text(80)).toContain("Flows  2")
+	expect(f.text(80)).toContain("Recent board")
+	f.view.handleInput("\t")
+	await vi.waitFor(() => expect(f.text(80)).toContain("Linear ENG, Jira TASK"))
+	expect(f.text(80)).toContain("scope: organization")
+	expect(listFactories).toHaveBeenCalledOnce()
+	expect(getRuntimeConfig).toHaveBeenCalledOnce()
+	expect(f.view.render(80).every((line) => visibleWidth(line) <= 80)).toBe(true)
+
+	f.view.handleInput("\t")
+	expect(f.text(80)).toContain("› ENG-42")
+})
+
+it("invalidates cached child run details after coordinator answer and clears stale settings on failed refresh", async () => {
+	const [coordinator, child] = coordinationFactoryRuns()
+	const freshCoord: Detail = { ...coordinator, requests: [] }
+	const freshChild: Detail = { ...child, requests: [], attention: undefined, status: "running" }
+	const answerCoordination = vi.fn<FactoryClient["answerCoordination"]>(async () => "Recorded approve · now.")
+	const listFactories = vi.fn<FactoryClient["listFactories"]>(async () => factoryCatalogFixture())
+	const getRuntimeConfig = vi
+		.fn<FactoryClient["getRuntimeConfig"]>()
+		.mockResolvedValueOnce(runtimeConfigFixture())
+		.mockRejectedValueOnce(new Error("Runtime settings request failed."))
+
+	const f = fixture([coordinator, child], { answerCoordination, listFactories, getRuntimeConfig })
+	f.get.mockImplementation(async (id) => {
+		if (id === coordinator.id) return answerCoordination.mock.calls.length ? freshCoord : coordinator
+		if (id === child.id) return answerCoordination.mock.calls.length ? freshChild : child
+		throw new Error("Run not found")
+	})
+
+	// Cache child detail first, then move back to coordinator and answer its coordination request.
+	await f.view.refresh()
+	f.view.handleInput("j")
+	await vi.waitFor(() => expect(f.text(80)).toContain("[a] Approve repo"))
+	f.view.handleInput("k")
+	await vi.waitFor(() => expect(f.text(80)).toContain("Role  org coordinator"))
+	f.view.handleInput("a")
+	await vi.waitFor(() => expect(f.text(80)).toContain("Asking flow  api"))
+	f.view.handleInput("y")
+	await vi.waitFor(() => expect(answerCoordination).toHaveBeenCalledOnce())
+
+	// Navigating back to child must re-fetch rather than serving stale cached actions.
+	f.view.handleInput("j")
+	await vi.waitFor(() => expect(f.get.mock.calls.filter(([id]) => id === child.id)).toHaveLength(2))
+	expect(f.text(80)).not.toContain("[a] Approve repo")
+	expect(f.text(80)).not.toContain("[d] Decline repo")
+
+	// Open Catalog (loads settings), then Ctrl+R when getRuntimeConfig fails: stale settings must clear and error must render.
+	f.view.handleInput("\t")
+	f.view.handleInput("\t")
+	await vi.waitFor(() => expect(f.text(80)).toContain("scope: organization"))
+	f.view.handleInput("\x12")
+	await vi.waitFor(() => expect(f.text(80)).toContain("Runtime settings request failed."))
+	expect(f.text(80)).not.toContain("scope: organization")
+})
+
+it("evicts cached details and refreshes when a list refresh happens during an in-flight coordination write", async () => {
+	const [coordinator, child] = coordinationFactoryRuns()
+	const freshCoord: Detail = { ...coordinator, requests: [] }
+	const freshChild: Detail = { ...child, requests: [], attention: undefined, status: "running" }
+	let committed = false
+	let resolveWrite!: (value: string) => void
+	const answerCoordination = vi.fn<FactoryClient["answerCoordination"]>(
+		() =>
+			new Promise((resolve) => {
+				resolveWrite = (value) => {
+					committed = true
+					resolve(value)
+				}
+			}),
+	)
+
+	const f = fixture([coordinator, child], { answerCoordination })
+	f.list.mockImplementation(async () => ({
+		runs: committed ? [freshCoord, freshChild] : [coordinator, child],
+		nextCursor: "",
+	}))
+	f.get.mockImplementation(async (id) => {
+		if (id === coordinator.id) return committed ? freshCoord : coordinator
+		if (id === child.id) return committed ? freshChild : child
+		throw new Error("Run not found")
+	})
+
+	await f.view.refresh()
+	f.view.handleInput("a")
+	await vi.waitFor(() => expect(f.text(80)).toContain("Approve repo web-app?"))
+	f.view.handleInput("y")
+	await vi.waitFor(() => expect(answerCoordination).toHaveBeenCalledOnce())
+
+	// A refresh while the write is in flight bumps selectionVersion and caches pre-write snapshots.
+	await f.view.refresh()
+	expect(f.text(80)).toContain("Add repository web-app?")
+
+	// Completing the write after selectionVersion changed must clear stale cache and refresh fresh state.
+	resolveWrite("Recorded approve · now.")
+	await vi.waitFor(() => expect(f.text(80)).not.toContain("Add repository web-app?"))
+	expect(f.text(80)).not.toContain("[a] Approve repo")
+	expect(f.text(80)).not.toContain("Recorded approve · now.")
+
+	// Switching to child must also fetch post-write state instead of stale cached actions.
+	f.view.handleInput("j")
+	await vi.waitFor(() => expect(f.get.mock.calls.some(([id]) => id === child.id)).toBe(true))
+	expect(f.text(80)).not.toContain("[a] Approve repo")
+	expect(f.text(80)).not.toContain("[d] Decline repo")
+})
+
+const stoppedAtThree: Detail = {
+	...stopped,
+	allowed_actions: [
+		{ action: "restart" },
+		{ action: "continue", next_stage: "verify", stages: ["verify", "build", "plan"] },
+	],
+}
+
+it("continues a stopped run from a chosen stage and keeps start over as the second action", async () => {
+	const f = fixture([stoppedAtThree])
+	await f.view.refresh()
+	expect(f.text()).toMatch(/\[c\] Continue\s+\[r\] Restart/)
+	f.view.handleInput("c")
+	await vi.waitFor(() => expect(f.text()).toContain("Start a new run at verify, keeping the work done so far?"))
+	f.view.handleInput("j")
+	f.view.handleInput("j")
+	f.view.handleInput("j")
+	f.view.handleInput("k")
+	await vi.waitFor(() => expect(f.text()).toContain("Start a new run at build, keeping the work done so far?"))
+	f.view.handleInput("y")
+	await vi.waitFor(() => expect(f.answer).toHaveBeenCalledWith("continue", stoppedAtThree, "", "build"))
+	expect(f.answer).toHaveBeenCalledTimes(1)
+})
+
+it("keeps the picked stage when the run check finishes after the pick", async () => {
+	const f = fixture([stoppedAtThree])
+	await f.view.refresh()
+	f.view.handleInput("c")
+	f.view.handleInput("j")
+	await vi.waitFor(() => expect(f.get).toHaveBeenCalled())
+	await vi.waitFor(() => expect(f.text()).not.toContain("Checking"))
+	expect(f.text()).toContain("Start a new run at build, keeping the work done so far?")
+})
+
+it("ignores confirm until the newly picked stage has been rendered", async () => {
+	const f = fixture([stoppedAtThree])
+	await f.view.refresh()
+	f.view.handleInput("c")
+	await vi.waitFor(() => expect(f.text()).toContain("at verify"))
+	f.view.handleInput("j")
+	f.view.handleInput("y")
+	expect(f.answer).not.toHaveBeenCalled()
+	await vi.waitFor(() => expect(f.text()).toContain("at build"))
+	f.view.handleInput("y")
+	await vi.waitFor(() => expect(f.answer).toHaveBeenCalledWith("continue", stoppedAtThree, "", "build"))
+	expect(f.answer).toHaveBeenCalledTimes(1)
+})
+
+it("keeps Continue on c and moves Checks to x when both are offered", async () => {
+	const withChecks: Detail = { ...stoppedAtThree, pending_approval: waiting.pending_approval }
+	const f = fixture([withChecks])
+	await f.view.refresh()
+	expect(f.text()).toContain("[x] Checks")
+	f.view.handleInput("x")
+	await vi.waitFor(() => expect(f.text()).toContain("unit"))
+	f.view.handleInput("\x1b")
+	f.view.handleInput("c")
+	await vi.waitFor(() => expect(f.text()).toContain("Start a new run at verify"))
+})
+
+it("starts over without a stage", async () => {
+	const f = fixture([stoppedAtThree])
+	await f.view.refresh()
+	f.view.handleInput("r")
+	await vi.waitFor(() => expect(f.text()).toContain("from the beginning"))
+	f.view.handleInput("y")
+	await vi.waitFor(() => expect(f.answer).toHaveBeenCalledWith("restart", stoppedAtThree, ""))
 })

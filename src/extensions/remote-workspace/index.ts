@@ -31,8 +31,8 @@ export default function remoteWorkspaceExtension(pi: ExtensionAPI): void {
 				endpoint: tctx.endpoint,
 				// Users may `ssh <alias>` into a workspace, so keep the aliases current.
 				onListed: async (workspaces) => {
-					await ensureIncludeDirective(tctx)
-					await syncSshConfig(workspaces, tctx)
+					await ensureIncludeDirective(tctx, { quiet: true })
+					await syncSshConfig(workspaces, tctx, { quiet: true })
 				},
 			})
 			try {

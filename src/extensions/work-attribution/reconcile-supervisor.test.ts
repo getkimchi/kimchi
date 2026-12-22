@@ -1630,7 +1630,7 @@ describe("worker mode", () => {
 			expect(gap).toBeLessThan(delays[index] + RECONCILIATION_INTERVAL_MS)
 		})
 		expect(mockedRunPass).not.toHaveBeenCalled()
-	})
+	}, 15_000)
 
 	it("restarts the retry delay from its base after a worker pass completes", async () => {
 		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] })

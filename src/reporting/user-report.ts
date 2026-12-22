@@ -6,7 +6,7 @@ import { cleanSessionFacts, cleanTrail, type SessionFacts, type TrailStep } from
 export const MAX_NOTE_CHARS = 4000
 
 export type ReportSource = "command" | "card"
-export type OfferKind = "tool_failures" | "model_failure" | "bad_rating" | "crash"
+export type OfferKind = "tool_failures" | "model_failure" | "crash"
 export type DiagnosticValue = string | number | boolean
 
 export interface DiagnosticLine {

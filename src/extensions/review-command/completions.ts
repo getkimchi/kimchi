@@ -44,7 +44,7 @@ function matchingOptionValue(items: AutocompleteItem[], prefix: string, current:
 function grammarArgs(tokens: readonly string[]): readonly string[] {
 	const current = tokens.at(-1) ?? ""
 	const previous = tokens.at(-2) ?? ""
-	if (previous === "--lens" || previous === "--concurrency" || previous === "--context") return tokens.slice(0, -2)
+	if (["--lens", "--concurrency", "--context"].includes(previous)) return tokens.slice(0, -2)
 	if (/^--(?:lens|concurrency|context)(?:=|$)/.test(current)) return tokens.slice(0, -1)
 	return tokens
 }

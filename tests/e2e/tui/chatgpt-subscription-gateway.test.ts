@@ -117,11 +117,13 @@ test("OpenAI Codex is offered under Use a subscription when the feed has chatgpt
 	)
 })
 
-test("OpenAI Codex is hidden under Use a subscription when the feed has no chatgpt entries", async ({ terminal }) => {
+test("OpenAI Codex is offered under Use a subscription even when the feed has no chatgpt entries", async ({
+	terminal,
+}) => {
 	await runKimchiSession(
 		terminal,
 		{
-			artifactName: "chatgpt-gateway-menu-hidden-no-feed",
+			artifactName: "chatgpt-gateway-menu-offered-no-feed",
 			responses: [],
 			providerId: "kimchi-dev",
 			initialModel: "glm-5.3",
@@ -130,9 +132,48 @@ test("OpenAI Codex is hidden under Use a subscription when the feed has no chatg
 		},
 		async (_fixture, trace) => {
 			await openSubscriptionMenu(terminal)
-			await waitForText(terminal, "No subscription providers available", { timeoutMs: INPUT_TIMEOUT_MS })
-			expect(viewText(terminal)).not.toContain("OpenAI Codex")
-			trace.step("OpenAI Codex hidden when the feed has no chatgpt entries")
+			await waitForText(terminal, "OpenAI Codex", { timeoutMs: INPUT_TIMEOUT_MS })
+			expect(viewText(terminal)).not.toContain("No subscription providers available")
+			trace.step("OpenAI Codex offered without chatgpt feed rows")
+		},
+	)
+})
+
+test("OpenAI Codex is offered under Use a subscription for an SSO session", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "chatgpt-gateway-menu-offered-sso",
+			responses: [],
+			providerId: "kimchi-dev",
+			initialModel: "glm-5.3",
+			models: WITHOUT_CHATGPT,
+			seedHome: (homeDir) => {
+				// SSO login keeps its credential only in auth.json; the config holds no API key.
+				writeFileSync(
+					join(homeDir, ".config", "kimchi", "harness", "auth.json"),
+					JSON.stringify({
+						"kimchi-dev": {
+							type: "oauth",
+							access: "sso-e2e-token",
+							refresh: "",
+							expires: 4_102_444_800_000,
+							orgId: "org-e2e",
+							orgName: "E2E",
+						},
+					}),
+				)
+				const configPath = join(homeDir, ".config", "kimchi", "config.json")
+				const config = JSON.parse(readFileSync(configPath, "utf-8")) as Record<string, unknown>
+				config.apiKey = undefined
+				writeFileSync(configPath, JSON.stringify(config))
+			},
+		},
+		async (_fixture, trace) => {
+			await openSubscriptionMenu(terminal)
+			await waitForText(terminal, "OpenAI Codex", { timeoutMs: INPUT_TIMEOUT_MS })
+			expect(viewText(terminal)).not.toContain("No subscription providers available")
+			trace.step("OpenAI Codex offered for an SSO session")
 		},
 	)
 })

@@ -29,7 +29,7 @@ import { installKimchiHostPorts, kimchiHostPorts } from "../work-attribution/hos
 import * as supervisor from "../work-attribution/reconcile-supervisor.js"
 import { WORK_CHANGED_EVENT, WORK_STATE_REQUEST_EVENT, type WorkStateRequest } from "../work-attribution.js"
 import { CI_VARIABLES } from "./automation.js"
-import reportingExtension from "./index.js"
+import reportingExtension, { __resetPrReportingActivationWarningsForTest } from "./index.js"
 
 // The extension reads reporting state through the bridge barrel; its queue reads host
 // config through HostPorts, so bind Kimchi's in-process host outside a supervisor pass.
@@ -82,6 +82,7 @@ beforeEach(() => {
 	mkdirSync(join(homedir(), ".config", "kimchi"), { recursive: true })
 	writeFileSync(configPath, "{}")
 	__resetPrReportingConflictFallbacksForTest()
+	__resetPrReportingActivationWarningsForTest()
 	vi.stubEnv("KIMCHI_TELEMETRY_ENABLED", "true")
 	// CI runners set these; each test opts into automation explicitly.
 	for (const name of [...CI_VARIABLES, "KIMCHI_PR_COST_REPORTING", INFRA_BREAKER_THRESHOLD_ENV]) vi.stubEnv(name, "")
@@ -192,40 +193,72 @@ describe("optional PR reporting", () => {
 		if (choice !== "explicit-on") expect(supervisor.requestWorkReconciliation).not.toHaveBeenCalled()
 		await api.getHandler("session_shutdown")({}, ctx)
 	})
-	it("warns when forced activation cannot be saved", async () => {
+	it("logs a forced activation failure once per process without notifying", async () => {
 		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "FORCE_ON" } })
 		const configPath = join(homedir(), ".config/kimchi/config.json")
 		writeFileSync(configPath, JSON.stringify({ prReportingPolicy: { protocol: 1, enforcement: "on" } }))
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
 		const ctx = createContext()
 		const api = trackedApi(() => ctx)
 		reportingExtension(api.api)
 		await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
-		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("activation"), "warning")
-		vi.mocked(ctx.ui.notify).mockClear()
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
+		expect(warning).toHaveBeenCalledWith(
+			"kimchi: PR reporting is holding pending events; local enforcement state is not valid (error)",
+		)
 		await api.getHandler("agent_end")({}, ctx)
 		expect(ctx.ui.notify).not.toHaveBeenCalled()
 		await api.getHandler("session_shutdown")({}, ctx)
-		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("activation"), "warning")
-		expect(ctx.ui.notify).toHaveBeenCalledTimes(1)
+		expect(warning).toHaveBeenCalledTimes(1)
 
-		vi.mocked(ctx.ui.notify).mockClear()
 		Object.assign(ctx, { hasUI: false })
 		await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
 		await api.getHandler("agent_end")({}, ctx)
 		await api.getHandler("session_shutdown")({}, ctx)
 		expect(ctx.ui.notify).not.toHaveBeenCalled()
+		expect(warning).toHaveBeenCalledTimes(1)
+		warning.mockRestore()
 		await setOrgPolicyForTests({ resources: { [COST_PER_PR_RESOURCE_ID]: "ON" } })
 	})
-	it("warns about a stored conflict at each new startup", async () => {
+	it("shows one conflict warning per session, including a new session in the same process", async () => {
 		await setReportingEnabled(directory, false)
 		writePrReportingConsent("on")
+		const ctx = createContext()
+		const api = trackedApi(() => ctx)
+		reportingExtension(api.api)
 		for (let startup = 0; startup < 2; startup++) {
+			await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
+			await api.getHandler("agent_end")({}, ctx)
+			await api.getHandler("session_shutdown")({}, ctx)
+			const conflicts = vi
+				.mocked(ctx.ui.notify)
+				.mock.calls.filter(([message]) => String(message).includes("consent choices conflict"))
+			expect(conflicts).toHaveLength(startup + 1)
+		}
+	})
+	it("repeats the ACP conflict notice at the first agent end after session registration", async () => {
+		mode.acp = true
+		try {
+			await setReportingEnabled(directory, false)
+			writePrReportingConsent("on")
 			const ctx = createContext()
 			const api = trackedApi(() => ctx)
 			reportingExtension(api.api)
 			await api.getHandler<SessionStartEvent>("session_start")({ type: "session_start", reason: "new" }, ctx)
-			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("consent choices conflict"), "warning")
+			// Studio drops this early notice while registering the session.
+			vi.mocked(ctx.ui.notify).mockClear()
+
+			await api.getHandler("agent_end")({}, ctx)
+
+			await vi.waitFor(() =>
+				expect(ctx.ui.notify).toHaveBeenCalledExactlyOnceWith(
+					expect.stringContaining("consent choices conflict"),
+					"warning",
+				),
+			)
 			await api.getHandler("session_shutdown")({}, ctx)
+		} finally {
+			mode.acp = false
 		}
 	})
 	it("retries a failed consent migration with an explicit session-start result", async () => {
@@ -401,23 +434,26 @@ describe("optional PR reporting", () => {
 		expect(await values(" st")).toEqual([["status", "status"]])
 		expect(await values("x")).toEqual([])
 	})
-	it.each([false, true])("warns once that a repository is partially reported (Studio=%s)", async (acp) => {
+	it.each([false, true])("informs once that a repository is partially reported (Studio=%s)", async (acp) => {
 		mode.acp = acp
 		try {
 			await setReportingEnabled(directory, true)
-			await queueSnapshots(directory, [
-				{
+			const repositoryNames = ["owner/repo", "owner/other"] as const
+			await queueSnapshots(
+				directory,
+				repositoryNames.map((name, index) => ({
 					account: {
 						apiUrl: "https://api.example",
 						organizationId: "11111111-1111-4111-8111-111111111111",
 						userId: "22222222-2222-4222-8222-222222222222",
 					},
 					content: {
-						repository: { provider: "github", host: "github.com", id: "42", name: "owner/repo" },
+						repository: { provider: "github", host: "github.com", id: String(42 + index), name },
 						pullRequests: [],
 						requests: [
 							{
-								requestId: "33333333-3333-4333-8333-333333333333",
+								requestId:
+									index === 0 ? "33333333-3333-4333-8333-333333333333" : "44444444-4444-4444-8444-444444444444",
 								billingRecordIds: [],
 								startedAt: "2026-10-04T12:00:00Z",
 								allocation: { kind: "unlinked", pullRequestIds: [], method: "native" },
@@ -425,9 +461,11 @@ describe("optional PR reporting", () => {
 						],
 						coverage: { observedRequests: 1, unpricedRequests: 1, historyComplete: false, trimmedRequests: 3 },
 					},
-				},
-			])
-			const text = "PR costs for owner/repo are partially reported: limit reached. See /pr-reporting status."
+				})),
+			)
+			const text = repositoryNames
+				.map((name) => `PR costs for ${name} are partially reported: limit reached. See /pr-reporting status.`)
+				.join("\n")
 			const ctx = createContext()
 			for (let launch = 0; launch < 2; launch++) {
 				const api = trackedApi(() => ctx)
@@ -438,9 +476,8 @@ describe("optional PR reporting", () => {
 				await api.getHandler("agent_end")({}, ctx)
 				await api.getHandler("session_shutdown")({}, ctx)
 			}
-			expect(vi.mocked(ctx.ui.notify).mock.calls.filter(([, level]) => level === "warning")).toEqual([
-				[text, "warning"],
-			])
+			expect(vi.mocked(ctx.ui.notify).mock.calls.filter(([, level]) => level === "info")).toEqual([[text, "info"]])
+			expect(text).toContain("\n")
 		} finally {
 			mode.acp = false
 		}

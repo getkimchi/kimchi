@@ -87,8 +87,10 @@ describe("savePlanMarkdown", () => {
 		expect(saved.snapshotPath).toBeUndefined()
 		expect(readFileSync(saved.path, "utf8")).toContain("# Plan")
 		expect(debug).toHaveBeenCalledWith("Could not retain plan version:", expect.any(Error))
-		// Terminal output would corrupt the TUI.
-		expect(terminal).not.toHaveBeenCalled()
+		expect(terminal).toHaveBeenCalledOnce()
+		const message = terminal.mock.calls[0]?.[0]
+		expect(message?.startsWith(`kimchi: plan saved to ${saved.path} but its retained copy failed: `)).toBe(true)
+		expect(message?.endsWith("; naming this plan later will not continue its work")).toBe(true)
 	})
 
 	it("creates .kimchi/plans and writes the file, returning the absolute path", () => {

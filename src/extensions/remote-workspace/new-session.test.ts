@@ -46,6 +46,7 @@ import { createSideChatHost } from "../__mocks__/side-chat-host.js"
 import type { PermissionMode } from "../permissions/types.js"
 import { isRawInputCaptureActive } from "../shared-input.js"
 import { TeleportRefusal } from "../teleport/commands/errors.js"
+import { formatLocalPackagesWarning } from "../teleport/provisioning/local-packages.js"
 import type { TeleportContext } from "../teleport/types.js"
 import {
 	attachSession,
@@ -190,7 +191,7 @@ beforeEach(() => {
 	m.planClone.mockResolvedValue(PLAN)
 	m.planResumeDir.mockResolvedValue(undefined)
 	m.connectWorkspace.mockResolvedValue(CREDS)
-	m.provisionWorkspace.mockResolvedValue(undefined)
+	m.provisionWorkspace.mockResolvedValue([])
 	m.runChild.mockResolvedValue(0)
 	m.getSideChatHost.mockReturnValue(host)
 	m.missingHarnessMembers.mockReturnValue([])
@@ -649,6 +650,7 @@ describe("startNewSession: connect and provisioning", () => {
 		})
 		m.provisionWorkspace.mockImplementation(async (_input, _creds, cb) => {
 			cb.onNotice("warning", "Could not set git identity on sandbox: 500")
+			return []
 		})
 		const { ctx, ui } = makeCtx()
 		await startNewSession(ctx, TARGET)
@@ -778,6 +780,123 @@ describe("attachSession", () => {
 		expect(m.connectWorkspace).not.toHaveBeenCalled()
 	})
 })
+
+describe("local package notice in the remote session", () => {
+	const SOURCES = ["./packages/team-tools", "file:///Users/me/my-package"]
+	const SHORT = "2 local packages not copied: team-tools, my-package. Leave to see details."
+	/** What plainAttachCommand prints: the full warning on one line. */
+	const flat = (text: string) => text.replace(/\s*\n\s*/g, " ").trim()
+
+	beforeEach(() => {
+		m.provisionWorkspace.mockResolvedValue(SOURCES)
+	})
+
+	it("shows one short local package message in a new tmux session", async () => {
+		const { ctx, ui } = makeCtx()
+		await startNewSession(ctx, TARGET)
+		expect(attachedCommand()).toMatch(
+			/attach-session -t '=widgets-[a-z0-9]{6}' \\; display-message -d 4000 '2 local packages not copied: team-tools, my-package\. Leave to see details\.'$/,
+		)
+		expect(attachedCommand().split("display-message")).toHaveLength(2)
+		// provisionWorkspace owns the local warning, so the session adds none.
+		expect(notices(ui, "warning")).toEqual([])
+	})
+
+	it("prints the full local package warning before kimchi starts over plain ssh", async () => {
+		state.prepare = prepareOutput({ tmux: "none" })
+		const { ctx } = makeCtx()
+		await startNewSession(ctx, TARGET)
+		expect(attachedCommand()).toBe(
+			`printf '%s\\n\\n' '${flat(formatLocalPackagesWarning(SOURCES))} · ${NO_TMUX_NOTICE}'; cd '/home/sandbox/widgets' && exec bash -lc 'printf "Starting kimchi…\\r"; exec kimchi'`,
+		)
+	})
+
+	it("shows the same short message when a saved chat opens in a new tmux session", async () => {
+		const { ctx } = makeCtx()
+		await openSavedChat(ctx, TARGET, CHAT)
+		expect(attachedCommand()).toMatch(
+			/attach-session -t '=repo-[a-z0-9]{6}' \\; display-message -d 4000 '2 local packages not copied: team-tools, my-package\. Leave to see details\.'$/,
+		)
+	})
+
+	it("shows the same short message when a saved chat attaches to its running session", async () => {
+		state.list = `tmux=tmux 3.4\nbusy\t1\t2\t0\t/home/sandbox/repo\nchat=busy\t047e9a\n`
+		const { ctx } = makeCtx()
+		await openSavedChat(ctx, TARGET, CHAT)
+		expect(attachedCommand()).toContain(`attach-session -t '=busy' \\; display-message -d 4000 '${SHORT}'`)
+	})
+
+	it("prints the full warning when a saved chat opens over plain ssh", async () => {
+		state.prepare = prepareOutput({ tmux: "none", clone: "none" })
+		const { ctx } = makeCtx()
+		await openSavedChat(ctx, TARGET, CHAT)
+		expect(attachedCommand()).toMatch(
+			new RegExp(
+				`^printf '%s\\\\n\\\\n' '${escapeRe(flat(formatLocalPackagesWarning(SOURCES)))} · ${escapeRe(NO_TMUX_NOTICE)}'; `,
+			),
+		)
+	})
+
+	it("keeps the clone failure next to the package message in tmux", async () => {
+		state.prepare = prepareOutput({ clone: "failed", cwd: "/home/sandbox", extra: "clone_error=fatal: nope" })
+		const { ctx } = makeCtx()
+		await startNewSession(ctx, TARGET)
+		expect(attachedCommand()).toMatch(
+			/ \\; display-message -d 4000 'Could not clone acme\/widgets\. Started in home\. Leave to see why\. · 2 local packages not copied: team-tools, my-package\. Leave to see details\.'$/,
+		)
+	})
+
+	it("keeps the clone failure, the package warning and the no-tmux notice over plain ssh", async () => {
+		state.prepare = prepareOutput({
+			tmux: "none",
+			clone: "failed",
+			cwd: "/home/sandbox",
+			extra: "clone_error=fatal: nope",
+		})
+		const { ctx } = makeCtx()
+		await startNewSession(ctx, TARGET)
+		expect(attachedCommand()).toBe(
+			`printf '%s\\n\\n' 'Could not clone acme/widgets: fatal: nope. The session started in the workspace home. · ${flat(formatLocalPackagesWarning(SOURCES))} · ${NO_TMUX_NOTICE}'; cd '/home/sandbox' && exec bash -lc 'printf "Starting kimchi…\\r"; exec kimchi'`,
+		)
+	})
+
+	it("passes quotes, % and # through the tmux escaping", async () => {
+		m.provisionWorkspace.mockResolvedValue(["./it's 100%#1"])
+		const { ctx } = makeCtx()
+		await startNewSession(ctx, TARGET)
+		expect(attachedCommand()).toContain(
+			`display-message -d 4000 '1 local package not copied: it'\\''s 100%%##1. Leave to see details.'`,
+		)
+	})
+
+	it("passes quotes, % and # through the plain ssh quoting", async () => {
+		m.provisionWorkspace.mockResolvedValue(["./it's 100%#1"])
+		state.prepare = prepareOutput({ tmux: "none" })
+		const { ctx } = makeCtx()
+		await startNewSession(ctx, TARGET)
+		expect(attachedCommand()).toContain(`Local package not copied to this workspace: ./it'\\''s 100%#1 Kimchi will not`)
+	})
+
+	it("adds no package message when nothing was omitted", async () => {
+		m.provisionWorkspace.mockResolvedValue([])
+		const { ctx } = makeCtx()
+		await startNewSession(ctx, TARGET)
+		expect(attachedCommand()).not.toContain("display-message")
+		await openSavedChat(ctx, TARGET, CHAT)
+		expect(attachedCommand()).not.toContain("display-message")
+	})
+
+	it("adds no package message on reattach, which copies no config", async () => {
+		const { ctx } = makeCtx()
+		await attachSession(ctx, TARGET, { sessionName: "fix-login", cwd: "/home/sandbox/repo" })
+		expect(m.provisionWorkspace).not.toHaveBeenCalled()
+		expect(attachedCommand()).not.toContain("display-message")
+	})
+})
+
+function escapeRe(text: string): string {
+	return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
 
 describe("raw input capture while the progress is open", () => {
 	/** Records the capture during connect and at the ssh handover. */
@@ -1002,6 +1121,69 @@ describe("permission mode of the remote session", () => {
 
 	it("reattaching passes nothing", async () => {
 		const { ctx } = makeCtx({ getPermissionMode: () => "yolo" })
+		await attachSession(ctx, TARGET, { sessionName: "fix-login", cwd: "/home/sandbox/repo" })
+		expect(m.runChild).toHaveBeenCalledTimes(1)
+		expect([...execCommands(), attachedCommand()].join("\n")).not.toContain(ENV)
+	})
+})
+
+describe("model of the remote session", () => {
+	const ENV = "KIMCHI_START_MODEL"
+	const LOCAL = "kimchi-dev/kimi-k2.6"
+	const createdCommand = () => execCommands().find((c) => c.includes(" new-session ")) ?? ""
+
+	it("a new session with tmux starts on the local model", async () => {
+		const { ctx } = makeCtx({ getModel: () => LOCAL })
+		await startNewSession(ctx, TARGET)
+		expect(createdCommand()).toContain(" -e 'KIMCHI_START_MODEL=kimchi-dev/kimi-k2.6' -- bash -lc '")
+		expect(attachedCommand()).not.toContain(ENV)
+	})
+
+	it("a new session without tmux starts on the local model", async () => {
+		state.prepare = prepareOutput({ tmux: "none" })
+		const { ctx } = makeCtx({ getModel: () => LOCAL })
+		await startNewSession(ctx, TARGET)
+		expect(attachedCommand()).toContain(
+			"cd '/home/sandbox/widgets' && export KIMCHI_START_MODEL='kimchi-dev/kimi-k2.6' && exec bash -lc '",
+		)
+	})
+
+	it("reads the model when the session starts, not when the context is built", async () => {
+		let model = LOCAL
+		const { ctx } = makeCtx({ getModel: () => model })
+		model = "kimchi-dev/zai-org/GLM-5.1-FP8"
+		await startNewSession(ctx, TARGET)
+		expect(createdCommand()).toContain("'KIMCHI_START_MODEL=kimchi-dev/zai-org/GLM-5.1-FP8'")
+	})
+
+	it.each([
+		["no local model is selected", { getModel: () => undefined }],
+		["the context cannot tell the model", {}],
+	])("passes nothing when %s", async (_label, over) => {
+		const { ctx } = makeCtx(over)
+		await startNewSession(ctx, TARGET)
+		expect(createdCommand()).not.toBe("")
+		expect(createdCommand()).not.toContain(ENV)
+	})
+
+	describe.each([
+		["with tmux", "tmux 3.4"],
+		["without tmux", "none"],
+	])("%s", (_label, tmux) => {
+		it.each([
+			["the resume row", (ctx: TeleportContext) => startNewSession(ctx, TARGET, { resume: true })],
+			["a saved chat", (ctx: TeleportContext) => openSavedChat(ctx, TARGET, CHAT)],
+		])("%s passes nothing", async (_action, run) => {
+			state.prepare = prepareOutput({ tmux, clone: "none", cwd: "/home/sandbox" })
+			const { ctx } = makeCtx({ getModel: () => LOCAL })
+			await run(ctx)
+			expect(m.runChild).toHaveBeenCalledTimes(1)
+			expect([...execCommands(), attachedCommand()].join("\n")).not.toContain(ENV)
+		})
+	})
+
+	it("reattaching passes nothing", async () => {
+		const { ctx } = makeCtx({ getModel: () => LOCAL })
 		await attachSession(ctx, TARGET, { sessionName: "fix-login", cwd: "/home/sandbox/repo" })
 		expect(m.runChild).toHaveBeenCalledTimes(1)
 		expect([...execCommands(), attachedCommand()].join("\n")).not.toContain(ENV)

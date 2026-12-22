@@ -17,8 +17,10 @@ import {
 	type CheckinPending,
 	canOpenStalenessGate,
 	clearCheckinDeferrals,
+	clearCodemodeParentCalls,
 	clearGateBlockedWork,
 	consumeCheckinDeferral,
+	consumeCodemodeBlockedWorkReminder,
 	deferCheckinForToolCall,
 	disposeCheckinGateSession,
 	dropIrrelevantPending,
@@ -31,12 +33,14 @@ import {
 	markCheckinPending,
 	markStalenessGateOpened,
 	reconcileCheckinScope,
+	recordCodemodeBlockedWorkReminder,
 	recordGateBlockedToolCall,
 	recordStalenessOpening,
 	resetScopeEpoch,
 	setCheckinEnforcementActive,
 	subscribeCheckinGate,
 	TODO_CHECKIN_BLOCK_PREFIX,
+	trackCodemodeParentCall,
 } from "./checkin-gate.js"
 import { registerTodosCommand } from "./command.js"
 import { TODO_CLOSURE_CUSTOM_TYPE, TODO_CUSTOM_ENTRY_TYPE } from "./constants.js"
@@ -78,7 +82,13 @@ import {
 	restoreTodoStoreFromDetails,
 	subscribeTodoStore,
 } from "./store.js"
-import { isTodoConfirmInput, isTodoConfirmResult, registerTodosTool } from "./tool.js"
+import {
+	codemodeBlockedWorkReminder,
+	extractBlockedWorkReminder,
+	isTodoConfirmInput,
+	isTodoConfirmResult,
+	registerTodosTool,
+} from "./tool.js"
 import { TODO_STATUS, type TodoScope } from "./types.js"
 import {
 	clearTodoCrowding,
@@ -669,6 +679,13 @@ export default function todosExtension(pi: ExtensionAPI): void {
 			return { block: false }
 		}
 
+		// The codemode wrapper must run so scripts can reach nested reconciliation.
+		// Every nested call re-enters this gate, so its work calls remain blocked.
+		if (toolName === "codemode") {
+			trackCodemodeParentCall(sessionId, event.toolCallId)
+			return { block: false }
+		}
+
 		// Read-only tools (including questionnaire) pass while gated: they
 		// cannot make the list staler, and the model may need to inspect state
 		// or ask the user a clarifying question in order to reconcile against
@@ -722,6 +739,30 @@ export default function todosExtension(pi: ExtensionAPI): void {
 
 	pi.on("tool_result", (event, ctx) => {
 		const sessionId = ctx.sessionManager.getSessionId()
+		// A nested closing result reaches the model only if the script returns
+		// it. Preserve the swallowed-work reminder for the outer codemode result
+		// too, so catch-and-confirm recovery cannot silently drop blocked work.
+		if (event.parentToolCallId && isTodoWriteToolName(event.toolName)) {
+			const reminder = extractBlockedWorkReminder(event.content)
+			if (reminder) recordCodemodeBlockedWorkReminder(sessionId, event.parentToolCallId, reminder)
+		}
+		if (event.toolName === "codemode") {
+			const reminder = consumeCodemodeBlockedWorkReminder(sessionId, event.toolCallId)
+			if (reminder) {
+				const alreadyIncluded = event.content.some((block) => block.type === "text" && block.text.includes(reminder))
+				if (!alreadyIncluded) {
+					return {
+						// Trailing, so the script's own output keeps its leading header for
+						// rendering and telemetry classification.
+						content: [
+							...event.content,
+							{ type: "text" as const, text: `\n\n${codemodeBlockedWorkReminder(reminder)}` },
+						],
+						structuredContent: event.structuredContent,
+					}
+				}
+			}
+		}
 		if (!consumeCheckinDeferral(sessionId, event.toolCallId)) return
 		const pending = getPendingCheckins(sessionId)
 		if (pending.length === 0 || !isCheckinEnforcementAvailable(pi)) return
@@ -984,6 +1025,7 @@ export default function todosExtension(pi: ExtensionAPI): void {
 
 	pi.on("turn_end", (event, ctx) => {
 		clearCheckinDeferrals(ctx.sessionManager.getSessionId())
+		clearCodemodeParentCalls(ctx.sessionManager.getSessionId())
 		const message = event.message
 		// Role check first: isRecord narrows to the only Record-assignable
 		// union member (toolResult) under upstream pi's message types.

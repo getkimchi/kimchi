@@ -1503,6 +1503,17 @@ describe("local work attribution", () => {
 		expect(vi.mocked(ctx.ui.notify).mock.lastCall?.[0]).toMatch(/^Work ID: /)
 		expect(getWorkId(ctx)).not.toBe(workId)
 	})
+	it("keeps /work panel failures visible to the user", async () => {
+		const custom = vi.fn().mockRejectedValue(new Error("panel failed"))
+		const ctx = { ...createCommandContext(), ...createContext({ cwd: dir, ui: { custom } }) }
+		const mock = createExtensionApi()
+		createWorkAttributionExtension()(mock.api)
+
+		await mock.getRegisteredCommand("work").handler("", ctx)
+
+		expect(ctx.ui.notify).toHaveBeenCalledWith("Work attribution unavailable: panel failed", "warning")
+	})
+
 	it("persists plan identity and explicitly continues it in another session", async () => {
 		const parent = createContext({ cwd: dir })
 		const workId = getWorkId(parent)
@@ -1617,14 +1628,16 @@ describe("local work attribution", () => {
 			expect.objectContaining({ requestId: request.requestId, workId: request.workId }),
 		])
 	})
-	it("warns visibly when local persistence fails and never exposes a false request ID", async () => {
+	it("logs local persistence failure without exposing a false request ID or notifying", async () => {
 		failPersistence()
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
 		const ctx = createContext({ cwd: dir })
 		const mock = createExtensionApi()
 		createWorkAttributionExtension()(mock.api)
 		const event: BeforeProviderHeadersEvent = { type: "before_provider_headers", headers: {} }
 		await mock.getHandler<BeforeProviderHeadersEvent>("before_provider_headers")(event, ctx)
-		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Work attribution unavailable"), "warning")
+		expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("Work attribution unavailable"), "warning")
+		expect(warning).toHaveBeenCalledWith(expect.stringContaining("kimchi: work attribution unavailable:"))
 		expect(event.headers["X-Request-Id"]).toBeUndefined()
 	})
 	it("keeps new request rows readable after a process left a partial tail", () => {
@@ -1719,6 +1732,20 @@ describe("issue selection", () => {
 		expect(notification?.[1]).toBe("warning")
 		expect(notification?.[0]).toMatch(
 			/^Work and PR data may be out of date: no reconciliation pass has finished for 3 minutes\.\nWork ID: /,
+		)
+	})
+
+	it("warns before opening the work browser when reconciliation is stale", async () => {
+		const ctx = { ...createCommandContext(), ...createContext({ cwd: dir, mode: "tui" }) }
+		const mock = createExtensionApi()
+		createWorkAttributionExtension()(mock.api)
+		vi.spyOn(supervisor, "reconciliationStartedAt").mockReturnValue(Date.now() - 181_000)
+
+		await mock.getRegisteredCommand("work").handler("", ctx)
+
+		expect(ctx.ui.notify).toHaveBeenCalledWith(
+			"Work and PR data may be out of date: no reconciliation pass has finished for 3 minutes.",
+			"warning",
 		)
 	})
 

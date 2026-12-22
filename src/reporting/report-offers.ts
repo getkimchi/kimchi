@@ -1,7 +1,6 @@
 export type ReportOffer =
 	| { kind: "tool_failures"; sessionId: string; tool: string; count: number }
 	| { kind: "model_failure"; sessionId: string; reason: string; httpStatusCode?: number }
-	| { kind: "bad_rating"; sessionId: string; reason?: string }
 	| { kind: "crash"; errorType?: string; previousSessionId?: string }
 
 type ReportOfferListener = (offer: ReportOffer) => void

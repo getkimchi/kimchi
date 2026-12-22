@@ -318,6 +318,74 @@ test("collapseWork: a click opens only the clicked row", async ({ terminal }) =>
 	)
 })
 
+test("collapseWork: a footer click folds a long opened row", async ({ terminal }) => {
+	const longReads = Array.from({ length: 22 }, (_, index) => read(`long-${index}`, index, "a.txt"))
+	const responses = [
+		{ toolCalls: longReads },
+		{ stream: [INTERIM], toolCalls: [read("short-c", 0, "c.txt"), read("short-d", 1, "d.txt")] },
+		{ stream: [FINAL] },
+	]
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "collapse-work-footer-click",
+			sessionTuiMode: "fullscreen",
+			models: [{ slug: "basic", displayName: "Fake Basic", contextWindow: 200_000, maxTokens: 8192 }],
+			env: {
+				KIMCHI_DISABLE_GUARD_LOOP: "1",
+				KIMCHI_DISABLE_GUARD_EXPLORATION: "1",
+				KIMCHI_DISABLE_NUDGE_CONTINUATION: "1",
+				KIMCHI_DISABLE_NUDGE_TODO_EARLY: "1",
+			},
+			seedHome(homeDir, workDir) {
+				setCollapseWorkMode(homeDir, "tools")
+				setQuietWork(homeDir, false)
+				seedFiles(workDir)
+			},
+			responses: [
+				{
+					match: (request) => JSON.stringify(request.body).includes("Name the user's actual task"),
+					stream: ["Work Row Footer"],
+				},
+				...responses,
+			],
+		},
+		async (_fixture, trace) => {
+			terminal.submit("Read the files in two work rows")
+			await waitForText(terminal, FINAL, { full: false })
+			await waitForText(terminal, /Worked for .*read 22 files/, { full: false })
+
+			let lines = viewText(terminal).split("\n")
+			const row = lines.findIndex((line) => /Worked for .*read 22 files/.test(line))
+			expect(row).toBeGreaterThanOrEqual(0)
+			terminal.mousePress(lines[row].indexOf("Worked"), row)
+			await waitForText(terminal, "Read a.txt", { full: false })
+			trace.step("the long row opened by its header")
+
+			terminal.keyPress(Key.End, { ctrl: true })
+			await waitForText(terminal, "▲ collapse", { full: false })
+			lines = viewText(terminal).split("\n")
+			const footer = lines.findIndex((line) => line.includes("▲ collapse"))
+			expect(footer).toBeGreaterThanOrEqual(0)
+			terminal.mousePress(lines[footer].indexOf("▲ collapse"), footer)
+
+			await waitForText(
+				terminal,
+				(view) =>
+					/Worked for .*read 22 files/.test(view) &&
+					view.includes(FINAL) &&
+					!view.includes("▲ collapse") &&
+					!view.includes("Read a.txt"),
+				{ full: false },
+			)
+			const view = viewText(terminal)
+			expect(view).toContain("read 2 files")
+			expect(view).not.toContain("Read c.txt")
+			trace.step("the footer folded only the long row; the second stayed folded")
+		},
+	)
+})
+
 for (const mode of ["all", "tools"] as const) {
 	test(`collapseWork ${mode}: a failed tool shows as a count, details when opened`, async ({ terminal }) => {
 		await runKimchiSession(

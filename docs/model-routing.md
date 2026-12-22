@@ -112,8 +112,11 @@ For the main session (not subagents), the auto-model extension additionally:
   another provider's model (e.g. Anthropic's Claude) rolls back too. An
   explicit launch-time `--model` still wins, for the whole process: `/new`
   and `/clear` start on that model too, even after a session-scoped switch.
-  `--model` is the only exemption: every other fresh session, including a
-  `--models`-only launch, starts on Auto.
+  The start model of a new `/remote-workspaces` session is the second
+  exemption (`KIMCHI_START_MODEL`, see [remote-workspace.md](remote-workspace.md)).
+  It applies only to the first session of the process, and only when the
+  workspace serves the model and has a sign-in for it. `--model` wins over it.
+  Every other fresh session, including a `--models`-only launch, starts on Auto.
 - **Fresh means no messages** — a startup session counts as resumed only
   when it has messages, the same rule upstream uses to restore a session's
   model. A session file without messages (for example one a launch wrapper

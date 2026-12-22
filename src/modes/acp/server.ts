@@ -66,7 +66,7 @@ import {
 	ModelRegistry,
 	ModelRuntime,
 	type SessionInfo as PiSessionInfo,
-	ProjectTrustStore,
+	type ProjectTrustStore,
 	readStoredCredential,
 	type SessionHeader,
 	SessionManager,
@@ -132,7 +132,6 @@ import { readE2eSeam } from "../../extensions/e2e-seam.js"
 import { getRawErrorMessage } from "../../extensions/error-preservation.js"
 import { clearRatingWindow } from "../../extensions/feedback/rating-window.js"
 import { installKimchiOAuth, sessionInstallOAuth } from "../../extensions/login/flow.js"
-import { terminateWorkspaceTypeScriptClients } from "../../extensions/lsp/client.js"
 import { convertAcpMcpServers } from "../../extensions/mcp/acp-config.js"
 import type { KimchiMcpAdapterExtensionOptions } from "../../extensions/mcp/index.js"
 import type { McpProbe, ProbeResult } from "../../extensions/mcp/probe.js"
@@ -235,6 +234,7 @@ import {
 	MODEL_THINKING_CAPABILITY,
 	MODEL_THINKING_VERSION,
 	PR_MONITORING_CAPABILITY,
+	PROJECT_TRUST_CAPABILITY,
 	SESSION_MESSAGES_CAPABILITY,
 } from "./capabilities.js"
 import { registerAcpChildInteraction, registerAcpRootUIContext } from "./child-interaction-registry.js"
@@ -286,6 +286,7 @@ import {
 import { AcpOrgPolicyAdmission } from "./org-policy-admission.js"
 import { registerAcpPrompter, unregisterAcpPrompter } from "./permission-prompter-registry.js"
 import { AcpPlanTracker } from "./plans.js"
+import { ProjectTrustService } from "./project-trust-service.js"
 import { emitRoutedModelUpdate } from "./routed-model-updates.js"
 import { emitRunEnd, emitRunStart, runStopReasonFromFlags } from "./run-boundary.js"
 import {
@@ -348,16 +349,6 @@ import {
 	stripAnsi,
 	type TranscriptReplayHost,
 } from "./transcript-replay.js"
-import {
-	buildPathTrustInfo,
-	buildProjectTrustUpdate,
-	isPathWithin,
-	notifyProjectTrustUpdate,
-	parsePathTrustDecision,
-	pathTrustResponse,
-	repinTrustAffectedSessions,
-	requireAbsolutePath,
-} from "./trust-updates.js"
 import type { FileChange, PendingFileChange, SessionTurnTarget, TurnContext, TurnUsage } from "./types.js"
 import { emptyTurnUsage, updateTurnUsage } from "./usage.js"
 import { asString, extractImages, truncate } from "./utils.js"
@@ -597,6 +588,7 @@ export class KimchiAcpAgent {
 	private readonly subagentSessionResolver: (agentId: string) => AgentSession | undefined
 	private readonly agentDir: string
 	private readonly skillWatcher: SkillWatcher
+	private readonly projectTrustService: ProjectTrustService
 	private readonly sessionLister: AcpSessionLister
 	private readonly sessionLoader: AcpSessionLoader
 	private readonly subagentReplayLoader: AcpSubagentReplayLoader
@@ -709,6 +701,13 @@ export class KimchiAcpAgent {
 			}),
 			requestRefresh: () => this.commandsRefresher.request(),
 		})
+		this.projectTrustService = new ProjectTrustService({
+			conn,
+			agentDir: this.agentDir,
+			sessions: this.sessions,
+			refreshSkillWatcher: () => this.skillWatcher.refresh(),
+			requestCommandsRefresh: () => this.commandsRefresher.request(),
+		})
 	}
 
 	async initialize(request: InitializeRequest): Promise<InitializeResponse> {
@@ -810,6 +809,7 @@ export class KimchiAcpAgent {
 					[PR_MONITORING_CAPABILITY]: true,
 					[SESSION_MESSAGES_CAPABILITY]: true,
 					[MODEL_THINKING_CAPABILITY]: MODEL_THINKING_VERSION,
+					[PROJECT_TRUST_CAPABILITY]: true,
 					// Cast AI SSO login via the stepwise `_kimchi.dev/sso_*` ext
 					// methods. Clients gate their SSO UI on this flag.
 					sso: true,
@@ -1185,6 +1185,7 @@ export class KimchiAcpAgent {
 				// Stamped with the captured epoch; the in-gate reconciliation below
 				// re-stamps it after recovery, else the session rejects via auth-required.
 				credentialEpoch,
+				hasSessionDecision: false,
 				nextBlockId: 0,
 				contentIndexToBlockId: new Map(),
 				streamDesanitizers: new Map(),
@@ -1911,6 +1912,7 @@ export class KimchiAcpAgent {
 				cwd: session.sessionManager.getCwd(),
 				// Stamped with the captured epoch; re-stamped in-gate after recovery when usable auth remains.
 				credentialEpoch,
+				hasSessionDecision: false,
 				nextBlockId: 0,
 				contentIndexToBlockId: new Map(),
 				streamDesanitizers: new Map(),
@@ -2658,15 +2660,15 @@ export class KimchiAcpAgent {
 				// the file watcher re-advertises palettes on its own.
 				return { ...handleImportApply({ agentDir: this.agentDir }, params) }
 			case AVAILABLE_EXT_METHODS.set_project_trust:
-				// Session-scoped trust survey answer (LLM-3628): persists the
+				// Session-scoped trust survey decision (LLM-3628): persists the
 				// decision, opens the kimchi project-scope gate, and (on grant)
 				// live-refreshes skills. See ext-methods/project-trust.ts.
 				return handleSetProjectTrust(
 					{
 						agentDir: this.agentDir,
 						sessions: this.sessions,
-						refreshAffectedSessions: (store, root, grant, inMemoryOverride) =>
-							this.refreshTrustAffectedSessions(store, root, grant, inMemoryOverride),
+						refreshAffectedSessions: (store, root, grant, inMemoryOverride, sessionDecisionRecord) =>
+							this.refreshTrustAffectedSessions(store, root, grant, inMemoryOverride, sessionDecisionRecord),
 					},
 					params,
 				)
@@ -4069,117 +4071,26 @@ export class KimchiAcpAgent {
 		})
 	}
 
-	/**
-	 * Push the session's project-trust state to the client after the
-	 * session/new (or loadSession) response — same setImmediate-after-response
-	 * pattern and for the same reason as scheduleAvailableCommandsUpdate: a
-	 * client drops notifications for sessions it hasn't registered yet.
-	 *
-	 * Delivered as a `_kimchi.dev/project_trust_update` extNotification (the
-	 * SDK's SessionUpdate union cannot carry a custom kind); unaware clients
-	 * ignore unknown ext notifications per JSON-RPC rules, so this is purely
-	 * additive.
-	 */
 	private scheduleProjectTrustUpdate(sessionId: string): void {
-		setImmediate(() => {
-			const record = this.sessions.get(sessionId)
-			if (!record) return
-			notifyProjectTrustUpdate(this.conn, buildProjectTrustUpdate(sessionId, record.cwd))
-		})
+		this.projectTrustService.scheduleUpdate(sessionId)
 	}
 
-	/**
-	 * `_kimchi.dev/get_path_trust` — sessionless resolved trust state for an
-	 * arbitrary path (LLM-3628). Runs the store's nearest-wins ancestor walk,
-	 * so an inherited ancestor grant reads as trusted with the ancestor as
-	 * `decisionSource`; undecided paths report decided:false (fail-closed).
-	 * Clients should prefer this over reading trust.json by hand — the store's
-	 * canonicalized keys make hand-editing fragile (trailing slashes and
-	 * /var-vs-/private/var paths silently never match).
-	 */
 	private handleGetPathTrust(params: Record<string, unknown>): Record<string, unknown> {
-		const path = requireAbsolutePath(params.path)
-		return pathTrustResponse(buildPathTrustInfo(new ProjectTrustStore(this.agentDir), path))
+		return this.projectTrustService.getPathTrust(params)
 	}
 
-	/**
-	 * `_kimchi.dev/set_path_trust` — sessionless write for an arbitrary path
-	 * (LLM-3628). Persists trust/deny through ProjectTrustStore (which
-	 * canonicalizes the key — the supported write path for this file), then
-	 * live-refreshes every session under the path: gate update, fail-closed
-	 * pin clearing beneath on grant, watcher root re-derivation, refresher
-	 * sweep, and a project_trust_update push per affected session. Any path is
-	 * accepted, home and filesystem root included — a deliberate power-user
-	 * capability; callers own the blast radius.
-	 *
-	 * Known v1 limitation: no "remove" — a written entry can be flipped but
-	 * not forgotten (hand-editing trust.json is the only escape, and fragile).
-	 */
-	private async handleSetPathTrust(params: Record<string, unknown>): Promise<Record<string, unknown>> {
-		const path = requireAbsolutePath(params.path)
-		const decision = parsePathTrustDecision(params.decision)
-		const trusted = decision === "trust"
-
-		const store = new ProjectTrustStore(this.agentDir)
-		store.set(path, trusted)
-		pinProjectTrustResolution(path, { projectScopeAllowed: trusted, workspaceCodeAllowed: trusted })
-
-		// Re-resolve every live session under the written path FROM THE STORE.
-		// A session pinned at start (from the store state then) can shadow the
-		// new entry: its own pin is nearer in the ancestor walk than the path
-		// just written, so a later revoke at the root would be invisible to it
-		// — and a blind clear would equally break a deeper stored grant. Setting
-		// each pin to the store's current nearest-wins resolution for that
-		// session's cwd (or clearing it when undecided, so the walk falls
-		// through to the written entry) mirrors store semantics exactly.
-		await this.refreshTrustAffectedSessions(store, path, trusted)
-
-		return pathTrustResponse(buildPathTrustInfo(store, path))
+	private handleSetPathTrust(params: Record<string, unknown>): Promise<Record<string, unknown>> {
+		return this.projectTrustService.setPathTrust(params)
 	}
 
-	/**
-	 * Shared tail of every trust write (`set_project_trust`, `set_path_trust`):
-	 * re-mirror the in-memory gate pins of every live session under `root`
-	 * (see repinTrustAffectedSessions), then notify and refresh those sessions.
-	 *
-	 * `commandsRefresher.request()` is load-bearing: a trust decision is not a
-	 * filesystem event, so the watcher cannot fire on its own, and the
-	 * palette must never advertise skills the gate will now refuse to load.
-	 * The sweep's reloadSkillCommandsMap invalidates each session's cached
-	 * system-prompt block after its loader reload, so the next prompt rebuild
-	 * matches the new gate state. Notifications are pushed per affected
-	 * session (grant AND revoke alike) — every connected client showing trust
-	 * state needs the fresh push, not just the requester.
-	 */
-	private async refreshTrustAffectedSessions(
+	private refreshTrustAffectedSessions(
 		store: ProjectTrustStore,
 		root: string,
 		grant: boolean,
 		inMemoryOverride?: { cwd: string; trusted: boolean },
+		sessionDecisionRecord?: SessionRecord,
 	): Promise<void> {
-		repinTrustAffectedSessions(this.sessions.values(), store, root, inMemoryOverride)
-		try {
-			// Denial is pinned above before this first await. Do not move teardown
-			// into the commands refresher: the trust-write response completes only
-			// after every TypeScript tree has exited.
-			if (!grant) await terminateWorkspaceTypeScriptClients()
-		} finally {
-			// The gates already changed, so clients must hear about it even when
-			// teardown fails and the trust write returns an error.
-			for (const [id, other] of this.sessions) {
-				if (!isPathWithin(other.cwd, root)) continue
-				notifyProjectTrustUpdate(this.conn, buildProjectTrustUpdate(id, other.cwd))
-			}
-			if (grant) {
-				// The watcher's root set must be re-derived on grant: while
-				// untrusted, the project skills dir was never added to the watch set,
-				// so without refresh() post-grant edits to project skills would never
-				// re-advertise palettes. (Roots only grow; revoke keeps watching —
-				// see skill-watcher's roots-never-removed note.)
-				this.skillWatcher.refresh()
-			}
-			this.commandsRefresher.request()
-		}
+		return this.projectTrustService.refreshAffectedSessions(store, root, grant, inMemoryOverride, sessionDecisionRecord)
 	}
 
 	private emitUsageUpdate(session: AgentSession, lifetime: TurnUsage): void {

@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process"
 import { homedir, hostname, userInfo } from "node:os"
 import { join } from "node:path"
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
@@ -16,6 +15,7 @@ import { sessionSnapshot } from "../../reporting/session-trail.js"
 import { currentOrganizationId, gatherSystemFacts } from "../../reporting/start.js"
 import { prepareNote } from "../../reporting/user-report.js"
 import { tuiConsoleLogPath } from "../../tui-console.js"
+import { execFileNoTerminal } from "../../utils/no-terminal-process.js"
 import { resolveExportSystemPrompt } from "../../utils/session-system-prompt-store.js"
 import { isSubagent } from "../prompt-construction/prompt-enrichment.js"
 import { listenToMcpStatus, type McpCounts, summarizeMcpSnapshot } from "../status/index.js"
@@ -62,7 +62,7 @@ export default function reportExtension(pi: ExtensionAPI): void {
 		}
 		identity.gitUserName ??= new Promise((resolve) => {
 			try {
-				execFile("git", ["config", "user.name"], { cwd: ctx.cwd, timeout: 1000 }, (error, stdout) => {
+				execFileNoTerminal("git", ["config", "user.name"], { cwd: ctx.cwd, timeout: 1000 }, (error, stdout) => {
 					resolve(error ? "" : stdout.trim())
 				})
 			} catch {

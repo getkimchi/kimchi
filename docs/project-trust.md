@@ -105,6 +105,51 @@ Pi still reports the automatic trust for that session, but Kimchi keeps
 TypeScript denied. Note that pi's `/reload` saves this automatic trust to the
 trust store, so the next launch treats the folder as trusted.
 
+## ACP project-trust state
+
+ACP clients receive `_kimchi.dev/project_trust_update` after session creation
+or load and after trust changes. Its payload is:
+
+```json
+{
+  "sessionId": "...",
+  "trusted": false,
+  "hasPersistedDecision": false,
+  "hasSessionDecision": false,
+  "blocked": ["skills", "project_config", "pi_settings"]
+}
+```
+
+The agent advertises `projectTrust: true` in
+`agentCapabilities._meta["kimchi.dev"]`; clients that recognize it use the
+full trust schema.
+
+`hasPersistedDecision` reports only persisted `ProjectTrustStore` state, using
+the same nearest-wins ancestor resolution as the session gate. It is true when
+any governing entry exists — a grant or a denial, direct or inherited from an
+ancestor. It does **not** mean the current `trusted` value is the one
+persisted. `hasSessionDecision` is live `SessionRecord` state: it starts false
+for every new or loaded session and becomes true only after an accepted
+`_kimchi.dev/set_project_trust` decision. It is never persisted, so a new live
+session starts with `hasSessionDecision` false even when
+`hasPersistedDecision` is true.
+
+Session-only `trust_session` and `deny` decisions set `hasSessionDecision`
+without creating a persisted entry or otherwise changing
+`hasPersistedDecision`. Notifications for other affected sessions preserve
+each session's own `hasSessionDecision` value. The
+`_kimchi.dev/set_project_trust` response contains the same `trusted`,
+`hasPersistedDecision`, `hasSessionDecision`, and `blocked` fields, without
+`sessionId`.
+
+The sessionless `_kimchi.dev/get_path_trust` / `_kimchi.dev/set_path_trust`
+responses use the same `hasPersistedDecision` field name and meaning, with no
+compatibility alias.
+
+Every decision requires a readable, lockable trust store, including
+session-only decisions. A damaged store must be repaired before trust state
+can change, so an unreadable persisted denial cannot be bypassed.
+
 ## TypeScript language-server execution
 
 The same trust decision gates both supported TypeScript configurations:
@@ -193,7 +238,7 @@ ancestor-aware, keyed per cwd so concurrent ACP sessions stay isolated). Every
 reader of project scope calls `isProjectScopeAllowed(cwd)`:
 
 - `src/config.ts` — `loadConfig()` skips project `.kimchi/config.json`
-  (endpoint, API key, skill paths, search settings)
+  (endpoint, API key, skill paths, search settings, custom review lenses)
 - `src/extensions/mcp-adapter/config.ts` — project `.kimchi/mcp.json` (server
   registration/provenance — an untrusted repo must not spawn MCP servers)
 - `src/extensions/permissions/config.ts` — project + local permission files

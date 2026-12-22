@@ -9,7 +9,8 @@ import {
 } from "@earendil-works/pi-coding-agent"
 import type { Component } from "@earendil-works/pi-tui"
 import { hyperlink, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui"
-import { RST_FG, resolvedAccentFg, resolvedSemanticFg } from "../ansi.js"
+import { RST_FG, resolvedAccentFg, resolvedSemanticFg, TRUECOLOR } from "../ansi.js"
+import { isChristmasActive } from "../config/christmas-config.js"
 import { readJsonCached } from "../config/json.js"
 import { readStatusLineConfig } from "../config/status-line-config.js"
 import { parseTag } from "../config/tags.js"
@@ -283,6 +284,27 @@ export class StatusLineScript implements Component {
 }
 
 const BAR_WIDTH = 16
+
+// ── Christmas candy-cane context bar ───────────────────────────────────────
+// During the season the context bar's filled cells alternate red/white — a
+// candy cane. Threshold colors on the percentage text are untouched; the bar
+// itself is decoration, not a signal.
+const CANDY_RED_FG = TRUECOLOR ? "\x1b[38;2;211;47;47m" : "\x1b[38;5;196m"
+const CANDY_WHITE_FG = TRUECOLOR ? "\x1b[38;2;245;245;245m" : "\x1b[38;5;231m"
+
+/** The filled portion of the context bar: success-green blocks normally,
+ *  red/white candy-cane stripes during the Christmas season. Exported for
+ *  tests. */
+export function contextBarFilled(theme: Theme, filled: number): string {
+	if (!isChristmasActive()) {
+		return semanticText(theme, "success", "█".repeat(filled))
+	}
+	let bar = ""
+	for (let i = 0; i < filled; i++) {
+		bar += `${i % 2 === 0 ? CANDY_RED_FG : CANDY_WHITE_FG}█${RST_FG}`
+	}
+	return bar
+}
 
 /** Compact form builders */
 
@@ -579,7 +601,7 @@ function buildContextSegment(ctx: ExtensionContext, theme: Theme): Segment {
 	}
 
 	const filled = Math.max(0, Math.min(BAR_WIDTH, Math.round((pct / 100) * BAR_WIDTH)))
-	const bar = `${semanticText(theme, "success", "█".repeat(filled))}${dimText(theme, "░".repeat(BAR_WIDTH - filled))}`
+	const bar = `${contextBarFilled(theme, filled)}${dimText(theme, "░".repeat(BAR_WIDTH - filled))}`
 	const pctColor = pct > 90 ? "error" : pct > 70 ? "warning" : undefined
 	const pctStr = pctColor
 		? semanticText(theme, pctColor, `${Math.round(pct)}%`)

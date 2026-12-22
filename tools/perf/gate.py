@@ -3,11 +3,13 @@
 
 Gated metrics are kernel-exact counters, contention-insensitive by
 construction: instructions/cycles aggregated over the tree's cgroup (short-
-lived children counted, never sampled), root rchar/wchar, cgroup memory.peak
+lived children counted, never sampled), whole-process-tree disk bytes
+(`disk_tree_*`, with root fallback for legacy records), cgroup memory.peak,
 and pids.peak. The one exception is keystroke echo latency, gated as a
-coarse absolute blocker detector (under 100 ms), not a calibrated budget:
-wall-clock can never be 100% deterministic, but a 25x margin over observed
-noise makes pass/fail insensitive to scheduling jitter. Budgets live in
+coarse absolute blocker detector (under 50 ms p95; cold 1,000 ms max; submit
+echo 250 ms max), not a calibrated budget: wall-clock can never be 100%
+deterministic, but a 12x margin over observed noise makes pass/fail
+insensitive to scheduling jitter. Budgets live in
 tools/perf/budgets.json as median x headroom from a calibration run on one
 runner class — regenerate deliberately with `pnpm run perf:budgets`, never
 hand-tune a failing number away.
@@ -45,6 +47,84 @@ def _wu(instr, cycles, cpu_ms=0):
     return instr or cycles or cpu_ms
 
 
+def _tree_disk_mb(record, direction, phase=1):
+    """Whole-tree disk bytes over counted buckets. Prefer the additive
+    disk_tree_* counter so worker children are included; legacy records without
+    it fall back to root + last-seen descendant fields."""
+    total = 0
+    buckets = [b for b in record.get("buckets", []) if b.get("p", 1) == phase][1:]
+    for b in buckets:
+        tree = b.get(f"disk_tree_{direction}")
+        if isinstance(tree, (int, float)):
+            total += tree
+        else:
+            total += b.get(f"disk_{direction}", 0) + b.get(f"desc_disk_{direction}", 0)
+    return total / 1e6
+
+
+def _ledger_batches(record):
+    return record.get("batches") or []
+
+
+# The additive ledger indexes the post-run census must show.
+LEDGER_REQUIRED_INDEXES = ("work_records_imported", "outbox_pending_cover", "outbox_batches_by_account")
+
+
+def _ledger_indexes_missing(record):
+    """How many required additive indexes the post-run census does not show.
+
+    A record without the census returns None: an absent observation fails closed
+    as a metric never measured, never as zero missing indexes."""
+    indexes = record.get("ledger_indexes")
+    if not isinstance(indexes, list):
+        return None
+    present = set(indexes)
+    return sum(1 for name in LEDGER_REQUIRED_INDEXES if name not in present)
+
+
+def _median_batch_work(record):
+    """Median work units of one fixed-work ledger batch (tiered like _wu).
+
+    Every batch must carry a positive reading: one zeroed counter is a broken
+    measurement, not a batch to drop from the median."""
+    values = [_wu(b.get("instr", 0), b.get("cycles", 0), b.get("cpu_ms", 0)) +
+              _wu(b.get("desc_instr", 0), b.get("desc_cycles", 0), b.get("desc_cpu_ms", 0))
+              for b in _ledger_batches(record)]
+    if not values or any(v <= 0 for v in values):
+        return None
+    return statistics.median(values)
+
+
+def _median_batch_read_mb(record):
+    """Median whole-tree MB read per fixed-work ledger batch.
+
+    Every batch must carry a positive reading (see _median_batch_work)."""
+    values = []
+    for b in _ledger_batches(record):
+        tree = b.get("disk_tree_r")
+        total = tree if isinstance(tree, (int, float)) else (b.get("disk_r", 0) or 0) + (b.get("desc_disk_r", 0) or 0)
+        if total <= 0:
+            return None
+        values.append(total / 1e6)
+    return statistics.median(values) if values else None
+
+
+def zero_ok(scenario, metric):
+    """An ABS counter detector whose limit is zero reads zero as the good state
+    (e.g. failed passes); every other zero reading is a broken measurement."""
+    mode, param = EXTRACTORS[scenario][metric][3]
+    return mode == ABS and param <= 0
+
+
+def _total_tree_disk_mb(record, direction):
+    """Whole-tree session disk bytes; legacy totals without disk_tree_* use root."""
+    total = record.get("total") or {}
+    tree = total.get(f"disk_tree_{direction}")
+    if isinstance(tree, (int, float)):
+        return tree / 1e6
+    return (total.get(f"disk_{direction}", 0) or 0) / 1e6
+
+
 # metric name -> (extractor, unit, why it is gated, headroom)
 # extractors receive one scenario's record and return a number or None.
 # Headroom is measured, not chosen: with 4 samples per metric the budget
@@ -71,6 +151,9 @@ RATCHET_STEP = {
     # both SoCs); turn is the large, stable side (71.7-72.1G).
     "resume": {"load_instr": 0.05, "turn_instr": 0.03, "peak_mem_mb": 0.05},
     "idle": {"instr": 0.05, "read_mb": 0.05, "stuck_instr": 0.03, "stuck_read_mb": 0.02},
+    # The heavy ledger's work sums are advisory; its fixed-work view gates the
+    # per-batch work (ledger_work): ~8% instruction and ~7% read spread.
+    "ledger_work": {"instr": 0.05, "read_mb": 0.05},
 }
 # Why a RATIO metric outside RATCHET_STEP is kept, shown to ratchet PR readers.
 # Empty today: no gated metric has an unstable floor. Resume's phases had one
@@ -94,8 +177,8 @@ EXTRACTORS = {
         "instr": (lambda r: _wu((r.get("total") or {}).get("instr"), (r.get("total") or {}).get("cycles"),
                                 (r.get("total") or {}).get("cpu_ms")), "work units",
                   "whole-session work; catches per-turn blowups", (RATIO, WORK)),
-        "disk_w_mb": (lambda r: (r.get("total") or {}).get("disk_w", 0) / 1e6, "MB written",
-                      "ledger/WAL/session churn (v1.22 wrote more)", (RATIO, BYTES)),
+        "disk_w_mb": (lambda r: _total_tree_disk_mb(r, "w"), "MB written",
+                      "ledger/WAL/session churn (v1.22 wrote more; whole process tree)", (RATIO, BYTES)),
         "peak_mem_mb": (lambda r: ((r.get("total") or {}).get("peak_mem") or 0) / 1e6, "MB peak",
                         "memory ceiling of one ordinary session (whole tree)", (RATIO, WORK)),
         # Work units spent on the step-shaped ~360KB thinking turn (fakellm
@@ -125,7 +208,7 @@ EXTRACTORS = {
         # scenario fails the rep if marks exist but no samples were parsed,
         # so the SKIP can never mask a measurement failure.
         "submit_echo_max_ms": (lambda r: r.get("submit_echo_max_ms"), "ms",
-                                 "Enter to message-entry (blocking pre-request work)", (ABS, 1000.0)),
+                                 "Enter to message-entry (blocking pre-request work)", (ABS, 250.0)),
     },
     "resume": {
         # load ends at READY, so it covers the work of opening the session and
@@ -153,8 +236,8 @@ EXTRACTORS = {
                                  _wu(b.get("desc_instr", 0), b.get("desc_cycles", 0), b.get("desc_cpu_ms", 0))
                                  for b in [b for b in r.get("buckets", []) if b.get("p", 1) == 1][1:]),
                   "work units", "idle background work over the window (v1.10 class)", (RATIO, IDLE_WORK)),
-        "read_mb": (lambda r: sum((b.get("disk_r", 0) + b.get("desc_disk_r", 0)) for b in [b for b in r.get("buckets", []) if b.get("p", 1) == 1][1:]) / 1e6,
-                    "MB read", "root's own per-pass re-reads of accumulated data", (RATIO, IDLE_READS)),
+        "read_mb": (lambda r: _tree_disk_mb(r, "r", phase=1),
+                    "MB read", "whole-tree per-pass re-reads of accumulated data", (RATIO, IDLE_READS)),
         # Phase 2: retry deadlines moved past the window — nothing is due, the
         # queue is still stuck, and the endpoint still refuses. The fix
         # (sleep-until-retry) shows a work collapse after the single pass that
@@ -165,8 +248,8 @@ EXTRACTORS = {
                                        _wu(b.get("desc_instr", 0), b.get("desc_cycles", 0), b.get("desc_cpu_ms", 0))
                                        for b in [b for b in r.get("buckets", []) if b.get("p") == 2][1:]),
                         "work units", "background work with a stuck queue and no due retries (sleep-schedule class)", (RATIO, IDLE_WORK)),
-        "stuck_read_mb": (lambda r: sum((b.get("disk_r", 0) + b.get("desc_disk_r", 0)) for b in [b for b in r.get("buckets", []) if b.get("p", 1) == 2][1:]) / 1e6,
-                          "MB read", "reads with a stuck queue and no due retries", (RATIO, IDLE_READS)),
+        "stuck_read_mb": (lambda r: _tree_disk_mb(r, "r", phase=2),
+                          "MB read", "whole-tree reads with a stuck queue and no due retries", (RATIO, IDLE_READS)),
         # pids.peak is the kernel's own record of the run's peak concurrency —
         # exact, unlike any sampled child count. The additive allowance covers
         # an occasional extra helper, not a ratio on a small integer.
@@ -177,35 +260,71 @@ EXTRACTORS = {
         # historical regressions stalled EVERY keystroke at 0.9-1.9 s. p95
         # keeps the gate immune to single-sample VM pauses (a lone >200 ms
         # host dip was observed once); the historical stall moves p95
-        # wholesale past the threshold, 20x above noise and 9x below a
+        # wholesale past the threshold, 12x above noise and 18x below a
         # real regression.
         "keylat_p95_ms": (lambda r: r.get("keylat_p95_ms"), "ms p95",
-                          "keystroke echo latency; absolute event-loop-blocker detector", (ABS, 100.0)),
+                          "keystroke echo latency; absolute event-loop-blocker detector", (ABS, 50.0)),
     },
     "ledger": {
         # Production-scale ledger (LEDGER_RECORDS seeded records), idle timeline.
-        # Same skip-first-bucket rule as idle: bucket 0 mixes startup with the
-        # first background pass. The metric pair catches the two classes that
-        # only exist at this scale:
-        #   - instr: per-pass full-history re-reads. Pre-incremental reconcile
-        #     pays the whole ledger every ~30s pass; incremental reads pay
-        #     only the new records. Cache-immune (kernel counter), so it fires
-        #     on CI's page-cache-warm runs where read_mb cannot.
-        "instr": (lambda r: sum(_wu(b.get("instr", 0), b.get("cycles", 0), b.get("cpu_ms", 0)) +
-                                 _wu(b.get("desc_instr", 0), b.get("desc_cycles", 0), b.get("desc_cpu_ms", 0))
-                                 for b in [b for b in r.get("buckets", []) if b.get("p", 1) == 1][1:]),
-                  "work units", "per-pass ledger re-reads at production record counts", (RATIO, WORK)),
-        "read_mb": (lambda r: sum((b.get("disk_r", 0) + b.get("desc_disk_r", 0)) for b in [b for b in r.get("buckets", []) if b.get("p", 1) == 1][1:]) / 1e6,
-                    "MB read", "per-pass re-reads of the scaled ledger (real-disk runners; page-cache-immune twin of instr)", (RATIO, IDLE_READS)),
+        # The work metrics (window instr/read_mb) are advisory: at this scale a
+        # pass exceeds the product's 3 s pass budget on the slower CI CPU, so
+        # their sums measure how many capped passes fit in the window, not fixed
+        # work (the fixed-work view lives in `ledger_work`). The gated detectors
+        # here are scale-only: the index census, keystroke holds, writes, memory.
+        "indexes_missing": (lambda r: _ledger_indexes_missing(r), "indexes",
+                            "additive ledger indexes the post-run census does not show "
+                            "(pre-incremental re-scan class); an absent census fails closed",
+                            (ABS, 0.0)),
         "keylat_p95_ms": (lambda r: r.get("keylat_p95_ms"), "ms p95",
                           "keystroke echo latency while reconcile passes run over the big ledger; "
-                          "absolute event-loop-hold detector (the user-reported stall class)", (ABS, 100.0)),
-        "disk_w_mb": (lambda r: sum((b.get("disk_w", 0) + b.get("desc_disk_w", 0)) for b in [b for b in r.get("buckets", []) if b.get("p", 1) == 1][1:]) / 1e6,
-                      "MB written", "journal appends and ledger writes during heavy-install passes", (ABS, 93.0)),
+                          "absolute event-loop-hold detector (the user-reported stall class)", (ABS, 50.0)),
+        "disk_w_mb": (lambda r: _tree_disk_mb(r, "w"),
+                      "MB written", "journal appends and ledger writes during heavy-install passes (whole process tree)", (ABS, 93.0)),
         "peak_mem_mb": (lambda r: (r.get("peak_mem") or 0) / 1e6, "MB peak",
                         "cgroup memory.peak usage high-water across the process tree", (ABS, 6123.0)),
     },
+    "ledger_work": {
+        # Fixed-work ledger: batches of appended receipts, each measured through
+        # the completed reconcile pass that imports them. The boundary is the
+        # data (not a clock), so the work per measurement does not move with
+        # CPU speed or pass scheduling.
+        "instr": (lambda r: _median_batch_work(r), "work units",
+                  "work to reconcile one batch of appended ledger receipts (per-pass re-reads)", (RATIO, WORK)),
+        "read_mb": (lambda r: _median_batch_read_mb(r), "MB read",
+                    "whole-tree bytes read while reconciling one batch of appended receipts",
+                    (RATIO, IDLE_READS)),
+        "passes_failed": (lambda r: r.get("passes_failed"), "passes",
+                          "reconcile passes that failed in the measured batches (budget or channel failure)",
+                          (ABS, 0.0)),
+    },
 }
+
+# Named scenario groups keep workflows, calibration and the ratchet on one list.
+SCENARIO_GROUPS = {
+    "standard": ("cold", "session", "resume", "idle"),
+    "all": tuple(EXTRACTORS),
+}
+DEFAULT_SCENARIOS = "standard"
+
+
+def parse_scenarios(spec):
+    """Expand scenario groups/aliases and comma-separated names, preserving order."""
+    selected = []
+    for token in spec.split(","):
+        token = token.strip()
+        if not token:
+            continue
+        candidates = SCENARIO_GROUPS.get(token, (token,))
+        for name in candidates:
+            if name not in EXTRACTORS:
+                raise SystemExit(f"unknown scenario(s): {name} (valid: {', '.join(EXTRACTORS)}; "
+                                 f"groups: {', '.join(SCENARIO_GROUPS)})")
+            if name not in selected:
+                selected.append(name)
+    if not selected:
+        raise SystemExit("no scenarios selected")
+    return selected
 
 
 def budget_limit(sc, m, v):
@@ -237,20 +356,34 @@ def tier_mismatch(recs, expected):
     return None
 
 
+# Ledger scenarios build the heavy-install fixture family: scenario -> (the
+# generation this harness builds, the budgets _meta key that pins it).
+LEDGER_GENERATIONS = {
+    "ledger": (fixtures.LEDGER_GENERATION, "ledger_generation"),
+    "ledger_work": (fixtures.LEDGER_WORK_GENERATION, "ledger_work_generation"),
+}
+LEDGER_SCENARIOS = tuple(LEDGER_GENERATIONS)
+
+
 def measured_generation_mismatch(records):
     for record in records:
-        if record["scenario"] == "ledger" and record.get("fixture_generation") != fixtures.LEDGER_GENERATION:
-            return f"ledger generation mismatch with this harness: {record.get('fixture_generation')!r}"
+        expected = LEDGER_GENERATIONS.get(record["scenario"], (None, None))[0]
+        if expected is not None and record.get("fixture_generation") != expected:
+            return (f"{record['scenario']} generation mismatch with this harness: "
+                    f"{record.get('fixture_generation')!r}")
     return None
 
 
 def generation_mismatch(records, budgets):
-    expected = budgets.get("_meta", {}).get("ledger_generation")
-    if expected != fixtures.LEDGER_GENERATION:
-        return f"unsupported ledger budget generation {expected!r}"
-    for record in records:
-        if record["scenario"] == "ledger" and record.get("fixture_generation") != expected:
-            return f"ledger generation mismatch: record {record.get('fixture_generation')!r}, budgets {expected!r}"
+    meta = budgets.get("_meta", {})
+    for scenario, (expected_const, meta_key) in LEDGER_GENERATIONS.items():
+        expected = meta.get(meta_key)
+        if expected != expected_const:
+            return f"unsupported {scenario} budget generation {expected!r}"
+        for record in records:
+            if record["scenario"] == scenario and record.get("fixture_generation") != expected:
+                return (f"{scenario} generation mismatch: record {record.get('fixture_generation')!r}, "
+                        f"budgets {expected!r}")
     return None
 
 
@@ -302,11 +435,28 @@ def run_selfcheck():
                                 "desc_cpu_ms": 0, "disk_r": 1e6, "desc_disk_r": 0, "disk_w": 1e6, "desc_disk_w": 0, "p": 1}],
                    "fixture_generation": fixtures.LEDGER_GENERATION,
                    "keylat_p95_ms": 5.0, "keylat_max_ms": 6.0, "peak_mem": 300e6,
-                   "ledger_indexes": ["work_records_imported", "outbox_pending_cover", "outbox_batches_by_account"]},
+                   "ledger_indexes": ["work_records_imported", "outbox_pending_cover", "outbox_batches_by_account"],
+                   "passes": [{"t": 2.0, "outcome": "completed"}],
+                   "passes_completed": 1, "passes_failed": 0, "passes_canceled": 0},
+        "ledger_work": {"scenario": "ledger_work", "ok": True, "counter": "cgroup-instructions",
+                        "batches": [
+                            {"instr": 100, "cycles": 0, "cpu_ms": 0, "desc_instr": 10, "desc_cycles": 0,
+                             "desc_cpu_ms": 0, "disk_r": 1e6, "desc_disk_r": 0, "disk_tree_r": 2e6,
+                             "outcome": "completed", "elapsed_s": 10.0},
+                            {"instr": 100, "cycles": 0, "cpu_ms": 0, "desc_instr": 10, "desc_cycles": 0,
+                             "desc_cpu_ms": 0, "disk_r": 1e6, "desc_disk_r": 0, "disk_tree_r": 4e6,
+                             "outcome": "completed", "elapsed_s": 10.0},
+                            {"instr": 200, "cycles": 0, "cpu_ms": 0, "desc_instr": 10, "desc_cycles": 0,
+                             "desc_cpu_ms": 0, "disk_r": 1e6, "desc_disk_r": 0, "disk_tree_r": 6e6,
+                             "outcome": "completed", "elapsed_s": 10.0}],
+                        "fixture_generation": fixtures.LEDGER_WORK_GENERATION,
+                        "passes": [{"t": 2.0, "outcome": "completed"}],
+                        "passes_completed": 1, "passes_failed": 0, "passes_canceled": 0},
     }
 
     def budgets_for(over=None):
-        b = {"_meta": {"counter": "cgroup-instructions", "ledger_generation": fixtures.LEDGER_GENERATION}}
+        b = {"_meta": {"counter": "cgroup-instructions", "ledger_generation": fixtures.LEDGER_GENERATION,
+                       "ledger_work_generation": fixtures.LEDGER_WORK_GENERATION}}
         for sc, metrics in EXTRACTORS.items():
             b[sc] = {}
             for m, meta in metrics.items():
@@ -342,6 +492,69 @@ def run_selfcheck():
         _, fails = classify(sc, rec, good)
         if fails:
             problems.append(f"{sc}: in-budget record failed: {fails}")
+    ledger_tree = dict(rec_tpl["ledger"], buckets=[
+        rec_tpl["ledger"]["buckets"][0],
+        {**rec_tpl["ledger"]["buckets"][1], "disk_r": 1_000_000, "disk_w": 2_000_000,
+         "disk_tree_r": 5_000_000, "disk_tree_w": 6_000_000},
+    ])
+    ledger_tree_metrics, ledger_tree_adv = collect([ledger_tree])
+    if ledger_tree_adv.get("window_read_mb") != [5.0] or ledger_tree_metrics.get("disk_w_mb") != [6.0]:
+        problems.append("ledger: whole-tree disk counters did not take precedence over root-only fields")
+    ledger_no_index = dict(rec_tpl["ledger"], ledger_indexes=["work_records_imported"])
+    _, index_fail = classify("ledger", ledger_no_index, good)
+    if not index_fail:
+        problems.append("ledger: a missing additive index was accepted")
+    ledger_no_census = dict(rec_tpl["ledger"])
+    ledger_no_census.pop("ledger_indexes")
+    _, census_fail = classify("ledger", ledger_no_census, good)
+    if not census_fail:
+        problems.append("ledger: an absent index census was accepted")
+    _, ledger_adv = collect([rec_tpl["ledger"]])
+    if (ledger_adv.get("passes_completed") != [1] or ledger_adv.get("passes_failed") != [0]
+            or ledger_adv.get("passes_canceled") != [0]):
+        problems.append("ledger: pass-count advisories were not collected")
+    ledger_no_passes = dict(rec_tpl["ledger"])
+    for field in ("passes_completed", "passes_failed", "passes_canceled"):
+        ledger_no_passes.pop(field)
+    _, ledger_no_adv = collect([ledger_no_passes])
+    if any(m in ledger_no_adv for m in ("passes_completed", "passes_failed", "passes_canceled")):
+        problems.append("ledger: absent pass counts must not be reported as zero")
+    work_metrics, _ = collect([rec_tpl["ledger_work"]])
+    if (work_metrics.get("instr") != [110] or work_metrics.get("read_mb") != [4.0]
+            or work_metrics.get("passes_failed") != [0]):
+        problems.append("ledger_work: batch median extractors did not read the batch values")
+    work_mismatch = dict(rec_tpl["ledger_work"], fixture_generation="ledger-heavy-v3")
+    if generation_mismatch([work_mismatch], good) is None:
+        problems.append("generation guard: ledger_work generation mismatch not rejected")
+    _, work_fail = classify("ledger_work", dict(rec_tpl["ledger_work"], passes_failed=1), good)
+    if not work_fail:
+        problems.append("ledger_work: a failed reconcile pass was accepted")
+    work_no_batches = dict(rec_tpl["ledger_work"])
+    work_no_batches.pop("batches")
+    _, work_no_fail = classify("ledger_work", work_no_batches, good)
+    if not work_no_fail:
+        problems.append("ledger_work: a record without batches was accepted")
+    zeroed = dict(rec_tpl["ledger_work"])
+    zeroed["batches"] = [dict(b) for b in rec_tpl["ledger_work"]["batches"]]
+    zeroed["batches"][1]["instr"] = 0
+    zeroed["batches"][1]["disk_tree_r"] = 0
+    _, zero_fail = classify("ledger_work", zeroed, good)
+    if not zero_fail:
+        problems.append("ledger_work: a zeroed batch was dropped from the median instead of failing closed")
+    session_tree = dict(rec_tpl["session"], total={
+        **rec_tpl["session"]["total"], "disk_w": 2_000_000, "disk_tree_w": 7_000_000})
+    session_tree_metrics, _ = collect([session_tree])
+    if session_tree_metrics.get("disk_w_mb") != [7.0]:
+        problems.append("session: whole-tree disk counter did not take precedence")
+    idle_tree = dict(rec_tpl["idle"], buckets=[
+        rec_tpl["idle"]["buckets"][0],
+        {**rec_tpl["idle"]["buckets"][1], "disk_r": 1_000_000, "disk_tree_r": 5_000_000},
+        rec_tpl["idle"]["buckets"][2],
+        {**rec_tpl["idle"]["buckets"][3], "disk_r": 1_000_000, "disk_tree_r": 7_000_000},
+    ])
+    idle_tree_metrics, _ = collect([idle_tree])
+    if idle_tree_metrics.get("read_mb") != [5.0] or idle_tree_metrics.get("stuck_read_mb") != [7.0]:
+        problems.append("idle: whole-tree disk counters did not take precedence")
     # 2. A breach fails with the ratio.
     _, fails = classify("session", rec_tpl["session"], budgets_for({("session", "instr"): 50}))
     if not any(f[1] == "instr" for f in fails):
@@ -487,6 +700,23 @@ def run_selfcheck():
         problems.append("tier guard: cpu_ms vs cgroup-instructions not flagged")
     if tier_mismatch([{}], "cgroup-instructions") is None:
         problems.append("tier guard: missing counter tier not flagged")
+    # 11. A rep that reconciled in a different implementation than the one
+    #     requested measures a different system: its numbers are not
+    #     comparable to the budgets, so the lane must not pass on it.
+    worker_rep = dict(rec_tpl["ledger"], reconcile_mode_requested="worker",
+                       reconcile_mode="worker", reconcile_mode_observation="current-process-status")
+    if reconcile_mode_mismatch([worker_rep]) is not None:
+        problems.append("reconcile-mode guard: matching mode flagged as mismatch")
+    inline_fallback = dict(rec_tpl["ledger"], reconcile_mode_requested="worker",
+                            reconcile_mode="inline", reconcile_mode_observation="current-process-status")
+    if reconcile_mode_mismatch([inline_fallback]) is None:
+        problems.append("reconcile-mode guard: inline fallback not flagged")
+    unobserved = dict(rec_tpl["ledger"], reconcile_mode_requested="worker",
+                       reconcile_mode=None, reconcile_mode_observation="FileNotFoundError")
+    if reconcile_mode_mismatch([unobserved]) is None:
+        problems.append("reconcile-mode guard: unobserved mode not flagged")
+    if reconcile_mode_mismatch([dict(rec_tpl["ledger"], reconcile_mode="worker")]) is not None:
+        problems.append("reconcile-mode guard: rep without a requested mode flagged as mismatch")
     if problems:
         print("GATE SELFCHECK FAILED:\n- " + "\n- ".join(problems), file=sys.stderr)
         return 1
@@ -523,7 +753,19 @@ ADVISORY = {  # reported, never gated: wall-clock is contention noise
               "keylat_over_100ms": lambda r: r.get("keylat_over_100ms"),
               "home_mb": lambda r: ((r.get("home_bytes") or {}).get("total") or 0) / 1e6,
               "state_json_mb": lambda r: (r.get("state_json_bytes") or 0) / 1e6},
-    "ledger": {"keylat_max_ms": lambda r: r.get("keylat_max_ms"),}
+    "ledger": {"keylat_max_ms": lambda r: r.get("keylat_max_ms"),
+               # Reconcile passes the scenario observed through worker-status.json
+               # rewrites; a 3 s budget overrun lands in passes_failed. Reported
+               # only: the window work sums move with how many capped passes fit
+               # the window (the fixed-work view is ledger_work).
+               "passes_completed": lambda r: r.get("passes_completed"),
+               "passes_failed": lambda r: r.get("passes_failed"),
+               "passes_canceled": lambda r: r.get("passes_canceled"),
+               "window_instr": lambda r: sum(
+                   _wu(b.get("instr", 0), b.get("cycles", 0), b.get("cpu_ms", 0)) +
+                   _wu(b.get("desc_instr", 0), b.get("desc_cycles", 0), b.get("desc_cpu_ms", 0))
+                   for b in [b for b in r.get("buckets", []) if b.get("p", 1) == 1][1:]),
+               "window_read_mb": lambda r: _tree_disk_mb(r, "r")}
 }
 
 
@@ -573,7 +815,7 @@ def compare(scenario, metrics, budgets):
             continue
         ratio = measured / limit if limit else float("inf")
         status = "PASS" if measured <= limit else f"FAIL ({ratio:.2f}x limit)"
-        if measured <= 0:
+        if measured <= 0 and not zero_ok(scenario, m):
             # Zero means the backend did not report a gated metric. Do not
             # convert a broken sampler into a passing measurement.
             status = "FAIL (counter reads zero; runner/kernel does not report it)"
@@ -608,6 +850,45 @@ def load_runs(path, out_dir):
             except json.JSONDecodeError:
                 print(f"[gate] warning: truncated record at end of {path}", file=sys.stderr)
     return records
+
+
+def reconcile_mode_mismatch(records):
+    """Return a reason when a rep reconciled in a different mode than requested.
+
+    The ledger budgets are calibrated against one reconciliation
+    implementation. A rep that fell back to the other one measures a
+    different system, so its numbers are not comparable to the budgets even
+    when they fit: the lane would pass without exercising what it gates.
+    An unobserved mode is a mismatch too — the rep cannot prove it ran the
+    requested implementation.
+    """
+    for record in records:
+        requested = record.get("reconcile_mode_requested")
+        if not requested:
+            continue
+        observed = record.get("reconcile_mode")
+        if observed != requested:
+            observation = record.get("reconcile_mode_observation") or "unobserved"
+            return (f"requested {requested} reconciliation but observed "
+                    f"{observed or 'none'} ({observation})")
+    return None
+
+
+def _calibration_mode(records_by_scenario):
+    """The reconciliation mode these records were measured in, or None.
+
+    A run that requested no mode leaves this unknown: the records predate the
+    mode contract, so nothing can be asserted about how they reconciled.
+    """
+    modes = set()
+    for records in records_by_scenario.values():
+        for record in records:
+            requested = record.get("reconcile_mode_requested")
+            if requested:
+                modes.add(requested)
+    if len(modes) == 1:
+        return modes.pop()
+    return None
 
 
 def run_scenarios(binary, scenarios, args, out_dir):
@@ -709,7 +990,8 @@ def main():
     ap.add_argument("--budgets", default=DEFAULT_BUDGETS)
     ap.add_argument("--out", default=None, help="runs directory (default: <temp>/kimchi-perf-gate; must be outside any kimchi project)")
     ap.add_argument("--reps", type=int, default=NIGHTLY_REPS)
-    ap.add_argument("--scenarios", default="cold,session,resume,idle")
+    ap.add_argument("--scenarios", default=DEFAULT_SCENARIOS,
+                    help="comma list or group alias: standard, all")
     ap.add_argument("--idle", type=float, default=90.0)  # whole 30s pass periods
     ap.add_argument("--stuck", type=float, default=60.0,
                     help="idle stuck-queue phase window (s): retries retired past the window, work must collapse")
@@ -725,11 +1007,7 @@ def main():
     args = ap.parse_args()
     if args.selfcheck:
         sys.exit(run_selfcheck())
-    scenarios = args.scenarios.split(",")
-    unknown_sc = [s for s in scenarios if s not in EXTRACTORS]
-    if unknown_sc:
-        raise SystemExit(f"unknown scenario(s): {', '.join(unknown_sc)} "
-                         f"(valid: {', '.join(EXTRACTORS)})")
+    scenarios = parse_scenarios(args.scenarios)
 
     if args.dry_run and args.calibrate:
         raise SystemExit("refusing --calibrate on --dry-run: calibration requires an exact source measurement")
@@ -739,8 +1017,8 @@ def main():
             if f:
                 records += load_runs(f, None)
         budgets = json.load(open(args.budgets))
-        if "ledger" in scenarios:
-            ledger_records = [r for r in records if r.get("scenario") == "ledger"]
+        if any(sc in scenarios for sc in LEDGER_SCENARIOS):
+            ledger_records = [r for r in records if r.get("scenario") in LEDGER_SCENARIOS]
             mismatch = generation_mismatch(ledger_records, budgets)
             if mismatch is None and ledger_records:
                 mismatch = measurement_identity_mismatch(ledger_records)
@@ -761,6 +1039,12 @@ def main():
                 failures.append((sc, "counter-tier", None, None, None))
                 all_rows.append((sc, "counter-tier", None, None, None,
                                  f"FAIL (measured {tiers} but budgets calibrated on {expected_tier})"))
+                continue
+            mode_mismatch = reconcile_mode_mismatch(recs)
+            if mode_mismatch is not None:
+                failures.append((sc, "reconcile-mode", None, None, None))
+                all_rows.append((sc, "reconcile-mode", None, None, None,
+                                 f"FAIL ({mode_mismatch})"))
                 continue
             metrics, adv = collect(recs)
             rows, fails = compare(sc, metrics, budgets)
@@ -789,25 +1073,30 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
     print(f"[gate] runs directory: {out_dir}", flush=True)
 
-    if "ledger" in scenarios and not args.calibrate:
+    ledger_scenarios = [sc for sc in scenarios if sc in LEDGER_SCENARIOS]
+    if ledger_scenarios and not args.calibrate:
         mismatch = generation_mismatch([], json.load(open(args.budgets)))
         if mismatch is not None:
             raise SystemExit(mismatch)
-    if "ledger" in scenarios:
+    if ledger_scenarios:
         missing_identity = [key for key in ("KIMCHI_PERF_SOURCE_SHA", "KIMCHI_PERF_HARNESS_SHA")
                             if not os.environ.get(key)]
         if missing_identity:
             raise SystemExit(f"missing measurement identity environment: {', '.join(missing_identity)}; "
-                             "set these before running the ledger scenario")
+                             "set these before running the ledger scenarios")
     by_scenario, failed_scenarios = run_scenarios(binary, scenarios, args, out_dir)
-    if "ledger" in scenarios and not args.calibrate and by_scenario.get("ledger"):
+    if ledger_scenarios and not args.calibrate and any(by_scenario.get(sc) for sc in ledger_scenarios):
         with open(args.budgets) as f:
             budget = json.load(f)
-        mismatch = generation_mismatch(by_scenario["ledger"], budget)
-        if mismatch is None:
-            mismatch = measurement_identity_mismatch(by_scenario["ledger"])
-        if mismatch is not None:
-            raise SystemExit(mismatch)
+        for sc in ledger_scenarios:
+            recs = by_scenario.get(sc) or []
+            if not recs:
+                continue
+            mismatch = generation_mismatch(recs, budget)
+            if mismatch is None:
+                mismatch = measurement_identity_mismatch(recs)
+            if mismatch is not None:
+                raise SystemExit(mismatch)
 
     ctx = {}
     versions = set()
@@ -823,10 +1112,11 @@ def main():
         sys.exit(1)
 
     if args.calibrate:
-        if "ledger" in by_scenario:
-            mismatch = measured_generation_mismatch(by_scenario["ledger"])
-            if mismatch is not None:
-                raise SystemExit(mismatch)
+        for sc in ledger_scenarios:
+            if sc in by_scenario:
+                mismatch = measured_generation_mismatch(by_scenario[sc])
+                if mismatch is not None:
+                    raise SystemExit(mismatch)
         # A failed rep (scenario crashed, cgroup join failed, ...) must never
         # be folded into budgets: its partial counters would silently lower
         # every limit. Calibrate from a fully green run only.
@@ -855,20 +1145,52 @@ def main():
                 failures = compare(sc, metrics, previous)[1]
                 if failures:
                     raise SystemExit(f"refusing to calibrate because the exact source failed its guards: {sc}: {failures}")
+        # A rep that reconciled in a different implementation than the one
+        # requested measures a different system. Stamping its numbers into
+        # the budgets would calibrate the limits against the wrong
+        # implementation, so the calibration refuses it.
+        mode_mismatch = reconcile_mode_mismatch(
+            [record for recs in ok_by_scenario.values() for record in recs])
+        if mode_mismatch is not None:
+            raise SystemExit(f"refusing to calibrate: {mode_mismatch}")
         budgets = {"_meta": _meta(ctx.get("version", "?"), ctx.get("git", "?"), args.reps)}
         budgets["_meta"]["counter"] = sorted(tiers)[0]
-        ledger_records = by_scenario.get("ledger", [])
+        ledger_records = [r for sc in LEDGER_SCENARIOS for r in by_scenario.get(sc, [])]
         if ledger_records:
             mismatch = measurement_identity_mismatch(ledger_records)
             if mismatch is not None:
                 raise SystemExit(f"refusing to calibrate: {mismatch}")
+        # The budgets record the reconciliation mode they were calibrated
+        # against. A calibration that measured a different implementation
+        # would replace limits every later run is compared against, so it is
+        # refused rather than written and reviewed by eye.
+        calibration_mode = _calibration_mode(ok_by_scenario)
+        previous_mode = previous.get("_meta", {}).get("reconcile_mode")
+        if calibration_mode is not None and previous_mode is not None and calibration_mode != previous_mode:
+            raise SystemExit(
+                f"refusing to calibrate: measured {calibration_mode} reconciliation but the budgets "
+                f"were calibrated against {previous_mode}; recalibrating would replace limits that "
+                f"were measured against a different implementation")
+        if calibration_mode is None and previous_mode is not None:
+            # The run requested no mode, so nothing is known about how it
+            # reconciled. Rewriting mode-labelled budgets with unlabelled
+            # ones would drop the label and disarm the check for every
+            # later calibration, so the label is carried forward.
+            budgets["_meta"]["reconcile_mode"] = previous_mode
         ledger_record = ledger_records[0] if ledger_records else {}
+        if calibration_mode is not None:
+            budgets["_meta"]["reconcile_mode"] = calibration_mode
+        for sc, (_, meta_key) in LEDGER_GENERATIONS.items():
+            recs = by_scenario.get(sc, [])
+            if recs:
+                budgets["_meta"][meta_key] = recs[0]["fixture_generation"]
+            elif meta_key in previous.get("_meta", {}):
+                budgets["_meta"][meta_key] = previous["_meta"][meta_key]
         if ledger_records:
-            budgets["_meta"]["ledger_generation"] = ledger_record["fixture_generation"]
             budgets["_meta"]["source_sha"] = ledger_record["source_sha"]
             budgets["_meta"]["harness_sha"] = ledger_record["harness_sha"]
         else:
-            for key in ("ledger_generation", "source_sha", "harness_sha"):
+            for key in ("source_sha", "harness_sha", "reconcile_mode"):
                 if key in previous.get("_meta", {}):
                     budgets["_meta"][key] = previous["_meta"][key]
         for sc, recs in ok_by_scenario.items():
@@ -882,16 +1204,28 @@ def main():
             # that still produced ok records): calibrating a zero limit would
             # fail every subsequent run with a misleading signal. Refuse.
             zero = [m for m in EXTRACTORS[sc]
-                    if metrics.get(m) and max(metrics[m]) <= 0 and m != "keylat_over_100ms"]
+                    if metrics.get(m) and max(metrics[m]) <= 0 and m != "keylat_over_100ms"
+                    and not zero_ok(sc, m)]
             if zero:
                 raise SystemExit(f"refusing to calibrate: {sc} read zero for {', '.join(zero)}; "
                                  "fix the counter before regenerating budgets")
-            budgets[sc] = {m: {"limit": budget_limit(sc, m, v),
-                               "budget_note": EXTRACTORS[sc][m][2]}
-                          for m, v in metrics.items()}
-        # The approved ledger section and source/harness identities are the only rewrites.
-        budgets = {**previous, "_meta": budgets["_meta"],
-                   "ledger": budgets.get("ledger", previous.get("ledger"))}
+            section = {}
+            for m in EXTRACTORS[sc]:
+                if m in metrics:
+                    section[m] = {"limit": budget_limit(sc, m, metrics[m]),
+                                  "budget_note": EXTRACTORS[sc][m][2]}
+                elif m == "submit_echo_max_ms":
+                    prior = previous.get(sc, {}).get(m)
+                    section[m] = prior if isinstance(prior, dict) else {
+                        "limit": EXTRACTORS[sc][m][3][1],
+                        "budget_note": EXTRACTORS[sc][m][2],
+                    }
+            budgets[sc] = section
+        # Rewrite every measured scenario; unmeasured scenarios keep their limits.
+        written = {**previous, "_meta": budgets["_meta"]}
+        for sc in ok_by_scenario:
+            written[sc] = budgets[sc]
+        budgets = written
         increases = []
         for sc, metrics in budgets.items():
             if sc == "_meta":
@@ -944,6 +1278,14 @@ def main():
             failures.append((sc, "counter-tier", None, None, None))
             all_rows.append((sc, "counter-tier", None, None, None,
                              f"FAIL (measured {tiers} but budgets calibrated on {expected_tier})"))
+        mode_mismatch = reconcile_mode_mismatch(recs)
+        if mode_mismatch is not None:
+            # The rep reconciled in a different implementation than the one
+            # the budgets were calibrated against: passing it would gate a
+            # lane that never ran the measured path.
+            failures.append((sc, "reconcile-mode", None, None, None))
+            all_rows.append((sc, "reconcile-mode", None, None, None,
+                             f"FAIL ({mode_mismatch})"))
     report = markdown(all_rows, all_adv, ctx)
     print(report)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")

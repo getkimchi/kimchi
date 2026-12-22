@@ -2,6 +2,13 @@ import type { Model } from "@earendil-works/pi-ai"
 
 export const AUTO_MODEL_PROVIDER = "kimchi-dev"
 
+/**
+ * `<provider>/<id>` of the model a new remote-workspace session should start
+ * on. Set by the local `/remote-workspaces` launch, read once by the remote
+ * main session.
+ */
+export const START_MODEL_ENV_KEY = "KIMCHI_START_MODEL"
+
 /** Display name for the Auto router. */
 export const AUTO_MODEL_NAME = "Auto"
 

@@ -221,7 +221,7 @@ describe("review command widget lifecycle", () => {
 		finishCleanup()
 		await pending
 		expect(runPanel).not.toHaveBeenCalled()
-		expect(ctx.ui.notify).toHaveBeenCalledWith("Review cancelled.", "info")
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
 	})
 
 	it("clears startup feedback on a target-resolution error and preserves the error", async () => {
@@ -439,7 +439,8 @@ describe("review command widget lifecycle", () => {
 		expect(resolved.cleanup).toHaveBeenCalledTimes(1)
 	})
 
-	it("warns and continues after deferred resource maintenance fails", async () => {
+	it("logs and continues after deferred resource maintenance fails", async () => {
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
 		const ctx = context()
 		const { api } = createExtensionApi()
 		const resolved = target(ctx.cwd)
@@ -460,11 +461,15 @@ describe("review command widget lifecycle", () => {
 		expect(deps.cleanSnapshots).toHaveBeenCalledTimes(2)
 		expect(runPanel).toHaveBeenCalledOnce()
 		expect(resolved.cleanup).toHaveBeenCalledTimes(1)
-		expect(ctx.ui.notify).toHaveBeenCalledWith(
+		expect(warning).toHaveBeenCalledWith(
+			"kimchi: repository maintenance failed; continuing review: deferred sweep failed",
+		)
+		expect(ctx.ui.notify).not.toHaveBeenCalledWith(
 			"Repository maintenance failed; continuing review: deferred sweep failed",
 			"warning",
 		)
 		expect(ctx.ui.notify).not.toHaveBeenCalledWith("Review failed: deferred sweep failed", "error")
+		warning.mockRestore()
 	})
 
 	it("sweeps a resolved provider cache when the invocation cwd is another worktree", async () => {
@@ -509,6 +514,56 @@ describe("review command widget lifecycle", () => {
 		expect(deps.runPanel).not.toHaveBeenCalled()
 		expect(widgetRows(ctx)).toEqual([])
 		expect(isReviewWidgetMounted(ctx)).toBe(false)
+		expect(activeReviewForTest(ctx.sessionManager.getSessionId())).toBeUndefined()
+	})
+
+	it.each([
+		["Escape", "\u001b"],
+		["Ctrl+C", "\u0003"],
+	] as const)("captures %s during deferred stale cleanup for an explicit target", async (_name, input) => {
+		const ctx = context()
+		const { api } = createExtensionApi()
+		const deps = dependencies(vi.fn())
+		deps.resolveTarget = vi.fn(async () => {
+			throw new Error("target resolution must not start after cancellation")
+		})
+		let cleanupSignal: AbortSignal | undefined
+		let finishCleanup!: () => void
+		deps.cleanSnapshots = vi.fn(async ({ signal }) => {
+			cleanupSignal = signal
+			await new Promise<void>((resolve, reject) => {
+				let settled = false
+				finishCleanup = () => {
+					if (settled) return
+					settled = true
+					resolve()
+				}
+				signal?.addEventListener(
+					"abort",
+					() => {
+						if (settled) return
+						settled = true
+						reject(signal.reason)
+					},
+					{ once: true },
+				)
+			})
+			return []
+		})
+		const pending = runReviewCommand("working-tree", ctx, api, { dependencies: deps })
+		await vi.waitFor(() => expect(deps.cleanSnapshots).toHaveBeenCalledTimes(1))
+		let observedAbort = false
+		try {
+			sendTerminalInput(ctx, input)
+			observedAbort = cleanupSignal?.aborted === true
+		} finally {
+			finishCleanup()
+		}
+		await pending
+		expect(observedAbort).toBe(true)
+		expect(deps.resolveTarget).not.toHaveBeenCalled()
+		expect(deps.runPanel).not.toHaveBeenCalled()
+		expect(ctx.ui.notify).toHaveBeenCalledWith("Review failed: Review interrupted by the user.", "error")
 		expect(activeReviewForTest(ctx.sessionManager.getSessionId())).toBeUndefined()
 	})
 

@@ -111,6 +111,10 @@ interface SessionGateState {
 const gateStates = new Map<string, SessionGateState>()
 const gateListeners = new Set<(sessionId: string, change: CheckinGateChange) => void>()
 
+/** Admitted codemode parents and any closing reminders they have emitted.
+ * Undefined values track the wrapper without claiming a reminder. */
+const pendingCodemodeReminders = new Map<string, Map<string, string | undefined>>()
+
 /** Reset the one-deferral budget whenever the pending set is empty. */
 function resetDeferralIfIdle(state: SessionGateState): void {
 	if (state.pendingByScope.size === 0) state.deferralUsed = false
@@ -421,6 +425,41 @@ export function claimGateBlockedWork(sessionId: string): string[] {
 	return blocked
 }
 
+export function trackCodemodeParentCall(sessionId: string, toolCallId: string): void {
+	let reminders = pendingCodemodeReminders.get(sessionId)
+	if (!reminders) {
+		reminders = new Map<string, string | undefined>()
+		pendingCodemodeReminders.set(sessionId, reminders)
+	}
+	reminders.set(toolCallId, undefined)
+}
+
+/** Reclaim all parent markers after every turn, including wrappers that
+ *  aborted before a result could carry their reminders. */
+export function clearCodemodeParentCalls(sessionId: string): void {
+	pendingCodemodeReminders.delete(sessionId)
+}
+
+/** Preserve a nested closing reminder only when its parent is a real admitted
+ *  codemode call. Nested tools used by other parents cannot retain reminders. */
+export function recordCodemodeBlockedWorkReminder(sessionId: string, parentToolCallId: string, reminder: string): void {
+	if (reminder.length === 0) return
+	const reminders = pendingCodemodeReminders.get(sessionId)
+	if (!reminders?.has(parentToolCallId)) return
+	reminders.set(parentToolCallId, reminder)
+}
+
+/** Deliver a nested closing reminder with its outer result exactly once.
+ *  Consuming also prevents a replayed outer result from adding it twice. */
+export function consumeCodemodeBlockedWorkReminder(sessionId: string, toolCallId: string): string | undefined {
+	const reminders = pendingCodemodeReminders.get(sessionId)
+	if (!reminders?.has(toolCallId)) return undefined
+	const reminder = reminders.get(toolCallId)
+	reminders.delete(toolCallId)
+	if (reminders.size === 0) pendingCodemodeReminders.delete(sessionId)
+	return reminder
+}
+
 /** True when the gate blocked this tool call in any live session. Tool call
  *  ids are one-shot and unique, so cross-session lookup cannot collide (the
  *  render context carries no session id); entries are disposed with their
@@ -454,9 +493,11 @@ export function handleCheckinReplay(sessionId: string): void {
  *  affecting other sessions on the same host. */
 export function disposeCheckinGateSession(sessionId: string): void {
 	gateStates.delete(sessionId)
+	pendingCodemodeReminders.delete(sessionId)
 }
 
 /** Test-only: reset all gate state. */
 export function __resetCheckinGate(): void {
 	gateStates.clear()
+	pendingCodemodeReminders.clear()
 }

@@ -40,7 +40,7 @@ const conversation = vi.hoisted(() => ({
 	crashes: vi.fn(() => []),
 }))
 
-vi.mock("node:child_process", () => ({ execFile: processes.execFile }))
+vi.mock("../../utils/no-terminal-process.js", () => ({ execFileNoTerminal: processes.execFile }))
 vi.mock("../../reporting/user-report.js", async (importOriginal) => ({
 	...(await importOriginal()),
 	prepareNote: notes.prepare,

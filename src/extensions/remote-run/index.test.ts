@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { withPrintGate } from "../print-mode.js"
 import { DISPATCH_TO_CLOUD_AGENT_TOOL } from "./dispatch-tool.js"
 import remoteRunExtension from "./index.js"
-import { isRemoteRunEnabled, runCloudAgent } from "./runner.js"
+import { isRemoteRunEnabled } from "./runner.js"
 
 vi.mock("./runner.js", () => ({
 	runCloudAgent: vi.fn(),
@@ -58,46 +58,21 @@ describe("remoteRunExtension", () => {
 		expect(handlers.size).toBe(0)
 	})
 
-	it("registers the dispatch tool and /remote-run command when enabled", () => {
+	it("registers the dispatch tool and no slash commands when enabled", () => {
 		const { pi, tools, commands, handlers } = makePi()
 		remoteRunExtension(pi)
 		expect(tools.map((t) => t.name)).toEqual([DISPATCH_TO_CLOUD_AGENT_TOOL])
-		expect([...commands.keys()]).toEqual(["remote-run"])
+		expect([...commands.keys()]).toEqual([])
 		expect(handlers.has("session_shutdown")).toBe(false)
 	})
 
-	it("does not register the dispatch tool in --print runs, but keeps the command", async () => {
+	it("registers neither the dispatch tool nor slash commands in --print runs", async () => {
 		await withPrintGate({ print: true }, () => {
 			const { pi, tools, commands, handlers } = makePi()
 			remoteRunExtension(pi)
 			expect(tools).toEqual([])
-			expect([...commands.keys()]).toEqual(["remote-run"])
+			expect([...commands.keys()]).toEqual([])
 			expect(handlers.has("session_shutdown")).toBe(false)
-		})
-	})
-
-	it("/remote-run shows usage on empty args", async () => {
-		const { pi, commands } = makePi()
-		remoteRunExtension(pi)
-		const notify = vi.fn()
-		const ctx = { ui: { notify } } as unknown as ExtensionContext
-
-		await commands.get("remote-run")?.handler("  ", ctx)
-
-		expect(notify).toHaveBeenCalledWith("Usage: /remote-run <prompt>", "warning")
-		expect(runCloudAgent).not.toHaveBeenCalled()
-	})
-
-	it("/remote-run dispatches the raw prompt in the background", async () => {
-		const { pi, commands } = makePi()
-		remoteRunExtension(pi)
-		vi.mocked(runCloudAgent).mockResolvedValue({ id: "agent-cmd", result: "backgrounded", backgrounded: true })
-		const ctx = { ui: { notify: vi.fn() } } as unknown as ExtensionContext
-
-		await commands.get("remote-run")?.handler("fix the flaky test", ctx)
-
-		expect(runCloudAgent).toHaveBeenCalledWith(pi, ctx, "fix the flaky test", "remote: fix the flaky test", {
-			background: true,
 		})
 	})
 })

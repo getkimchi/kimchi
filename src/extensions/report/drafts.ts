@@ -13,7 +13,7 @@ import {
 const MAX_DRAFTS = 10
 const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
 const MAX_FILE_BYTES = 64 * 1024
-const KINDS = new Set<OfferKind>(["tool_failures", "model_failure", "bad_rating", "crash"])
+const KINDS = new Set<OfferKind>(["tool_failures", "model_failure", "crash"])
 
 export interface ReportDraft {
 	v: 1
@@ -35,8 +35,6 @@ export function reportDraftText(offer: ReportOffer): string {
 			const status = offer.httpStatusCode === undefined ? "" : `, HTTP ${offer.httpStatusCode}`
 			return `A model call failed and Kimchi gave up (${offer.reason}${status}).`
 		}
-		case "bad_rating":
-			return offer.reason ? `I rated an answer as bad: ${offer.reason}` : "I rated an answer as bad."
 		case "crash":
 			return `Kimchi crashed in the previous session${offer.errorType ? ` (${offer.errorType})` : ""}.`
 	}

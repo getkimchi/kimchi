@@ -1,4 +1,4 @@
-import type { ResolvedReviewPanel } from "../review-panel/lenses.js"
+import { type ResolvedReviewPanel, reviewLensDisplayName } from "../review-panel/lenses.js"
 import type {
 	ReviewLensStatus,
 	ReviewOrchestrationProgress,
@@ -21,6 +21,7 @@ export type ReviewProgressPhase = "setup" | "review" | "verify" | "report" | "do
 
 export interface ReviewProgressWorkRow {
 	id: string
+	name?: string
 	status: ReviewLensStatus
 	candidateCount: number
 }
@@ -52,6 +53,7 @@ export function reviewLensRows(model: ReviewProgressModel): ReviewProgressWorkRo
 	const byId = new Map((model.progress?.lenses ?? []).map((lens) => [lens.id, lens]))
 	return selected.map((lens) => ({
 		id: lens.id,
+		...(lens.name === undefined ? {} : { name: reviewLensDisplayName(lens, selected) }),
 		status: byId.get(lens.id)?.status ?? "queued",
 		candidateCount: byId.get(lens.id)?.candidateCount ?? 0,
 	}))

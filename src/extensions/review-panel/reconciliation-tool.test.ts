@@ -23,6 +23,14 @@ describe("submit_reconciliation", () => {
 					items: {
 						properties: {
 							correction_reason: { minLength: 1, maxLength: 2048 },
+							verification: {
+								required: ["admission", "contrary_evidence", "test_search", "discrepancy"],
+								properties: {
+									contrary_evidence: { maxLength: 2000 },
+									test_search: { maxLength: 1000 },
+									discrepancy: { maxLength: 500 },
+								},
+							},
 							triage: {
 								required: [
 									"origin",
@@ -35,6 +43,14 @@ describe("submit_reconciliation", () => {
 									"safety_boundary_harm",
 								],
 								properties: {
+									origin_evidence: {
+										minLength: 1,
+										description: expect.stringContaining("Earlier instance: <path>[:line]"),
+									},
+									trigger_note: {
+										minLength: 1,
+										description: expect.stringContaining("Without a validated citation"),
+									},
 									safety_boundary_harm: {
 										maxLength: 2000,
 										description: expect.stringContaining(

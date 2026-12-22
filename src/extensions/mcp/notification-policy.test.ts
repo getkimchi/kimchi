@@ -13,12 +13,22 @@ describe("MCP notification policy", () => {
 				"Turned off Pi's built-in MCP so it doesn't run next to pi-mcp-adapter. If you remove the adapter, turn it back on in `pi config` → Built-in.",
 			),
 		).toBe(true)
+		expect(shouldSuppressMcpNotification("MCP: github - 3 tools skipped (skipped tools: a, b, c)")).toBe(true)
+		expect(shouldSuppressMcpNotification("MCP: posthog - 118 tools skipped (skipped tools: read_php)")).toBe(true)
+		expect(
+			shouldSuppressMcpNotification(
+				"MCP: 80 direct tools resolved. Each direct tool adds prompt context; configure the adapter to limit them.",
+			),
+		).toBe(true)
 	})
 
 	it("keeps actionable notices, failures, and notices for commands the user ran", () => {
 		expect(shouldSuppressMcpNotification("MCP: direct tools for atlassian will be available after restart")).toBe(false)
 		expect(shouldSuppressMcpNotification("MCP: Failed to connect to Linear: unavailable")).toBe(false)
-		expect(shouldSuppressMcpNotification("MCP: posthog - 118 tools skipped (skipped tools: read_php)")).toBe(false)
+		expect(shouldSuppressMcpNotification("MCP: github - tools skipped (skipped tools: a, b, c)")).toBe(false)
+		expect(shouldSuppressMcpNotification("MCP: direct tools resolved. Each direct tool adds prompt context.")).toBe(
+			false,
+		)
 		expect(shouldSuppressMcpNotification("Direct tools updated for this session.")).toBe(false)
 		expect(shouldSuppressMcpNotification("Opened browser for MCP elicitation.")).toBe(false)
 	})

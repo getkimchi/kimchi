@@ -516,7 +516,7 @@ describe("active local review runs", () => {
 
 		expect(runPanel).not.toHaveBeenCalled()
 		expect(cleanup).toHaveBeenCalledOnce()
-		expect(ctx.ui.notify).toHaveBeenCalledExactlyOnceWith("Review cancelled.", "info")
+		expect(ctx.ui.notify).not.toHaveBeenCalled()
 		expect(existsSync(join(root, ".kimchi", "review-output", "runs"))).toBe(false)
 	})
 })
