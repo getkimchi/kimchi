@@ -197,7 +197,8 @@ describe("ACP integration — model Thinking level persistence", () => {
 		})
 		expect(currentThinkingLevel(await newThinkingSession(first))).toBe("low")
 
-		await selectModel(first, session.sessionId, BETA_REF)
+		// Beta has no saved or Session selection: use the built-in fallback, not Alpha's low.
+		expect(currentThinkingLevel(await selectModel(first, session.sessionId, BETA_REF))).toBe("high")
 		expect(currentThinkingLevel(await setStandardThinkingLevel(first, session.sessionId, "high"))).toBe("high")
 		expect(currentThinkingLevel(await selectModel(first, session.sessionId, ALPHA_REF))).toBe("low")
 
@@ -211,7 +212,6 @@ describe("ACP integration — model Thinking level persistence", () => {
 		expect(readSessionThinkingEntries(first.homeDir, session.sessionId)).toEqual([
 			{ modelId: ALPHA_REF, value: "high" },
 			{ modelId: ALPHA_REF, value: "low" },
-			{ modelId: BETA_REF, value: "low" },
 			{ modelId: BETA_REF, value: "high" },
 		])
 		const persistedDefaults = readDefaults(first.homeDir)
@@ -243,6 +243,48 @@ describe("ACP integration — model Thinking level persistence", () => {
 			currentValue: "low",
 		})
 		expect(currentThinkingLevel(await newThinkingSession(second))).toBe("low")
+	})
+
+	it("uses the built-in fallback for an unset model instead of copying the previous model", async () => {
+		const fixture = await start({
+			artifactName: "model-thinking-unset-model-fallback",
+			models: [CATALOG[0], { ...CATALOG[1], metadata: { thinking_levels: ["low", "high", "max"] } }],
+			defaultModel: "alpha",
+			responses: [],
+			clientMeta: MODEL_THINKING_META,
+		})
+		const session = await newThinkingSession(fixture)
+
+		await setStandardThinkingLevel(fixture, session.sessionId, "max")
+		expect(currentThinkingLevel(await selectModel(fixture, session.sessionId, BETA_REF))).toBe("high")
+
+		await selectModel(fixture, session.sessionId, ALPHA_REF)
+		const low = await setStandardThinkingLevel(fixture, session.sessionId, "low")
+		expect(rowThinkingLevel(low, BETA_REF)?.currentValue).toBe("high")
+		expect(currentThinkingLevel(await selectModel(fixture, session.sessionId, BETA_REF))).toBe("high")
+	})
+
+	it.each([
+		{ saved: "max", generalDefault: "high", previous: "low" },
+		{ saved: "low", generalDefault: "medium", previous: "max" },
+	])("keeps saved $saved above general default $generalDefault when switching models", async ({
+		saved,
+		generalDefault,
+		previous,
+	}) => {
+		const fixture = await start({
+			artifactName: `model-thinking-saved-${saved}-default-${generalDefault}`,
+			models: [CATALOG[0], { ...CATALOG[1], metadata: { thinking_levels: ["low", "high", "max"] } }],
+			defaultModel: "alpha",
+			settings: { defaultThinkingLevel: generalDefault },
+			responses: [],
+			clientMeta: MODEL_THINKING_META,
+			seedHome: (home) => seedDefaults(home, { [BETA_REF]: saved }),
+		})
+		const session = await newThinkingSession(fixture)
+
+		await setStandardThinkingLevel(fixture, session.sessionId, previous)
+		expect(currentThinkingLevel(await selectModel(fixture, session.sessionId, BETA_REF))).toBe(saved)
 	})
 
 	it("keeps Thinking level-only model switches from overwriting the saved default model", async () => {
