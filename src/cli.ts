@@ -323,6 +323,14 @@ function getSubcommand(args: string[]): string {
 	return "harness"
 }
 
+/** The subcommand a report names. Only names from closed lists, never free text from the command line. */
+function reportingCommand(args: string[]): string | undefined {
+	const label = getSubcommand(args)
+	if (label !== "harness") return label
+	const first = args[0]
+	return first !== undefined && isKnownCommand(first) ? first : undefined
+}
+
 const originalArgs = process.argv.slice(2)
 
 // No top-level await in the startup graph: `bun build --compile --bytecode`
@@ -520,14 +528,18 @@ async function cliMain(): Promise<void> {
 		const localHelpOrVersion = firstArg === "version" || (helpOrVersion && firstArg?.startsWith("-"))
 		const policyPreflight = await orgPolicyLifecycle.startup({ renewOAuth: !localHelpOrVersion })
 		const cliMode = getCliModeArg(originalArgs)
+		const command = reportingCommand(originalArgs)
 		startReporting({
 			runMode: IS_ACP_MODE
 				? "acp"
-				: cliMode === "json" || cliMode === "rpc"
-					? cliMode
-					: isTerminalUiMode(originalArgs, terminalIo)
-						? "tui"
-						: "print",
+				: command !== undefined
+					? "command"
+					: cliMode === "json" || cliMode === "rpc"
+						? cliMode
+						: isTerminalUiMode(originalArgs, terminalIo)
+							? "tui"
+							: "print",
+			...(IS_ACP_MODE || command === undefined ? {} : { command }),
 			version: getDetectedVersion(),
 			clientName: () => getAcpClientInfo()?.name,
 		})

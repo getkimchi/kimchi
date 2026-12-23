@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest"
 import { setLogTextsForTests } from "./log-texts.js"
 import {
 	cleanClientName,
+	cleanCommandName,
 	cleanSessionId,
 	cleanSystemFacts,
 	cleanTraceId,
@@ -68,6 +69,15 @@ describe("record identifier cleaners", () => {
 		expect(cleanClientName("/Users/alice/editor")).toBeUndefined()
 		expect(cleanClientName("https://example.com")).toBeUndefined()
 		expect(cleanClientName("x".repeat(65))).toBeUndefined()
+	})
+
+	it("accepts only bounded lower-case subcommand names", () => {
+		expect(cleanCommandName("login")).toBe("login")
+		expect(cleanCommandName("setup-tools")).toBe("setup-tools")
+		expect(cleanCommandName("mcp")).toBe("mcp")
+		for (const command of ["Login", "log in", "a/b", "", "a".repeat(33), 42]) {
+			expect(cleanCommandName(command)).toBeUndefined()
+		}
 	})
 })
 
@@ -199,6 +209,26 @@ describe("ProblemRecord", () => {
 		expect(parseRecord({ ...validRecord(), error: { type: "private-type", code: "ENOENT" } })?.error).toBeUndefined()
 		expect(parseRecord({ ...validRecord(), error: { type: "Error", code: 503 } })?.error?.code).toBeUndefined()
 		expect(parseRecord({ ...validRecord(), error: { type: "NonError" } })?.error?.type).toBe("NonError")
+	})
+
+	it("keeps command run facts", () => {
+		const record = {
+			...validRecord(),
+			facts: { ...validRecord().facts, runMode: "command" as const, command: "login" },
+		}
+		expect(parseRecord(JSON.parse(JSON.stringify(record)))).toEqual(record)
+	})
+
+	it.each(["Login", "log in", "a/b", "", "a".repeat(33), 42])("rejects facts with invalid subcommand %s", (command) => {
+		const record = parseRecord({
+			...validRecord(),
+			facts: { ...validRecord().facts, runMode: "command", command },
+		})
+		expect(record?.facts).toBeUndefined()
+	})
+
+	it("keeps facts without a subcommand", () => {
+		expect(parseRecord(validRecord())?.facts).toEqual(validRecord().facts)
 	})
 
 	it("drops the complete facts object when any fact is invalid", () => {

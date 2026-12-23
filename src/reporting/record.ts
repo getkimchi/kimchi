@@ -4,7 +4,7 @@ import { scrubText } from "./scrub.js"
 import { cleanSessionFacts, cleanTrail, type SessionFacts, type TrailStep } from "./session-trail.js"
 import { isReason, isSite, type ReportClass, type SiteId, sanitizeValues } from "./sites.js"
 
-export type RunMode = "tui" | "print" | "json" | "rpc" | "acp"
+export type RunMode = "tui" | "print" | "json" | "rpc" | "acp" | "command"
 export type Channel = "release" | "canary" | "dev" | "unknown"
 
 export interface SystemFacts {
@@ -31,6 +31,8 @@ export interface ProcessFacts {
 	arch: string
 	runMode: RunMode
 	clientName?: string
+	/** The subcommand of this run, from Kimchi's own closed lists of names. Never text from the command line. */
+	command?: string
 	system?: SystemFacts
 }
 
@@ -55,10 +57,11 @@ export interface ProblemRecord {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const TRACE_ID = /^[0-9a-f]{32}$/i
 const CLIENT_NAME = /^[A-Za-z0-9][\w .@/-]{0,63}$/
+const COMMAND_NAME = /^[a-z][a-z0-9-]{0,31}$/
 const VERSION = /^[\w.+-]{1,64}$/
 const SYSTEM_NAME = /^[a-z0-9_]{1,20}$/
 const CHANNELS = new Set<Channel>(["release", "canary", "dev", "unknown"])
-const RUN_MODES = new Set<RunMode>(["tui", "print", "json", "rpc", "acp"])
+const RUN_MODES = new Set<RunMode>(["tui", "print", "json", "rpc", "acp", "command"])
 
 export function recordMessage(r: ProblemRecord): string {
 	return `${r.site}: ${r.reason}`
@@ -74,6 +77,10 @@ export function cleanTraceId(x: unknown): string | undefined {
 
 export function cleanClientName(x: unknown): string | undefined {
 	return typeof x === "string" && CLIENT_NAME.test(x) && scrubText(x) === x ? x : undefined
+}
+
+export function cleanCommandName(x: unknown): string | undefined {
+	return typeof x === "string" && COMMAND_NAME.test(x) && scrubText(x) === x ? x : undefined
 }
 
 function isObject(x: unknown): x is Record<string, unknown> {
@@ -131,6 +138,8 @@ function parseFacts(x: unknown): ProcessFacts | undefined {
 	if (typeof x.runMode !== "string" || !RUN_MODES.has(x.runMode as RunMode)) return undefined
 	const clientName = x.clientName === undefined ? undefined : cleanClientName(x.clientName)
 	if (x.clientName !== undefined && clientName === undefined) return undefined
+	const command = x.command === undefined ? undefined : cleanCommandName(x.command)
+	if (x.command !== undefined && command === undefined) return undefined
 	const system = cleanSystemFacts(x.system)
 	return {
 		version: x.version,
@@ -139,6 +148,7 @@ function parseFacts(x: unknown): ProcessFacts | undefined {
 		arch: x.arch,
 		runMode: x.runMode as RunMode,
 		...(clientName !== undefined ? { clientName } : {}),
+		...(command !== undefined ? { command } : {}),
 		...(system !== undefined ? { system } : {}),
 	}
 }

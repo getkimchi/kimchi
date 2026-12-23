@@ -246,6 +246,50 @@ describe("Sentry destination", () => {
 		expect(attribute(logs[0], "occurredAt")).toBe(NOW)
 	})
 
+	it("writes subcommand facts to issue events and handled logs", async () => {
+		const subject = fixture()
+		const commandFacts: ProcessFacts = { ...facts(), runMode: "command", command: "login" }
+		subject.destination.send(record({ facts: commandFacts }))
+		subject.destination.send(record({ class: "handled", facts: commandFacts }))
+		await subject.destination.flush(1000)
+		if (!subject.sinkPath) throw new Error("missing sink fixture")
+		const events = itemPayloads(subject.sinkPath, "event")
+		const logs = logItems(subject.sinkPath)
+		expect(events).toHaveLength(1)
+		expect(events[0]).toMatchObject({
+			tags: { command: "login", runMode: "command" },
+			contexts: { harness: { command: "login", run_mode: "command" } },
+		})
+		expect(logs).toHaveLength(1)
+		expect(attribute(logs[0], "command")).toBe("login")
+	})
+
+	it("omits absent subcommand facts from issue events and handled logs", async () => {
+		const subject = fixture()
+		subject.destination.send(record())
+		subject.destination.send(record({ class: "handled" }))
+		await subject.destination.flush(1000)
+		if (!subject.sinkPath) throw new Error("missing sink fixture")
+		const events = itemPayloads(subject.sinkPath, "event")
+		const logs = logItems(subject.sinkPath)
+		expect(events).toHaveLength(1)
+		expect(events[0]).not.toHaveProperty("tags.command")
+		expect(events[0]).not.toHaveProperty("contexts.harness.command")
+		expect(logs).toHaveLength(1)
+		expect(attribute(logs[0], "command")).toBeUndefined()
+	})
+
+	it("drops invalid subcommand tags and log attributes", () => {
+		expect(scrubEvent({ tags: { command: "Login" } })).toEqual({ sdk: SENTRY_SDK, tags: {} })
+		expect(
+			scrubLog({ level: "warn", message: "model_request: bad_request", attributes: { command: "Login" } }),
+		).toEqual({
+			level: "warn",
+			message: "model_request: bad_request",
+			attributes: {},
+		})
+	})
+
 	it("renders repeat summaries with all handled attributes and repeat markers", async () => {
 		const first = toLog(record({ class: "handled", session: sessionFacts() }))
 		const repeated = record({ class: "handled", repeatCount: 2, session: sessionFacts() })

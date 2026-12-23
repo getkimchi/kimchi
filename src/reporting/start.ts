@@ -7,7 +7,7 @@ import { getOrgPolicyStatus } from "../org-policy.js"
 import { startConsoleLineCapture } from "./console-lines.js"
 import { SENTRY_DSN } from "./dsn.js"
 import { createReportingGate } from "./gate.js"
-import { cleanClientName, cleanSystemFacts, type RunMode, type SystemFacts } from "./record.js"
+import { cleanClientName, cleanCommandName, cleanSystemFacts, type RunMode, type SystemFacts } from "./record.js"
 import { disableReporting, initReporting } from "./report.js"
 
 function readSystemFact<K extends keyof SystemFacts>(system: SystemFacts, key: K, read: () => SystemFacts[K]): void {
@@ -39,6 +39,7 @@ export function startReporting(options: {
 	runMode: RunMode
 	version: string
 	clientName: () => string | undefined
+	command?: string
 }): void {
 	try {
 		const sinkPath = readE2eSeam("KIMCHI_E2E_REPORT_SINK")
@@ -54,6 +55,7 @@ export function startReporting(options: {
 			gate: createReportingGate({ clientName: options.clientName }),
 			facts: () => {
 				const clientName = cleanClientName(options.clientName())
+				const command = cleanCommandName(options.command)
 				const system = gatherSystemFacts()
 				return {
 					version: options.version,
@@ -62,6 +64,7 @@ export function startReporting(options: {
 					arch: arch(),
 					runMode: options.runMode,
 					...(clientName !== undefined ? { clientName } : {}),
+					...(command !== undefined ? { command } : {}),
 					...(system !== undefined ? { system } : {}),
 				}
 			},
