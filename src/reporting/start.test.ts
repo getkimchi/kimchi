@@ -133,6 +133,24 @@ describe("reporting startup", () => {
 		expect(vi.mocked(installCrashHooks)).toHaveBeenCalledWith({ interactiveMode: FakeInteractiveMode })
 	})
 
+	it("adds only a valid subcommand to process facts", () => {
+		vi.stubEnv("KIMCHI_TEST_HARNESS", "1")
+		vi.stubEnv("KIMCHI_E2E_REPORT_SINK", join(temporaryDirectory(), "reports.ndjson"))
+		const startFacts = (command?: string) => {
+			startReporting({
+				...options("dev"),
+				runMode: "command",
+				...(command !== undefined ? { command } : {}),
+			})
+			const calls = initReportingMock.mock.calls
+			return (calls[calls.length - 1][0] as ReportingOptions).facts()
+		}
+
+		expect(startFacts("login")).toMatchObject({ runMode: "command", command: "login" })
+		expect(startFacts("Login")).not.toHaveProperty("command")
+		expect(startFacts()).not.toHaveProperty("command")
+	})
+
 	it("creates no pending directory in a dark build", () => {
 		const agentDirectory = temporaryDirectory()
 		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", agentDirectory)

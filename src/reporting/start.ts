@@ -9,7 +9,7 @@ import { startConsoleLineCapture } from "./console-lines.js"
 import { type CrashInteractiveModeClass, installCrashHooks } from "./crash-hooks.js"
 import { SENTRY_DSN } from "./dsn.js"
 import { createReportingGate } from "./gate.js"
-import { cleanClientName, cleanSystemFacts, type RunMode, type SystemFacts } from "./record.js"
+import { cleanClientName, cleanCommandName, cleanSystemFacts, type RunMode, type SystemFacts } from "./record.js"
 import { disableReporting, initReporting } from "./report.js"
 import { startReportSender } from "./sender.js"
 
@@ -53,6 +53,7 @@ export function startReporting(options: {
 	clientName: () => string | undefined
 	interactiveMode?: CrashInteractiveModeClass
 	backgroundSender?: boolean
+	command?: string
 }): void {
 	try {
 		installCrashHooks({ interactiveMode: options.interactiveMode })
@@ -69,6 +70,7 @@ export function startReporting(options: {
 			gate: createReportingGate({ clientName: options.clientName }),
 			facts: () => {
 				const clientName = cleanClientName(options.clientName())
+				const command = cleanCommandName(options.command)
 				const system = gatherSystemFacts()
 				return {
 					version: options.version,
@@ -77,6 +79,7 @@ export function startReporting(options: {
 					arch: arch(),
 					runMode: options.runMode,
 					...(clientName !== undefined ? { clientName } : {}),
+					...(command !== undefined ? { command } : {}),
 					...(system !== undefined ? { system } : {}),
 				}
 			},
