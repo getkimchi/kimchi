@@ -59,6 +59,8 @@ interface PairState {
 	reason: string
 	repeats: number
 	revision: number
+	values: ProblemRecord["values"]
+	session: ProblemRecord["session"]
 	lastTraceId?: string
 }
 
@@ -366,6 +368,11 @@ export function reportProblem<S extends SiteId>(problem: Problem<S>): void {
 		const key = `${problem.site}:${problem.reason}:${problem.class}`
 		const existing = session.pairs.get(key)
 		if (existing) {
+			const sanitized = sanitizeValues(problem.site, problem.values)
+			const snapshot = sessionSnapshot(sessionId)
+			dropped.undeclaredValues += sanitized.dropped
+			existing.values = sanitized.values
+			existing.session = snapshot.session
 			if (traceId !== undefined) existing.lastTraceId = traceId
 			existing.repeats++
 			return
@@ -374,17 +381,19 @@ export function reportProblem<S extends SiteId>(problem: Problem<S>): void {
 			dropped.overCap++
 			return
 		}
+		const sanitized = sanitizeValues(problem.site, problem.values)
+		const snapshot = sessionSnapshot(sessionId)
+		dropped.undeclaredValues += sanitized.dropped
 		session.pairs.set(key, {
 			site: problem.site,
 			reason: problem.reason,
 			repeats: 0,
 			revision: reportingEpoch(),
+			values: sanitized.values,
+			session: snapshot.session,
 			lastTraceId: traceId,
 		})
 
-		const sanitized = sanitizeValues(problem.site, problem.values)
-		dropped.undeclaredValues += sanitized.dropped
-		const snapshot = sessionSnapshot(sessionId)
 		const logs = problem.class === "issue" ? renderConsoleLines(rememberedConsoleLines()) : undefined
 		const record: ProblemRecord = {
 			v: 1,
@@ -427,7 +436,8 @@ export function endReportingSession(sessionId: string): void {
 					class: "handled",
 					...(cleaned !== undefined ? { sessionId: cleaned } : {}),
 					...(pair.lastTraceId !== undefined ? { traceId: pair.lastTraceId } : {}),
-					values: {},
+					values: pair.values,
+					...(pair.session !== undefined ? { session: pair.session } : {}),
 					repeatCount: pair.repeats,
 				})
 			}

@@ -18,6 +18,15 @@ interface Failure {
 }
 
 const LEADING_HTTP_STATUS = /^(?:[\w./ -]{1,60} API error \()?([45]\d\d)\b/
+const GATEWAY_VALIDATION_HEADING = /^\s*\d{1,3} validation error/i
+const BODY_LOCATION = /["']loc["']\s*:\s*[([]\s*["']body["']/
+const VALIDATION_SHAPE_LIMIT = 2_000
+
+function isGatewayRequestValidationError(raw: string): boolean {
+	const prefix = raw.slice(0, VALIDATION_SHAPE_LIMIT)
+	const heading = GATEWAY_VALIDATION_HEADING.exec(prefix)
+	return heading !== null && BODY_LOCATION.test(prefix.slice(heading[0].length))
+}
 
 const FAILURE_CLASSES: Record<ReasonOf<"model_request">, ReportClass> = {
 	budget_exhausted: "handled",
@@ -72,12 +81,15 @@ export function createModelFailureReportingExtension(options: { subagent: boolea
 					failure = undefined
 					return
 				}
-				const raw = getRawErrorMessage(message)
-				const classified = classifyLLMGatewayError(raw ?? "")
+				const raw = getRawErrorMessage(message) ?? ""
+				const classified = classifyLLMGatewayError(raw)
+				const requestValidationError = isGatewayRequestValidationError(raw)
 				const httpStatusCode =
-					classified?.httpStatusCode ?? Number.parseInt(LEADING_HTTP_STATUS.exec(raw ?? "")?.[1] ?? "", 10)
+					classified?.httpStatusCode ?? Number.parseInt(LEADING_HTTP_STATUS.exec(raw)?.[1] ?? "", 10)
 				const status = Number.isFinite(httpStatusCode) ? httpStatusCode : undefined
-				const reason = classified?.reason ?? (status === 400 || status === 422 ? "bad_request" : "unclassified")
+				const reason = requestValidationError
+					? "invalid_request_payload"
+					: (classified?.reason ?? (status === 400 || status === 422 ? "bad_request" : "unclassified"))
 				const traceId = traceIdFromHeaders(headers)
 				const routedModel =
 					typeof message.responseModel === "string" && message.responseModel !== message.model
@@ -85,7 +97,7 @@ export function createModelFailureReportingExtension(options: { subagent: boolea
 						: undefined
 				failure = {
 					reason,
-					retryable: classified?.retryable ?? false,
+					retryable: requestValidationError ? false : (classified?.retryable ?? false),
 					provider: message.provider,
 					model: message.model,
 					attempts: (failure?.attempts ?? 0) + 1,
