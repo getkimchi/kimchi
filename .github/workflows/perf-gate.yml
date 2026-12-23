@@ -113,7 +113,17 @@ jobs:
         # Contract-tests gate.py's fail-closed decision logic on synthetic
         # records — the gate has no other unit tests, so a classifier
         # regression (silently passing breaches) would ship unnoticed.
-        run: python3 tools/perf/gate.py --selfcheck
+        # A calibrate dispatch tolerates a stale committed generation (its
+        # whole purpose is to replace it); ordinary checks stay fatal so a
+        # generation-bump PR cannot merge without its recalibrated budgets.
+        env:
+          CALIBRATE: ${{ github.event.inputs.calibrate == 'true' }}
+        run: |
+          if [ "$CALIBRATE" = "true" ]; then
+            python3 tools/perf/gate.py --selfcheck --allow-stale-generations
+          else
+            python3 tools/perf/gate.py --selfcheck
+          fi
 
       - name: Run perf gate
         env:

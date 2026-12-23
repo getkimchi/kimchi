@@ -47,15 +47,16 @@ afterEach(() => {
 })
 
 describe("isChristmasSeason", () => {
-	it("should be active on December days 1 through 26", () => {
+	it("should be active on December days 1 through 31", () => {
 		expect(isChristmasSeason(new Date(2025, 11, 1))).toBe(true)
 		expect(isChristmasSeason(new Date(2025, 11, 13))).toBe(true)
 		expect(isChristmasSeason(new Date(2025, 11, 26))).toBe(true)
+		expect(isChristmasSeason(new Date(2025, 11, 31))).toBe(true)
 	})
 
 	it("should be inactive outside the season window", () => {
 		expect(isChristmasSeason(new Date(2025, 10, 30))).toBe(false) // Nov 30
-		expect(isChristmasSeason(new Date(2025, 11, 27))).toBe(false) // Dec 27
+		expect(isChristmasSeason(new Date(2026, 0, 1))).toBe(false) // Jan 1
 		expect(isChristmasSeason(new Date(2025, 0, 5))).toBe(false) // Jan 5
 		expect(isChristmasSeason(new Date(2025, 5, 15))).toBe(false) // Jun 15
 	})
@@ -98,7 +99,7 @@ describe("readChristmasMode", () => {
 describe("isChristmasActive", () => {
 	it("should follow the season in auto mode", () => {
 		expect(isChristmasActive(new Date(2025, 11, 24))).toBe(true)
-		expect(isChristmasActive(new Date(2025, 11, 28))).toBe(false)
+		expect(isChristmasActive(new Date(2026, 0, 1))).toBe(false)
 	})
 
 	it("should ignore the date when forced on", () => {

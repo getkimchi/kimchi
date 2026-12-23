@@ -1,5 +1,6 @@
 import {
 	api,
+	command,
 	configuredHost,
 	credential,
 	defaultHost,
@@ -38,9 +39,12 @@ const pendingStates = new Set([
 	"created",
 	"preparing",
 	"scheduled",
+	// A run whose cancellation is still under way is not terminal yet.
+	"canceling",
 ])
 const passedStates = new Set(["success", "passed"])
-const skippedStates = new Set(["neutral", "skipped", "cancelled", "canceled", "canceling", "manual", "stale"])
+const cancelledStates = new Set(["cancelled", "canceled"])
+const skippedStates = new Set(["neutral", "skipped", "manual", "stale"])
 
 export interface PRSource {
 	url: string
@@ -153,6 +157,8 @@ function checkState(value: unknown): PRCheck["state"] {
 	if (pendingStates.has(state)) return "pending"
 	if (passedStates.has(state)) return "passed"
 	if (skippedStates.has(state)) return "skipped"
+	// Terminal cancellations are their own state: the watcher must never mistake them for green.
+	if (cancelledStates.has(state)) return "cancelled"
 	throw new Error(`The Git provider returned an unknown CI state: ${JSON.stringify(state)}.`)
 }
 
@@ -436,4 +442,115 @@ export async function discoverMyOpenPRs(
 	return provider === "gitlab"
 		? gitlabAuthoredMRs(remote, api(remote).origin, signal, deadline)
 		: githubAuthoredPRs(remote, signal, deadline)
+}
+
+/** The thread part of a review feedback id; everything after it is comment and timestamp. */
+export function reviewThreadId(feedbackId: string): string | undefined {
+	const parts = feedbackId.split(":")
+	return parts[0] === "review" && parts.length >= 4 && parts[1] ? parts[1] : undefined
+}
+
+/** Replies on one review thread; the provider CLIs confirm the write or the watcher reports failure. */
+export async function replyOnReviewThread(
+	remote: Repository,
+	number: number,
+	feedbackId: string,
+	body: string,
+	cwd: string,
+	signal: AbortSignal,
+): Promise<boolean> {
+	const thread = reviewThreadId(feedbackId)
+	if (!thread) return false
+	const deadline = Date.now() + REQUEST_BUDGET_MS
+	// The bridge strips provider tokens from the CLI environment, so a token held in Kimchi's own
+	// storage (or the user's shell) never reaches gh/glab. Re-inject the host-scoped credential;
+	// with none, the CLIs fall back to their own logins as before.
+	const token = await credential(remote, signal, deadline, new Map())
+	const auth = token ? (remote.provider === "github" ? { GH_TOKEN: token } : { GITLAB_TOKEN: token }) : {}
+	const output =
+		remote.provider === "github"
+			? await command(
+					"gh",
+					[
+						"api",
+						"graphql",
+						"-f",
+						"query=mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{id}}}",
+						"-f",
+						`id=${thread}`,
+						"-f",
+						`body=${body}`,
+					],
+					cwd,
+					signal,
+					deadline,
+					{ GH_HOST: remote.host, ...auth },
+				)
+			: await command(
+					"glab",
+					[
+						"api",
+						`projects/${encodeURIComponent(remote.name)}/merge_requests/${number}/discussions/${thread}/notes`,
+						"-X",
+						"POST",
+						"-f",
+						`body=${body}`,
+						"-R",
+						remote.name,
+					],
+					cwd,
+					signal,
+					deadline,
+					{ GITLAB_HOST: remote.host, ...auth },
+				)
+	return output !== undefined
+}
+
+/** Resolves one review thread after its reply landed; a failure keeps the thread open for the user. */
+export async function resolveReviewThread(
+	remote: Repository,
+	number: number,
+	feedbackId: string,
+	cwd: string,
+	signal: AbortSignal,
+): Promise<boolean> {
+	const thread = reviewThreadId(feedbackId)
+	if (!thread) return false
+	const deadline = Date.now() + REQUEST_BUDGET_MS
+	// Same as the reply: re-inject the credential the bridge strips from the CLI environment.
+	const token = await credential(remote, signal, deadline, new Map())
+	const auth = token ? (remote.provider === "github" ? { GH_TOKEN: token } : { GITLAB_TOKEN: token }) : {}
+	const output =
+		remote.provider === "github"
+			? await command(
+					"gh",
+					[
+						"api",
+						"graphql",
+						"-f",
+						"query=mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}",
+						"-f",
+						`id=${thread}`,
+					],
+					cwd,
+					signal,
+					deadline,
+					{ GH_HOST: remote.host, ...auth },
+				)
+			: await command(
+					"glab",
+					[
+						"api",
+						`projects/${encodeURIComponent(remote.name)}/merge_requests/${number}/discussions/${thread}?resolved=true`,
+						"-X",
+						"PUT",
+						"-R",
+						remote.name,
+					],
+					cwd,
+					signal,
+					deadline,
+					{ GITLAB_HOST: remote.host, ...auth },
+				)
+	return output !== undefined
 }

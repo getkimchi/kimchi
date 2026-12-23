@@ -5,7 +5,7 @@ import { invalidateJsonCache, readJson, readJsonCached, writeJson } from "./json
 /**
  * Christmas mode — the master gate for all seasonal effects.
  *
- * The season runs December 1–26 inclusive (auto mode). Every effect consults
+ * The season runs December 1–31 inclusive (auto mode). Every effect consults
  * `isChristmasActive()`; nothing Christmas-related renders or runs outside
  * it unless the user forces `on` via settings or the `KIMCHI_XMAS` env var.
  *
@@ -17,7 +17,7 @@ export type ChristmasMode = "auto" | "on" | "off"
 
 const CHRISTMAS_KEY = "christmas"
 const SEASON_START_DAY = 1
-const SEASON_END_DAY = 26
+const SEASON_END_DAY = 31
 
 function getSettingsPath(): string {
 	return join(getAgentDir(), "settings.json")
@@ -67,7 +67,7 @@ export function readChristmasMode(): ChristmasMode {
 	return parseEnvMode(process.env.KIMCHI_XMAS) ?? readSettingsMode()
 }
 
-/** True during the Christmas season (December 1–26, local time). */
+/** True during the Christmas season (December 1–31, local time). */
 export function isChristmasSeason(now: Date): boolean {
 	return now.getMonth() === 11 && now.getDate() >= SEASON_START_DAY && now.getDate() <= SEASON_END_DAY
 }

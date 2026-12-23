@@ -175,8 +175,10 @@ def check_cases():
     records = []
     for scenario in gate.EXTRACTORS:
         record = base_record(scenario)
-        if scenario == "ledger":
-            record["keylat_p95_ms"] = 336.0
+        # A stale-generation scenario is re-baselined, not guard-compared, so
+        # the budget failure must come from a scenario the guard still checks.
+        if scenario == "session":
+            record["total"]["instr"] = 9999999
         records.extend([record, copy.deepcopy(record)])
     before = json.load(open(budget_path))
     expect_rejection_without_write(lambda: invoke(sys.executable, budget_path, records), budget_path, "failed its guards")
@@ -252,6 +254,92 @@ def check_cases():
     expect_rejection_without_write(lambda: invoke(sys.executable, budget_path, records, scenarios="session"),
                                    budget_path, "refusing to increase budgets")
     shutil.rmtree(root, ignore_errors=True)
+    root, budget_path = test_root(fixtures.LEDGER_GENERATION)
+    with open(budget_path) as f:
+        stale = json.load(f)
+    # A generation bump is the explicit signal that the measurement changed:
+    # the stale ledger_work limits no longer describe it, so calibration
+    # re-baselines the scenario instead of refusing the over-budget source.
+    stale["_meta"]["ledger_work_generation"] = "ledger-work-previous"
+    for metric in stale["ledger_work"]:
+        stale["ledger_work"][metric]["limit"] = 10 ** 12
+    with open(budget_path, "w") as f:
+        json.dump(stale, f)
+    records = [base_record("ledger_work"), base_record("ledger_work")]
+    invoke(sys.executable, budget_path, records, scenarios="ledger_work")
+    changed = json.load(open(budget_path))
+    if changed["_meta"]["ledger_work_generation"] != fixtures.LEDGER_WORK_GENERATION:
+        raise AssertionError("stale-generation calibration did not stamp the measured generation")
+    metrics, _ = gate.collect([base_record("ledger_work")])
+    for metric, values in metrics.items():
+        expected = gate.budget_limit("ledger_work", metric, values)
+        if changed["ledger_work"][metric]["limit"] != expected:
+            raise AssertionError(f"ledger_work was not re-baselined from the run ({metric})")
+    shutil.rmtree(root, ignore_errors=True)
+
+    # The increase backstop still covers re-baselined scenarios: a stale
+    # generation unblocks the comparison, never the raise itself.
+    root, budget_path = test_root(fixtures.LEDGER_GENERATION)
+    with open(budget_path) as f:
+        stale = json.load(f)
+    stale["_meta"]["ledger_work_generation"] = "ledger-work-previous"
+    stale["ledger_work"]["instr"]["limit"] = 1
+    with open(budget_path, "w") as f:
+        json.dump(stale, f)
+    records = [base_record("ledger_work"), base_record("ledger_work")]
+    expect_rejection_without_write(lambda: invoke(sys.executable, budget_path, records, scenarios="ledger_work"),
+                                   budget_path, "refusing to increase budgets")
+    shutil.rmtree(root, ignore_errors=True)
+
+    # A stale generation unblocks the ratio comparison, never the
+    # generation-independent ABS detectors: a calibration whose source is
+    # missing a required ledger index must not write budgets.
+    root, budget_path = test_root(fixtures.LEDGER_GENERATION)
+    with open(budget_path) as f:
+        stale = json.load(f)
+    stale["_meta"]["ledger_generation"] = "ledger-previous"
+    with open(budget_path, "w") as f:
+        json.dump(stale, f)
+    broken = base_record("ledger")
+    broken["ledger_indexes"] = []
+    records = [base_record("ledger"), broken]
+    expect_rejection_without_write(lambda: invoke(sys.executable, budget_path, records, scenarios="ledger"),
+                                   budget_path, "refusing to calibrate because the exact source failed its guards")
+    shutil.rmtree(root, ignore_errors=True)
+
+    # A stale generation does not lower the evidence bar either: every rep
+    # must produce a complete measurement, so one zeroed batch cannot quietly
+    # become the median the budgets are written from.
+    root, budget_path = test_root(fixtures.LEDGER_GENERATION)
+    with open(budget_path) as f:
+        stale = json.load(f)
+    stale["_meta"]["ledger_work_generation"] = "ledger-work-previous"
+    with open(budget_path, "w") as f:
+        json.dump(stale, f)
+    zeroed = base_record("ledger_work")
+    zeroed["batches"] = [
+        {**batch, "instr": 0, "cpu_ms": 0, "desc_instr": 0, "desc_cpu_ms": 0,
+         "disk_r": 0, "desc_disk_r": 0, "disk_tree_r": 0}
+        for batch in zeroed["batches"]]
+    records = [base_record("ledger_work"), zeroed]
+    expect_rejection_without_write(lambda: invoke(sys.executable, budget_path, records, scenarios="ledger_work"),
+                                   budget_path, "refusing to calibrate ledger_work: a rep never measured")
+    shutil.rmtree(root, ignore_errors=True)
+
+    # Ordinary selfchecks treat a stale committed generation as fatal; only
+    # the calibrate dispatch (--allow-stale-generations) downgrades it to a
+    # notice, and a missing generation key stays fatal everywhere.
+    committed = {"_meta": {"counter": "cgroup-instructions",
+                           "ledger_generation": "ledger-previous",
+                           "ledger_work_generation": "ledger-work-previous"}}
+    problems = gate.committed_generation_problems(committed)
+    if len(problems) != 1 or "stale" not in problems[0]:
+        raise AssertionError(f"ordinary selfcheck must reject stale generations: {problems}")
+    if gate.committed_generation_problems(committed, allow_stale_generations=True) != []:
+        raise AssertionError("calibrate dispatch must tolerate stale generations")
+    missing = {"_meta": {"ledger_generation": fixtures.LEDGER_GENERATION}}
+    if gate.committed_generation_problems(missing, allow_stale_generations=True) == []:
+        raise AssertionError("a missing generation key must stay fatal")
     print("calibration checks OK: every measured scenario is recalibrated, unmeasured ones preserved")
 
 
