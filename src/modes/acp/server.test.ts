@@ -14125,6 +14125,7 @@ describe("setSessionConfigOption", () => {
 			const fake = new FakeAgentSession("test-session-thinkingLevel-concurrent-model")
 			fake.model = other
 			fake.thinkingLevel = "low"
+			fake.defaultThinkingLevel = "low"
 			fake.modelRegistry = {
 				...fake.modelRegistry,
 				getAvailable: () => models,

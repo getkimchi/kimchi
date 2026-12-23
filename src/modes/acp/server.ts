@@ -180,6 +180,7 @@ import { isKimchiProvider, KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
 import { classifyLLMGatewayError, parseRateLimitRetryAt } from "../../llm-gateway-error.js"
 import { collectDeprecationMarkers } from "../../model-deprecation.js"
 import {
+	DEFAULT_MODEL_THINKING_LEVEL,
 	getModelThinkingLevelDefault,
 	MODEL_THINKING_SELECTION_ENTRY_TYPE,
 	parseModelThinkingLevel,
@@ -577,6 +578,7 @@ export class KimchiAcpAgent {
 		stripAnsi,
 	}
 	private sessions = new Map<string, SessionRecord>()
+	private readonly modelThinkingSwitches = new WeakSet<SessionRecord>()
 	private pendingSubagentEvents = new Map<string, SubagentSessionCreatedEvent[]>()
 	private readonly subagentRegistry: SubagentRegistry<SessionRecord>
 	private rootUiCleanups = new Map<string, () => void>()
@@ -1490,9 +1492,8 @@ export class KimchiAcpAgent {
 		session.sessionManager.appendCustomEntry(MODEL_THINKING_SELECTION_ENTRY_TYPE, { modelId, value })
 	}
 
-	/** Resolve the current concrete model through session memory, then its
-	 * concrete-model default, then the session's existing harness level. */
-	private restoreModelThinking(record: SessionRecord): void {
+	/** Resolve session and model defaults; a switch must not inherit the previous model's level. */
+	private restoreModelThinking(record: SessionRecord, afterModelSwitch = false): void {
 		if (!getClientOptedIntoModelThinking(this.clientCapabilities)) return
 		const { session } = record
 		const model = session.model
@@ -1503,7 +1504,14 @@ export class KimchiAcpAgent {
 		const modelId = refFromModel(model)
 		const remembered = record.thinkingLevelByModel.get(modelId)
 		const stored = remembered ?? getModelThinkingLevelDefault(modelId)
-		const clamped = clampToSelection(stored ?? session.thinkingLevel, selection)
+		const requested =
+			stored ??
+			(afterModelSwitch
+				? (session.settingsManager.getModelThinkingLevel(model.provider, model.id) ??
+					session.settingsManager.getDefaultThinkingLevel() ??
+					DEFAULT_MODEL_THINKING_LEVEL)
+				: session.thinkingLevel)
+		const clamped = clampToSelection(requested, selection)
 		const thinkingLevel = parseModelThinkingLevel(clamped)
 		if (!thinkingLevel) return
 		if (session.thinkingLevel !== thinkingLevel) session.setThinkingLevel(thinkingLevel)
@@ -1544,14 +1552,21 @@ export class KimchiAcpAgent {
 			)
 		}
 
+		// Pi applies a provisional level and emits synchronously during setModel.
+		// Do not persist that transition as the target model's Session selection.
+		this.modelThinkingSwitches.add(record)
 		try {
-			// Ordinary model selections save a default; Thinking level-only switches stay session-scoped.
-			await session.setModel(target, { persist })
-		} catch {
-			// Pi's setModel only throws "if no auth is configured for the model"
-			throw RequestError.authRequired(undefined, `model ${refFromModel(target)} is not available: auth required`)
+			try {
+				// Ordinary model selections save a default; Thinking level-only switches stay session-scoped.
+				await session.setModel(target, { persist })
+			} catch {
+				// Pi's setModel only throws "if no auth is configured for the model"
+				throw RequestError.authRequired(undefined, `model ${refFromModel(target)} is not available: auth required`)
+			}
+		} finally {
+			this.modelThinkingSwitches.delete(record)
 		}
-		this.restoreModelThinking(record)
+		this.restoreModelThinking(record, true)
 		// Both entry points advertise refreshed options here: the model-dependent
 		// reasoning_effort set changes with the model, and unstable_setSessionModel's
 		// legacy wire shape returns {}, so those clients can only learn it via push.
@@ -3338,7 +3353,7 @@ export class KimchiAcpAgent {
 				return
 			}
 			case "thinking_level_changed": {
-				if (this.subagentRegistry.has(sessionId)) return
+				if (this.subagentRegistry.has(sessionId) || this.modelThinkingSwitches.has(entry)) return
 				this.rememberModelThinking(entry, event.level)
 				return
 			}
