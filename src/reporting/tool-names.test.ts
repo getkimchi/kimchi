@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest"
 import { isOwnToolName, OWN_TOOL_NAMES } from "./tool-names.js"
 
 describe("own tool names", () => {
-	it("contains exactly the 53 declared tools", () => {
-		expect(OWN_TOOL_NAMES.size).toBe(53)
+	it("contains exactly the 54 declared tools", () => {
+		expect(OWN_TOOL_NAMES.size).toBe(54)
 		expect(isOwnToolName("bash")).toBe(true)
 		expect(isOwnToolName("Agent")).toBe(true)
 	})
