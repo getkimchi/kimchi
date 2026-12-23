@@ -14176,6 +14176,7 @@ describe("setSessionConfigOption", () => {
 			const fake = new FakeAgentSession("test-session-thinkingLevel-concurrent-model")
 			fake.model = other
 			fake.thinkingLevel = "low"
+			fake.defaultThinkingLevel = "low"
 			fake.modelRegistry = {
 				...fake.modelRegistry,
 				getAvailable: () => models,
@@ -14283,6 +14284,69 @@ describe("setSessionConfigOption", () => {
 				}),
 			)
 			expect(writeModelThinkingLevelDefault).not.toHaveBeenCalled()
+		})
+
+		it("remembers a level change after a turn ends before set_model finishes", async () => {
+			const other = { ...REASONING_MODEL, id: "other", name: "Other" }
+			const models = [REASONING_MODEL, other].map((model) => ({ ...model, name: model.id }))
+			registerModelThinkingLevels("test/reasoner", ["low", "high", "max"])
+			registerModelThinkingLevels("test/other", ["low", "high", "max"])
+			vi.mocked(readModelThinkingLevelDefaults).mockReturnValue({ "test/reasoner": "high", "test/other": "low" })
+			const fake = new FakeAgentSession("test-session-thinkingLevel-late-set-model")
+			fake.model = REASONING_MODEL
+			fake.modelRegistry = {
+				...fake.modelRegistry,
+				getAvailable: () => models,
+				find: (provider: string, id: string) => models.find((model) => model.provider === provider && model.id === id),
+			}
+			const { conn, updates } = createRecordingConnection()
+			const agent = new KimchiAcpAgent(conn, {
+				extensionFactories: [],
+				agentDir: "/tmp/fake-agent-dir",
+				sessionFactory: async () => asSession(fake),
+			})
+			await optIntoModelThinking(agent)
+			await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+			fake.promptImpl = async () => {
+				fake.emit({ type: "agent_start" })
+				fake.emit({
+					type: "tool_execution_start",
+					toolCallId: "set-model-late",
+					toolName: "set_model",
+					args: { model: "test/other" },
+				})
+			}
+
+			await expect(
+				agent.prompt({ sessionId: fake.sessionId, prompt: [{ type: "text", text: "Switch models" }] }),
+			).resolves.toMatchObject({ stopReason: "end_turn" })
+			fake.model = other
+			fake.emit({ type: "thinking_level_changed", level: "high" })
+			const beforeLateFinish = updates.length
+			fake.emit({
+				type: "tool_execution_end",
+				toolCallId: "set-model-late",
+				toolName: "set_model",
+				result: { content: [] },
+				isError: false,
+			})
+
+			expect(fake.model).toBe(other)
+			expect(fake.thinkingLevel).toBe("low")
+			const pushed = updates
+				.slice(beforeLateFinish)
+				.find((entry) => entry.update.sessionUpdate === "config_option_update")
+			const options = (pushed?.update as { configOptions?: SessionConfigOption[] } | undefined)?.configOptions
+			expect(options?.find((option) => option.id === "model")?.currentValue).toBe("test/other")
+			expect(options?.find((option) => option.id === "reasoning_effort")?.currentValue).toBe("low")
+
+			fake.emit({ type: "thinking_level_changed", level: "max" })
+			expect(fake.branch).toContainEqual(
+				expect.objectContaining({
+					customType: "model_effort_selection",
+					data: { modelId: "test/other", value: "max" },
+				}),
+			)
 		})
 
 		it("preserves legacy behavior for a non-opt-in client and rejects its fresh edit", async () => {
