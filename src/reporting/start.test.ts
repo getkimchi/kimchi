@@ -104,6 +104,19 @@ describe("reporting startup", () => {
 		expect(vi.mocked(installCrashHooks)).toHaveBeenCalledWith({ interactiveMode: undefined })
 	})
 
+	it("enables one background sender by default and none for a sender run", () => {
+		vi.stubEnv("KIMCHI_TEST_HARNESS", "1")
+		vi.stubEnv("KIMCHI_E2E_REPORT_SINK", join(temporaryDirectory(), "reports.ndjson"))
+
+		startReporting(options("dev"))
+		const ordinary = initReportingMock.mock.calls[0][0] as ReportingOptions
+		expect(ordinary.startSender).toEqual(expect.any(Function))
+
+		startReporting({ ...options("dev"), backgroundSender: false })
+		const sender = initReportingMock.mock.calls[1][0] as ReportingOptions
+		expect(sender).not.toHaveProperty("startSender")
+	})
+
 	it("passes the interactive class to the crash hooks", () => {
 		vi.stubEnv("KIMCHI_TEST_HARNESS", "1")
 		vi.stubEnv("KIMCHI_E2E_REPORT_SINK", join(temporaryDirectory(), "reports.ndjson"))

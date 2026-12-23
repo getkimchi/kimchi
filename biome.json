@@ -161,6 +161,7 @@
 				"src/integrations/openclaw.ts",
 				"src/integrations/opencode.ts",
 				"src/integrations/spawn.ts",
+				"src/reporting/sender.ts",
 				"src/resources/bash-hooks.ts",
 				"src/sandbox/cloud/workspace-file.ts",
 				"src/sandbox/git-credentials.ts",

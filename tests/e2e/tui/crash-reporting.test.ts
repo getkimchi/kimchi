@@ -33,7 +33,12 @@ for (const withSink of [true, false]) {
 					return {
 						env: {
 							KIMCHI_TEST_HARNESS: "1",
-							...(withSink ? { KIMCHI_E2E_REPORT_SINK: join(workDir, "reports.ndjson") } : {}),
+							...(withSink
+								? {
+										KIMCHI_E2E_REPORT_SINK: join(workDir, "reports.ndjson"),
+										KIMCHI_E2E_REPORT_SENDER: "off",
+									}
+								: {}),
 							KIMCHI_E2E_CRASH_MODE: "rejection",
 							KIMCHI_TELEMETRY_ENABLED: "true",
 						},
