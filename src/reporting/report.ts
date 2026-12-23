@@ -27,7 +27,7 @@ import {
 import type { DiagnosticValue, SendResult, UserReport } from "./user-report.js"
 
 export interface ReportDestination {
-	send(record: ProblemRecord): void
+	send(record: ProblemRecord, options?: { withoutOrganization?: boolean }): void
 	sendFeedback(report: UserReport, timeoutMs: number): Promise<boolean>
 	sendRunCounts?(buckets: readonly RunBucket[]): Promise<boolean>
 	flush(timeoutMs: number): Promise<boolean>
@@ -43,6 +43,8 @@ export interface ReportingOptions {
 	/** Loaded on the first send, so a run without problems never pays for it. */
 	loadDestination: (canSend: () => boolean) => Promise<ReportDestination>
 	now?: () => number
+	/** Starts a background process that sends the waiting reports. Called at most once per process, right after a record is written for a dying process. */
+	startSender?: () => void
 }
 
 interface ProblemBase<S extends SiteId> {
@@ -111,6 +113,7 @@ let disabled = false
 let runCrashed = false
 let runHadIssue = false
 let sessionRun = false
+let senderStarted = false
 let exitListenerRegistered = false
 let held: HeldReport[] = []
 let sessions = new Map<string, SessionState>()
@@ -292,7 +295,12 @@ async function destinationFor(active: Runtime, revision: number): Promise<Report
 	return activeDestination.destination
 }
 
-async function dispatch(runtimeForRecord: Runtime, record: ProblemRecord, revision: number): Promise<boolean> {
+async function dispatch(
+	runtimeForRecord: Runtime,
+	record: ProblemRecord,
+	revision: number,
+	withoutOrganization = false,
+): Promise<boolean> {
 	try {
 		if (
 			runtime !== runtimeForRecord ||
@@ -309,7 +317,7 @@ async function dispatch(runtimeForRecord: Runtime, record: ProblemRecord, revisi
 		)
 			return false
 		try {
-			await destination.send(record)
+			await destination.send(record, withoutOrganization ? { withoutOrganization: true } : undefined)
 			return true
 		} catch {
 			// A broken destination is retried from construction on the next record.
@@ -322,12 +330,14 @@ async function dispatch(runtimeForRecord: Runtime, record: ProblemRecord, revisi
 	}
 }
 
-function queue(runtimeForRecord: Runtime, record: ProblemRecord): Promise<boolean> {
+function queue(runtimeForRecord: Runtime, record: ProblemRecord, withoutOrganization = false): Promise<boolean> {
 	const revision = runtimeForRecord.options.gate.revision()
 	const ready = withFacts(record, runtimeForRecord.options)
 	runtimeForRecord.reportsQueued = true
 	runtimeForRecord.queued++
-	const result = runtimeForRecord.chain.catch(() => {}).then(() => dispatch(runtimeForRecord, ready, revision))
+	const result = runtimeForRecord.chain
+		.catch(() => {})
+		.then(() => dispatch(runtimeForRecord, ready, revision, withoutOrganization))
 	runtimeForRecord.chain = result
 		.then(
 			() => {},
@@ -347,6 +357,16 @@ function persistRecord(active: Runtime, record: ProblemRecord): void {
 	)
 }
 
+function startSenderOnce(active: Runtime): void {
+	if (senderStarted) return
+	senderStarted = true
+	try {
+		active.options.startSender?.()
+	} catch {
+		// The record is on disk; a later start sends it.
+	}
+}
+
 function route(record: ProblemRecord, persist = false): void {
 	if (disabled) return
 	const active = runtime
@@ -358,12 +378,16 @@ function route(record: ProblemRecord, persist = false): void {
 	switch (active.options.gate.state()) {
 		case "allowed":
 			if (record.class === "issue") runHadIssue = true
-			if (persist) persistRecord(active, record)
-			else queue(active, record)
+			if (persist) {
+				persistRecord(active, record)
+				startSenderOnce(active)
+			} else queue(active, record)
 			break
 		case "unknown":
-			if (persist) persistRecord(active, record)
-			else hold(record, active.options.gate.account())
+			if (persist) {
+				persistRecord(active, record)
+				startSenderOnce(active)
+			} else hold(record, active.options.gate.account())
 			break
 		case "denied":
 			break
@@ -670,51 +694,54 @@ export async function flushReporting(timeoutMs = 2000): Promise<boolean> {
 	}
 }
 
-async function deliverWaiting(active: Runtime, timeoutMs: number): Promise<void> {
+async function deliverWaiting(active: Runtime, timeoutMs: number, includeRunCounts: boolean): Promise<void> {
 	if (runtime !== active || active.options.gate.state() !== "allowed") return
 	const account = active.options.gate.account()
-	const taken = takePending(active.options.pendingDir, account, clock(active.options))
+	const taken = takePending(active.options.pendingDir, account, clock(active.options), { anonymous: true })
 	let delivered = false
 	let timer: NodeJS.Timeout | undefined
 	try {
-		const dispatched = taken.entries.map((entry) => queue(active, entry.record))
+		const dispatched = taken.entries.map((entry) => queue(active, entry.record, entry.account === ""))
 		const work = (async () => {
 			const sent = await Promise.all(dispatched)
 			if (!sent.every(Boolean) || runtime !== active || active.options.gate.state() !== "allowed") return false
-			const now = clock(active.options)
-			const waitingCounts = peekRunCounts(active.options.runCountsDir, account, now)
-			const countsOnly = dispatched.length === 0
-			const shouldAttempt =
-				waitingCounts.complete &&
-				(!countsOnly ||
-					(waitingCounts.oldestAgeMs > RUN_COUNTS_MAX_AGE_MS &&
-						runCountsOnlyAttemptDue(active.options.runCountsDir, account, now)))
-			if (shouldAttempt) {
-				if (countsOnly) noteRunCountsOnlyAttempt(active.options.runCountsDir, account, now)
-				const revision = active.options.gate.revision()
-				const destination = await destinationFor(active, revision)
-				if (
-					destination === undefined ||
-					runtime !== active ||
-					active.options.gate.state() !== "allowed" ||
-					active.options.gate.revision() !== revision
-				)
-					return false
-				const sendRunCounts = destination.sendRunCounts
-				if (sendRunCounts) {
-					// The peek just cleaned the folder; take the same complete buckets without cleaning again.
-					const counts = takeRunCounts(active.options.runCountsDir, account, clock(active.options), false)
-					const outcome = Promise.resolve()
-						.then(() => sendRunCounts.call(destination, counts.buckets))
-						.catch(() => false)
-					void outcome.then(
-						(succeeded) => counts.done(succeeded),
-						() => counts.done(false),
+			if (!includeRunCounts && dispatched.length === 0) return true
+			if (includeRunCounts) {
+				const now = clock(active.options)
+				const waitingCounts = peekRunCounts(active.options.runCountsDir, account, now)
+				const countsOnly = dispatched.length === 0
+				const shouldAttempt =
+					waitingCounts.complete &&
+					(!countsOnly ||
+						(waitingCounts.oldestAgeMs > RUN_COUNTS_MAX_AGE_MS &&
+							runCountsOnlyAttemptDue(active.options.runCountsDir, account, now)))
+				if (shouldAttempt) {
+					if (countsOnly) noteRunCountsOnlyAttempt(active.options.runCountsDir, account, now)
+					const revision = active.options.gate.revision()
+					const destination = await destinationFor(active, revision)
+					if (
+						destination === undefined ||
+						runtime !== active ||
+						active.options.gate.state() !== "allowed" ||
+						active.options.gate.revision() !== revision
 					)
+						return false
+					const sendRunCounts = destination.sendRunCounts
+					if (sendRunCounts) {
+						// The peek just cleaned the folder; take the same complete buckets without cleaning again.
+						const counts = takeRunCounts(active.options.runCountsDir, account, clock(active.options), false)
+						const outcome = Promise.resolve()
+							.then(() => sendRunCounts.call(destination, counts.buckets))
+							.catch(() => false)
+						void outcome.then(
+							(succeeded) => counts.done(succeeded),
+							() => counts.done(false),
+						)
+					}
 				}
+				// Run-count sends have their own delivery promise and never require an exit flush.
+				if (countsOnly) return true
 			}
-			// Run-count sends have their own delivery promise and never require an exit flush.
-			if (countsOnly) return true
 			if (runtime !== active || active.options.gate.state() !== "allowed" || !active.destination) return false
 			// A background timeout must not abort requests queued by the active session.
 			return active.destination.destination.flush(WAITING_FLUSH_TIMEOUT_MS)
@@ -733,13 +760,13 @@ async function deliverWaiting(active: Runtime, timeoutMs: number): Promise<void>
 }
 
 /** Start sending files left by earlier processes. Calls before this never claim waiting files. */
-export function sendWaitingReports(timeoutMs = 2000): Promise<void> {
+export function sendWaitingReports(timeoutMs = 2000, options: { runCounts?: boolean } = {}): Promise<void> {
 	const active = runtime
 	if (!active || disabled) return Promise.resolve()
 	active.waitingStarted = true
 	active.waitingChain = active.waitingChain
 		.catch(() => {})
-		.then(() => deliverWaiting(active, timeoutMs))
+		.then(() => deliverWaiting(active, timeoutMs, options.runCounts !== false))
 		.catch(() => {})
 	return active.waitingChain
 }
@@ -764,4 +791,5 @@ export function resetReportingForTests(): void {
 	runCrashed = false
 	runHadIssue = false
 	sessionRun = false
+	senderStarted = false
 }

@@ -1,6 +1,7 @@
 import { arch, cpus, platform, release, totalmem } from "node:os"
 import { join } from "node:path"
 import { defaultAgentDir } from "../agent-dir.js"
+import { getEnvironmentApiKey } from "../config.js"
 import { classifyVersion } from "../extensions/build-info.js"
 import { readE2eSeam } from "../extensions/e2e-seam.js"
 import { getOrgPolicyStatus } from "../org-policy.js"
@@ -10,6 +11,7 @@ import { SENTRY_DSN } from "./dsn.js"
 import { createReportingGate } from "./gate.js"
 import { cleanClientName, cleanSystemFacts, type RunMode, type SystemFacts } from "./record.js"
 import { disableReporting, initReporting } from "./report.js"
+import { startReportSender } from "./sender.js"
 
 function readSystemFact<K extends keyof SystemFacts>(system: SystemFacts, key: K, read: () => SystemFacts[K]): void {
 	try {
@@ -50,6 +52,7 @@ export function startReporting(options: {
 	version: string
 	clientName: () => string | undefined
 	interactiveMode?: CrashInteractiveModeClass
+	backgroundSender?: boolean
 }): void {
 	try {
 		installCrashHooks({ interactiveMode: options.interactiveMode })
@@ -81,6 +84,9 @@ export function startReporting(options: {
 			runCountsDir: join(process.env.KIMCHI_CODING_AGENT_DIR ?? defaultAgentDir(), "report-runs"),
 			release: options.version,
 			channel,
+			...(options.backgroundSender === false
+				? {}
+				: { startSender: () => void startReportSender({ apiKey: getEnvironmentApiKey() }) }),
 			loadDestination: async (canSend) => {
 				const { createSentryDestination } = await import("./sentry.js")
 				return createSentryDestination({

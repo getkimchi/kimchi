@@ -258,6 +258,7 @@ import { injectOllamaProvider, readOllamaModelMetadata, resolveOllamaHost } from
 import { syncPiAuth } from "./pi-auth.js"
 import { type CrashInteractiveModeClass, startupFailureClass } from "./reporting/crash-hooks.js"
 import { flushReporting, markSessionRun, reportProblem, sendWaitingReports } from "./reporting/report.js"
+import { REPORT_SENDER_ARG } from "./reporting/sender.js"
 import { startReporting } from "./reporting/start.js"
 import resourcesExtension from "./resources/extension.js"
 import {
@@ -339,6 +340,10 @@ const originalArgs = process.argv.slice(2)
 // runs inside an explicit async main.
 async function cliMain(): Promise<void> {
 	installAgentDirCredentials()
+	// The background report sender is started by a crashing process (see
+	// src/reporting/sender.ts). It must never outlive this bound.
+	const reportSenderRun = originalArgs[0] === REPORT_SENDER_ARG
+	if (reportSenderRun) setTimeout(() => process.exit(0), 30_000).unref()
 	// The memory capture worker runs as a detached child of an exiting session.
 	// In compiled binaries process.execPath is the kimchi binary itself, so the
 	// worker is routed as a subcommand here (capture.ts takes the bun-script
@@ -528,7 +533,7 @@ async function cliMain(): Promise<void> {
 		// Local help/version still observes reporting policy without renewing an SSO grant.
 		const firstArg = originalArgs[0]
 		const localHelpOrVersion = firstArg === "version" || (helpOrVersion && firstArg?.startsWith("-"))
-		const policyPreflight = await orgPolicyLifecycle.startup({ renewOAuth: !localHelpOrVersion })
+		const policyPreflight = await orgPolicyLifecycle.startup({ renewOAuth: !localHelpOrVersion && !reportSenderRun })
 		const cliMode = getCliModeArg(originalArgs)
 		startReporting({
 			runMode: IS_ACP_MODE
@@ -541,7 +546,13 @@ async function cliMain(): Promise<void> {
 			version: getDetectedVersion(),
 			clientName: () => getAcpClientInfo()?.name,
 			interactiveMode: InteractiveMode as unknown as CrashInteractiveModeClass,
+			backgroundSender: !reportSenderRun,
 		})
+		if (reportSenderRun) {
+			// Reports only: run counts keep their own schedule in session runs.
+			await sendWaitingReports(15_000, { runCounts: false })
+			process.exit(0)
+		}
 		// --- Telemetry ---
 		// The org usage-reporting policy clamp applies at this single construction
 		// site: every telemetry consumer below (pre-session events, session
