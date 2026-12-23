@@ -13,7 +13,7 @@ import {
 	reportBridgeRefresh,
 	smokeTestBinary,
 } from "./install.js"
-import { resolveExecutablePath } from "./paths.js"
+import { backupDir, resolveExecutablePath } from "./paths.js"
 import { isStale, isUpdateCheckDisabled, loadRepoState, saveRepoState } from "./state.js"
 
 export interface CheckResult {
@@ -217,6 +217,24 @@ export interface UpdateOptions {
 }
 
 /**
+ * Remove the backups dir left by pre-1.67 updaters (~/.cache/kimchi/backups/).
+ * Those updaters copied the current binary aside on every install attempt and
+ * only removed the copies after a successful install — so a machine whose
+ * updates kept failing collected one full binary copy per attempt. No backups
+ * are created anymore (#2007); removing the dir at the start of every update
+ * attempt, success or failure, makes sure the stale copies are gone even when
+ * updates never stop failing. Best-effort: a removal failure (e.g. a
+ * read-only cache) must not fail the update.
+ */
+export function removeLegacyBackups(): void {
+	try {
+		rmSync(backupDir(), { recursive: true, force: true })
+	} catch {
+		// Best-effort cleanup of an obsolete dir must not fail the update.
+	}
+}
+
+/**
  * Download → verify checksum → extract → smoke-test → atomic install.
  * Throws on any step's failure with the original error wrapped in context.
  *
@@ -231,6 +249,10 @@ export interface UpdateOptions {
  * binary can delete it because we're no longer it).
  */
 export async function applyUpdate(opts: UpdateOptions): Promise<UpdateResult> {
+	// Before anything that can fail: dispose of backups left by pre-1.67
+	// updaters, regardless of how this attempt ends (see removeLegacyBackups).
+	removeLegacyBackups()
+
 	const repo = opts.repo ?? KIMCHI_REPO
 	const client = opts.client ?? new GitHubClient({ signal: opts.signal })
 	const targetPath = opts.executablePath ?? resolveExecutablePath()
