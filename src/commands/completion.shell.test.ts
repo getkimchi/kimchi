@@ -130,14 +130,18 @@ printf '%s\\n' "\${COMPREPLY[@]}"`,
 
 	describe("zsh", () => {
 		it("parses as a valid zsh completion script", async () => {
+			const zsh = shellBinary("zsh")
+			if (!zsh) return // zsh is not installed on this host — nothing to assert
 			const path = await writeScript("zsh")
 			// -n parses the file without running it; a syntax error exits non-zero.
-			expect(() => run("zsh", `zsh -n ${JSON.stringify(path)}`)).not.toThrow()
+			expect(() => run(zsh, `zsh -n ${JSON.stringify(path)}`)).not.toThrow()
 		})
 
 		it("defines the _kimchi completion function", async () => {
+			const zsh = shellBinary("zsh")
+			if (!zsh) return // zsh is not installed on this host — nothing to assert
 			const path = await writeScript("zsh")
-			const out = run("zsh", `source ${JSON.stringify(path)}\nwhence -w _kimchi`)
+			const out = run(zsh, `source ${JSON.stringify(path)}\nwhence -w _kimchi`)
 			expect(out).toContain("_kimchi")
 		})
 
@@ -146,9 +150,11 @@ printf '%s\\n' "\${COMPREPLY[@]}"`,
 		// only surfaces when the function is called. Drive the function and
 		// assert the candidates it offers.
 		it("offers the subcommand list when invoked", async () => {
+			const zsh = shellBinary("zsh")
+			if (!zsh) return // zsh is not installed on this host — nothing to assert
 			const path = await writeScript("zsh")
 			const out = run(
-				"zsh",
+				zsh,
 				`source ${JSON.stringify(path)}
 words=(kimchi "")
 CURRENT=2

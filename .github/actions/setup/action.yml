@@ -1,5 +1,5 @@
 name: Setup
-description: Enable corepack, set up Node.js 22, install dependencies, and optionally install Bun, Go, ripgrep/fd and Playwright
+description: Enable corepack, set up Node.js 22, install dependencies, and optionally install Bun, Go, ripgrep/fd, extra shells and Playwright
 
 inputs:
   bun:
@@ -12,6 +12,10 @@ inputs:
     default: "false"
   search-tools:
     description: "Put pinned ripgrep and fd binaries on PATH (Linux only)"
+    required: false
+    default: "false"
+  shells:
+    description: "Install extra shells (zsh, fish) for shell-completion tests (Linux only)"
     required: false
     default: "false"
   playwright:
@@ -53,6 +57,19 @@ runs:
       with:
         go-version-file: tools/proxy-helper/go.mod
         cache-dependency-path: tools/proxy-helper/go.sum
+
+    # The shell-completion tests drive the generated scripts in the shells they
+    # target. GitHub's ubuntu runners ship bash but not zsh or fish, so those
+    # tests would silently skip there — install them so the scripts are
+    # exercised by CI rather than only on developer machines.
+    - name: Install extra shells
+      if: inputs.shells == 'true'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install --yes --no-install-recommends zsh fish
+        zsh --version
+        fish --version
 
     - name: Enable corepack
       shell: bash
