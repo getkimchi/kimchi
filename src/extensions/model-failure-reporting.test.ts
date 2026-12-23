@@ -237,7 +237,7 @@ describe("model failure reporting", () => {
 
 		expect(sent).toHaveLength(1)
 		expect(sent[0]).toMatchObject({
-			reason: "invalid_request_payload",
+			reason: "request_validation_failed",
 			class: "issue",
 			values: { retryable: false },
 		})
@@ -254,7 +254,7 @@ describe("model failure reporting", () => {
 		await subject.settled()
 		await flushReporting()
 
-		expect(sent[0]).toMatchObject({ reason: "invalid_request_payload", class: "issue" })
+		expect(sent[0]).toMatchObject({ reason: "request_validation_failed", class: "issue" })
 	})
 
 	it("accepts a singular validation heading, other preamble text, and bracketed body locations", async () => {
@@ -268,7 +268,7 @@ describe("model failure reporting", () => {
 		await flushReporting()
 
 		expect(sent[0]).toMatchObject({
-			reason: "invalid_request_payload",
+			reason: "request_validation_failed",
 			class: "issue",
 			values: { retryable: false },
 		})
@@ -284,7 +284,7 @@ describe("model failure reporting", () => {
 		await subject.settled()
 		await flushReporting()
 
-		expect(sent[0]).toMatchObject({ reason: "invalid_request_payload", class: "handled" })
+		expect(sent[0]).toMatchObject({ reason: "request_validation_failed", class: "handled" })
 	})
 
 	it.each([
@@ -299,15 +299,24 @@ describe("model failure reporting", () => {
 		expect(sent[0]).toMatchObject({ reason: "unclassified", class: "handled" })
 	})
 
-	it("gives the validation shape precedence over another shared-classifier reason", async () => {
+	it("keeps invalid_request_payload specific to the shared empty-tools reason", async () => {
 		const subject = harness()
-		await subject.messageEnd(
-			"2 validation errors: context length\n {'type': 'literal_error', 'loc': ('body', 'reasoning_effort')}",
-		)
+		await subject.messageEnd("tools must not be an empty array")
 		await subject.settled()
 		await flushReporting()
 
 		expect(sent[0]).toMatchObject({ reason: "invalid_request_payload", class: "issue" })
+	})
+
+	it("gives the validation shape precedence over the shared empty-tools reason", async () => {
+		const subject = harness()
+		await subject.messageEnd(
+			"2 validation errors: tools must not be an empty array\n {'type': 'literal_error', 'loc': ('body', 'reasoning_effort')}",
+		)
+		await subject.settled()
+		await flushReporting()
+
+		expect(sent[0]).toMatchObject({ reason: "request_validation_failed", class: "issue" })
 	})
 
 	it("omits custom provider and model names from repeat summaries", async () => {
@@ -367,9 +376,11 @@ describe("model failure reporting", () => {
 		await expect(subject.shutdown(hostile)).resolves.toBeUndefined()
 	})
 
-	it("marks only own bad requests as issues and every custom-provider failure as handled", () => {
+	it("classifies own request errors as issues and third-party failures as handled", () => {
 		expect(modelFailureClass("bad_request", false)).toBe("issue")
 		expect(modelFailureClass("invalid_request_payload", false)).toBe("issue")
+		expect(modelFailureClass("request_validation_failed", false)).toBe("issue")
+		expect(modelFailureClass("request_validation_failed", true)).toBe("handled")
 		expect(modelFailureClass("provider_5xx", false)).toBe("handled")
 		expect(modelFailureClass("bad_request", true)).toBe("handled")
 	})

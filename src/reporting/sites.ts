@@ -38,6 +38,7 @@ export const SITES = {
 			"content_filter",
 			"context_window_exceeded",
 			"invalid_request_payload",
+			"request_validation_failed",
 			"model_retired",
 			"platform_key_unavailable",
 			"credits_exhausted",
