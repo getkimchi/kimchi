@@ -133,6 +133,7 @@ import { applyInteractiveWorkingIndicatorPatch } from "./extensions/interactive-
 import kimchiHooksAdapter from "./extensions/kimchi-hooks/index.js"
 import kimchiMinimalTintsExtension from "./extensions/kimchi-minimal-tints.js"
 import languageCommandExtension from "./extensions/language-command.js"
+import languageDriftExtension from "./extensions/language-drift/index.js"
 import llmResponseLogExtension from "./extensions/llm-response-log.js"
 import codexCorrelationExtension from "./extensions/login/codex-correlation-extension.js"
 import { installKimchiOAuth } from "./extensions/login/flow.js"
@@ -1215,6 +1216,7 @@ async function cliMain(): Promise<void> {
 				traceIdExtension,
 				contextAssemblyExtension,
 				cacheSummaryExtension,
+				languageDriftExtension,
 				prReportingPolicyStartupExtension,
 				...policyManagedExtensionFactories([
 					{ id: COST_PER_PR_RESOURCE_ID, factory: createWorkAttributionExtension() },

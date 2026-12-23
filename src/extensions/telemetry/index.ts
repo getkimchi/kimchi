@@ -19,6 +19,7 @@ import {
 	type FermentV2LifecyclePayload,
 } from "../ferment-v2/domain-events.js"
 import { FERMENT_V3_TELEMETRY_CHANNEL, type FermentRunTelemetryEvent } from "../ferment-v3/telemetry.js"
+import { LANGUAGE_DRIFT_EVENTS } from "../language-drift/events.js"
 import {
 	LOOP_GUARD_EVENTS,
 	type LoopGuardSubagentAbortPayload,
@@ -33,6 +34,7 @@ import { STEER_EVENTS } from "../steer-events.js"
 import { WORK_COLLAPSE_EVENTS } from "../work-collapse/events.js"
 import type { TelemetryFermentV2Context } from "./ferment-v2-context.js"
 import { handleCollapseWorkSettingChanged } from "./handlers/collapse-work.js"
+import { handleLanguageDriftDetected } from "./handlers/language-drift.js"
 import { handleMemoryTelemetry } from "./handlers/memory.js"
 import { handleAgentEnd, handleBeforeAgentStart, handleMessageEnd, handleMessageStart } from "./handlers/messages.js"
 import { handleClassifierCallCompleted, handleToolDecision } from "./handlers/permissions.js"
@@ -501,6 +503,11 @@ function onSteerAborted(ctx: TelemetryContext, raw: unknown): void {
 	handleSteerAborted(ctx, raw)
 }
 
+function onLanguageDriftDetected(ctx: TelemetryContext, raw: unknown): void {
+	if (!isCtxEnabled(ctx)) return
+	handleLanguageDriftDetected(ctx, raw)
+}
+
 // ---------------------------------------------------------------------------
 // Permission domain event handlers (subscribed via pi.events)
 // ---------------------------------------------------------------------------
@@ -648,6 +655,7 @@ export default function telemetryExtension(config: TelemetryConfig) {
 		pi.events.on(STEER_EVENTS.FIRED, (raw) => onSteerFired(telemetryCtx, raw))
 		pi.events.on(STEER_EVENTS.OUTCOME, (raw) => onSteerOutcome(telemetryCtx, raw))
 		pi.events.on(STEER_EVENTS.ABORTED, (raw) => onSteerAborted(telemetryCtx, raw))
+		pi.events.on(LANGUAGE_DRIFT_EVENTS.DETECTED, (raw) => onLanguageDriftDetected(telemetryCtx, raw))
 
 		// Subscribe to PII-redaction domain events. Redaction hooks publish
 		// per-entity redaction facts; telemetry forwards them through the

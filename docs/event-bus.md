@@ -169,3 +169,15 @@ Unlike steer/loop-guard payloads, no `interactive` flag is emitted: the redactio
 Kill switch: `KIMCHI_DISABLE_REDACTION_EVENTS=1`.
 
 **Consumers:** `telemetry/index.ts` (forwards as `pii_redaction.redacted` / `pii_redaction.session_affected` / `pii_redaction.engine_degraded` OTLP records; `session_affected` fires once per session on the first redaction).
+
+---
+
+## 9. Language Drift Events
+
+**Source:** `src/extensions/language-drift/events.ts`
+
+| Channel | Payload type | When |
+|---|---|---|
+| `language_drift:detected` | `LanguageDriftDetectedPayload` | A finished assistant message of the main session is classified as an unwanted Chinese reply (`drift` or `unsure`) |
+
+Payloads carry `outcome`, `han_letters`, `user_script`, `pinned`, `after_tool_result`, `thinking_level`, optional `routed_model`, `is_subagent` and `interactive` — closed vocabularies, counts, a model id and flags, never text or the pinned value. The telemetry extension subscribes and forwards the allowlisted fields as a `language_drift.detected` record.
