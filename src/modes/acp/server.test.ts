@@ -14264,13 +14264,13 @@ describe("setSessionConfigOption", () => {
 					toolName: "set_model",
 					args: { model: "test/other" },
 				})
-				fake.model = other
-				fake.emit({ type: "thinking_level_changed", level: "high" })
 			}
 
 			await expect(
 				agent.prompt({ sessionId: fake.sessionId, prompt: [{ type: "text", text: "Switch models" }] }),
 			).resolves.toMatchObject({ stopReason: "end_turn" })
+			fake.model = other
+			fake.emit({ type: "thinking_level_changed", level: "high" })
 			const beforeLateFinish = updates.length
 			fake.emit({
 				type: "tool_execution_end",

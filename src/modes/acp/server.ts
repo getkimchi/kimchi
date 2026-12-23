@@ -4274,7 +4274,6 @@ export class KimchiAcpAgent {
 		releasePreparedOAuthCredential(loginAuthPath(this.agentDir), entry.session.modelRuntime)
 		releaseTurnArtifactSnapshots(turn)
 		entry.turn = undefined
-		this.modelThinkingSwitches.delete(entry)
 		// Non-end_turn terminal outcomes (cancelled, refusal, …) never produce a
 		// rated settled response — clear the rating window armed at settle time.
 		// An end_turn settle keeps it: that is exactly when ratings are valid.
@@ -4341,7 +4340,6 @@ export class KimchiAcpAgent {
 		clearRatingWindow(entry.session.sessionId)
 		releaseTurnArtifactSnapshots(turn)
 		entry.turn = undefined
-		this.modelThinkingSwitches.delete(entry)
 		turn.reject(err)
 	}
 }
