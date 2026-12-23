@@ -11,16 +11,20 @@
  *   a wrongly accepted one hides a drift.
  */
 
+import { parseSkillBlock } from "@earendil-works/pi-coding-agent"
+import { SKILL_INVOKE_PREFIX } from "../skills-manager/skill-triggers.js"
+
 /** Drop what is not prose: fenced code (closed or not), inline code and URLs. */
 export function stripNonProse(text: string): string {
 	return text
 		.replace(/```[\s\S]*?(?:```|$)/g, " ")
+		.replace(/~~~[\s\S]*?(?:~~~|$)/g, " ")
 		.replace(/`[^`\n]*`/g, " ")
 		.replace(/https?:\/\/\S+/g, " ")
 }
 
 const HAN = /\p{Script=Han}/gu
-const HAN_RUN = /\p{Script=Han}+/gu
+export const HAN_RUN = /\p{Script=Han}+/gu
 const KANA = /[\p{Script=Hiragana}\p{Script=Katakana}]/gu
 const LETTERS = /\p{L}/gu
 const LATIN = /\p{Script=Latin}/gu
@@ -47,9 +51,12 @@ const MIN_USER_LATIN_RUN = 4
 const MIN_MIXED_LATIN_RUN = 3
 /** One kana letter may be incidental; two establish Japanese user text. */
 const MIN_USER_KANA_LETTERS = 2
+/** A long Han-only message after Japanese text is ambiguous between Japanese and Chinese. */
+const MIN_AMBIGUOUS_HAN_LETTERS = 12
 
 export type DriftOutcome = "ok" | "drift" | "unsure"
-export type UserScript = "latin" | "han" | "kana" | "hangul" | "cyrillic" | "other" | "none"
+export const USER_SCRIPTS = ["latin", "han", "kana", "hangul", "cyrillic", "other", "none"] as const
+export type UserScript = (typeof USER_SCRIPTS)[number]
 
 export interface DriftCheckInput {
 	/** Text of every user message of the branch, oldest first. */
@@ -126,13 +133,24 @@ function longestLatinRun(text: string): number {
 	return longest
 }
 
+/** The part of a user message that shows which language the user writes in. */
+function typedText(raw: string): string {
+	const text = raw.replaceAll("\r\n", "\n")
+	const skill = parseSkillBlock(text)
+	if (skill) return skill.userMessage ?? ""
+	if (!text.startsWith(SKILL_INVOKE_PREFIX)) return raw
+	// Non-Chinese text after this command shape cannot be distinguished from the skill body.
+	const last = text.split(/\n\s*\n/).at(-1) ?? ""
+	return /\p{Script=Han}/u.test(last) ? last : ""
+}
+
 type UserState = "none" | "chinese" | "mixed" | "other"
 
 function userState(userTexts: readonly string[]): UserState {
 	let state: UserState = "none"
 	let hasKana = false
 	for (const raw of userTexts) {
-		const text = stripNonProse(raw)
+		const text = stripNonProse(typedText(raw))
 		const han = count(text, HAN)
 		const kana = count(text, KANA)
 		if (kana >= MIN_USER_KANA_LETTERS) hasKana = true
@@ -147,6 +165,10 @@ function userState(userTexts: readonly string[]): UserState {
 			continue
 		}
 		if (han >= MIN_USER_HAN_LETTERS && !hasKana && other >= MIN_USER_OTHER_LETTERS) {
+			state = "mixed"
+			continue
+		}
+		if (hasKana && kana === 0 && han >= MIN_AMBIGUOUS_HAN_LETTERS && other < MIN_USER_OTHER_LETTERS) {
 			state = "mixed"
 			continue
 		}
@@ -177,10 +199,10 @@ export function isChinesePin(pin: string): boolean {
 
 const CHINESE_NAME = /\b(?:chinese|mandarin|cantonese)\b|中国語|中文|중국어/i
 const REQUEST_FOR_CHINESE =
-	/\b(?:answer|reply|respond|write|explain|speak|say|summari[sz]e|describe|translate|continue|switch)\b[^.!?;,:\n]{0,60}?\b(?:in|into|to|using)\s+(?:simplified\s+|traditional\s+)?(?:chinese|mandarin|cantonese)\b(?=\s*(?:$|[.,;:!?)\n]|(?:please|instead|only|now|from|for|and|so|then|too|as|language)\b))|中国語で|중국어로/i
+	/\b(?:answer|reply|respond|write|explain|speak|say|summari[sz]e|describe|translate|continue|switch)\b[^.!?;,:\n]{0,60}?\b(?:in|into|to|using)\s+(?:simplified\s+|traditional\s+)?(?:chinese|mandarin|cantonese)\b(?=\s*(?:$|[.,;:!?)\n]|(?:please|instead|only|now|from|for|and|so|then|too|as|language)\b))|中国語で|중국어로|(?<!不要|别|別|不)用(?:简体|簡體|繁体|繁體)?中文|\buse\s+(?:simplified\s+|traditional\s+)?chinese\b(?=\s*(?:$|[.,;:!?)\n]|(?:please|instead|only|now|from|for|and)\b))/i
 const REQUEST_FOR_OTHER_LANGUAGE =
 	/\b(?:in|into|to|using)\s+(?:english|french|german|spanish|portuguese|italian|dutch|polish|russian|ukrainian|turkish|japanese|korean)\b/i
-const TRANSLATION_REQUEST = /\b(?:translat\w*|locali[sz]\w*|i18n|l10n)\b|翻訳|翻译|번역/i
+const TRANSLATION_REQUEST = /\btranslat\w*\b|翻訳|翻译|번역/i
 const NEGATION = /\b(?:not|never|no|stop|without|avoid|why)\b|n['’]t\b|\binstead of\b|\brather than\b/i
 const CHINESE_TRANSLATION_TARGET =
 	/\b(?:in|into|to)\s+(?:simplified\s+|traditional\s+)?(?:chinese|mandarin|cantonese)\b/i
@@ -212,7 +234,7 @@ function latestMessageMentionsChinese(userTexts: readonly string[], requestWindo
 }
 
 function inferUserScript(userTexts: readonly string[]): UserScript {
-	const text = userTexts.findLast((raw) => count(stripNonProse(raw), LETTERS) >= MIN_USER_SCRIPT_LETTERS)
+	const text = userTexts.map(typedText).findLast((raw) => count(stripNonProse(raw), LETTERS) >= MIN_USER_SCRIPT_LETTERS)
 	if (text === undefined) return "none"
 	const stripped = stripNonProse(text)
 	const counts = {
@@ -253,14 +275,16 @@ export function checkReplyLanguage(input: DriftCheckInput): DriftCheckResult {
 	if (input.pinnedLanguage !== undefined && isChinesePin(input.pinnedLanguage)) return result("ok")
 
 	const latest = input.userTexts.at(-1) ?? ""
+	const latestIndex = input.userTexts.length - 1
+	const requestWindow = input.firstDriftUserCount ?? input.userTexts.length
+	const chineseTranslationTarget = hasNonNegatedMatch(latest, CHINESE_TRANSLATION_TARGET)
 	if (
-		TRANSLATION_REQUEST.test(latest) &&
-		!(REQUEST_FOR_OTHER_LANGUAGE.test(latest) && !hasNonNegatedMatch(latest, CHINESE_TRANSLATION_TARGET))
+		hasNonNegatedMatch(latest, TRANSLATION_REQUEST) &&
+		(chineseTranslationTarget || (!REQUEST_FOR_OTHER_LANGUAGE.test(latest) && latestIndex < requestWindow))
 	) {
 		return result("ok")
 	}
 
-	const requestWindow = input.firstDriftUserCount ?? input.userTexts.length
 	let standingRequest = false
 	for (let index = 0; index < Math.min(requestWindow, input.userTexts.length); index += 1) {
 		const text = input.userTexts[index] ?? ""

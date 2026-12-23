@@ -1,4 +1,4 @@
-import type { MessageEndEvent, SessionEntry } from "@earendil-works/pi-coding-agent"
+import { type MessageEndEvent, type SessionEntry, sessionEntryToContextMessages } from "@earendil-works/pi-coding-agent"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import * as config from "../../config.js"
 import { createContext } from "../__mocks__/context.js"
@@ -14,8 +14,15 @@ import {
 } from "./events.js"
 import languageDriftExtension from "./index.js"
 
+vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@earendil-works/pi-coding-agent")>()
+	return { ...actual, sessionEntryToContextMessages: vi.fn() }
+})
+
 const ENGLISH_REQUEST = "Please review this function and explain how it handles configuration errors."
 const CHINESE_SAMPLE = "这个函数先读取配置文件，再检查每个字段，最后返回已经验证的运行参数。"
+const CHINESE_REQUEST = "请检查这个函数如何处理配置文件中的错误，并用中文解释每一个验证步骤。"
+const EVICTED_TEXT = '[kimchi-ext:log]{"file":"session.jsonl","offset":0,"length":100}'
 const KOREAN_SAMPLE = "이 함수는 설정 파일을 읽고 각 항목을 확인한 다음 검증된 실행 설정을 반환합니다."
 
 type MessageSessionEntry = Extract<SessionEntry, { type: "message" }>
@@ -49,6 +56,14 @@ function toolResultMessage(text: string): ToolResultMessage {
 
 function toolResultEntry(text = "ok"): MessageSessionEntry {
 	return messageEntry(toolResultMessage(text), "tool-result-1")
+}
+
+function evictedUserEntry(id = "evicted-user-1"): MessageSessionEntry {
+	return messageEntry({ ...userMessage(""), content: [{ type: "text", text: EVICTED_TEXT }] }, id)
+}
+
+function evictedToolResultEntry(): MessageSessionEntry {
+	return messageEntry(toolResultMessage(EVICTED_TEXT), "evicted-tool-1")
 }
 
 function bashExecutionEntry(text: string, excludeFromContext = false): MessageSessionEntry {
@@ -136,12 +151,15 @@ function messageEnd(message: AgentMessage): MessageEndEvent {
 	return { type: "message_end", message }
 }
 
-function assistantMessageEnd(content: AssistantMessage["content"]): MessageEndEvent {
-	return messageEnd(createAssistantEntry(content).message)
+function assistantMessageEnd(
+	content: AssistantMessage["content"],
+	stopReason: AssistantMessage["stopReason"] = "stop",
+): MessageEndEvent {
+	return messageEnd(createAssistantEntry(content, { stopReason }).message)
 }
 
-function driftMessageEnd(): MessageEndEvent {
-	return assistantMessageEnd([{ type: "text", text: CHINESE_SAMPLE }])
+function driftMessageEnd(stopReason: AssistantMessage["stopReason"] = "stop"): MessageEndEvent {
+	return assistantMessageEnd([{ type: "text", text: CHINESE_SAMPLE }], stopReason)
 }
 
 function quotedPassageMessageEnd(): MessageEndEvent {
@@ -167,6 +185,7 @@ function expectNothingRecorded(harness: ReturnType<typeof createHarness>): void 
 
 afterEach(() => {
 	vi.restoreAllMocks()
+	vi.mocked(sessionEntryToContextMessages).mockReset()
 })
 
 describe("languageDriftExtension", () => {
@@ -210,6 +229,23 @@ describe("languageDriftExtension", () => {
 			LANGUAGE_DRIFT_EVENTS.DETECTED,
 			expect.objectContaining({ outcome: "unsure" }),
 		)
+	})
+
+	it.each(["aborted", "error"] as const)("does not record a %s partial reply", async (stopReason) => {
+		const harness = createHarness([userEntry(ENGLISH_REQUEST)])
+
+		await harness.onMessageEnd(driftMessageEnd(stopReason), harness.ctx)
+
+		expectNothingRecorded(harness)
+	})
+
+	it.each(["stop", "length", "toolUse"] as const)("records a Chinese reply with stop reason %s", async (stopReason) => {
+		const harness = createHarness([userEntry(ENGLISH_REQUEST)])
+
+		await harness.onMessageEnd(driftMessageEnd(stopReason), harness.ctx)
+
+		expect(harness.appendEntry).toHaveBeenCalledOnce()
+		expect(harness.emitEvent).toHaveBeenCalledOnce()
 	})
 
 	it("does nothing for a clean reply", async () => {
@@ -265,6 +301,61 @@ describe("languageDriftExtension", () => {
 			LANGUAGE_DRIFT_EVENTS.DETECTED,
 			expect.objectContaining({ after_tool_result: true }),
 		)
+	})
+
+	it("reads an evicted Chinese user message back from the session log", async () => {
+		vi.mocked(sessionEntryToContextMessages).mockReturnValue([userMessage(CHINESE_REQUEST)])
+		const harness = createHarness([evictedUserEntry()])
+
+		await harness.onMessageEnd(driftMessageEnd(), harness.ctx)
+
+		expectNothingRecorded(harness)
+	})
+
+	it("reads an evicted Chinese tool result back from the session log", async () => {
+		vi.mocked(sessionEntryToContextMessages).mockReturnValue([toolResultMessage(CHINESE_SAMPLE)])
+		const harness = createHarness([userEntry(ENGLISH_REQUEST), evictedToolResultEntry()])
+
+		await harness.onMessageEnd(driftMessageEnd(), harness.ctx)
+
+		expectNothingRecorded(harness)
+	})
+
+	it("does not treat an unreadable evicted user marker as an English message", async () => {
+		vi.mocked(sessionEntryToContextMessages).mockReturnValue([userMessage(EVICTED_TEXT)])
+		const harness = createHarness([userEntry(CHINESE_REQUEST), evictedUserEntry()])
+
+		await harness.onMessageEnd(driftMessageEnd(), harness.ctx)
+
+		expectNothingRecorded(harness)
+	})
+
+	it("digests each entry only once across consecutive replies", async () => {
+		vi.mocked(sessionEntryToContextMessages).mockReturnValue([userMessage(CHINESE_REQUEST)])
+		const harness = createHarness([evictedUserEntry()])
+
+		await harness.onMessageEnd(driftMessageEnd(), harness.ctx)
+		await harness.onMessageEnd(driftMessageEnd(), harness.ctx)
+
+		expect(sessionEntryToContextMessages).toHaveBeenCalledOnce()
+		expectNothingRecorded(harness)
+	})
+
+	it("digests a reused entry id afresh after session_start", async () => {
+		const branch = [evictedUserEntry()]
+		const harness = createHarness(branch)
+		vi.mocked(sessionEntryToContextMessages).mockReturnValueOnce([userMessage(CHINESE_REQUEST)])
+		await harness.onMessageEnd(driftMessageEnd(), harness.ctx)
+		expectNothingRecorded(harness)
+
+		branch[0] = evictedUserEntry()
+		vi.mocked(sessionEntryToContextMessages).mockReturnValueOnce([userMessage(ENGLISH_REQUEST)])
+		await harness.getHandler("session_start")({}, harness.ctx)
+		await harness.onMessageEnd(driftMessageEnd(), harness.ctx)
+
+		expect(sessionEntryToContextMessages).toHaveBeenCalledTimes(2)
+		expect(harness.appendEntry).toHaveBeenCalledOnce()
+		expect(harness.emitEvent).toHaveBeenCalledOnce()
 	})
 
 	it("ignores Chinese repeated verbatim from a tool result", async () => {
@@ -366,6 +457,24 @@ describe("languageDriftExtension", () => {
 		expectNothingRecorded(harness)
 	})
 
+	it("does not read the session branch when Chinese is pinned", async () => {
+		vi.spyOn(config, "loadConfig").mockReturnValue({
+			apiKey: "",
+			language: "中文",
+		} as ReturnType<typeof config.loadConfig>)
+		const getBranch = vi.fn(() => [userEntry(ENGLISH_REQUEST)])
+		const harness = createExtensionApi()
+		languageDriftExtension(harness.api)
+		const ctx = createContext({ sessionManager: { getBranch } })
+		await harness.getHandler("before_agent_start")({}, ctx)
+
+		await harness.getHandler<MessageEndEvent>("message_end")(driftMessageEnd(), ctx)
+
+		expect(getBranch).not.toHaveBeenCalled()
+		expect(harness.appendEntry).not.toHaveBeenCalled()
+		expect(harness.emitEvent).not.toHaveBeenCalled()
+	})
+
 	it("uses the pinned language read at run start", async () => {
 		const loadConfig = vi
 			.spyOn(config, "loadConfig")
@@ -396,6 +505,8 @@ describe("languageDriftExtension", () => {
 
 		await harness.onMessageEnd(event, harness.ctx)
 
+		const [entry] = harness.getAppendedEntries<LanguageDriftEntry>(LANGUAGE_DRIFT_ENTRY_TYPE)
+		expect(entry.routedModel).toBe("provider/routed-v1")
 		const payload = harness.emitEvent.mock.calls[0]?.[1] as LanguageDriftDetectedPayload
 		expect(payload.routed_model).toBe("provider/routed-v1")
 	})
@@ -408,6 +519,8 @@ describe("languageDriftExtension", () => {
 
 		await harness.onMessageEnd(event, harness.ctx)
 
+		const [entry] = harness.getAppendedEntries<LanguageDriftEntry>(LANGUAGE_DRIFT_ENTRY_TYPE)
+		expect("routedModel" in entry).toBe(false)
 		const payload = harness.emitEvent.mock.calls[0]?.[1] as LanguageDriftDetectedPayload
 		expect("routed_model" in payload).toBe(false)
 	})

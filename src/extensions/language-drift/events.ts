@@ -29,6 +29,8 @@ export interface LanguageDriftEntry {
 	pinned: boolean
 	afterToolResult: boolean
 	thinkingLevel: string
+	/** The concrete model selected by routing, when it differs from the requested model. */
+	routedModel?: string
 }
 
 export interface LanguageDriftDetectedPayload {

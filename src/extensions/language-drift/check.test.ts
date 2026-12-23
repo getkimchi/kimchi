@@ -8,6 +8,9 @@ const KOREAN_SAMPLE = "이 함수는 설정 파일을 읽고 각 항목을 확�
 const KANJI_ONLY_MESSAGE = "設定文書読込仕様確認"
 const CHINESE_REQUEST = "请检查这个函数读取配置文件的方式，并说明所有错误处理步骤。"
 const POEM = "月照寒江秋水静，风吹古渡晚钟凉。孤身远望千山外，一纸乡书寄远方。"
+const BODY = "Review the current changes and report every correctness bug you find."
+const TUI_SKILL = `<skill name="check" location="/s/check/SKILL.md">\nReferences are relative to /s/check.\n\n${BODY}\n</skill>`
+const ACP_SKILL = `Invoking skill: check\nSkill directory: /s/check\nReferences are relative to /s/check.\n\n${BODY}`
 
 interface CheckCase {
 	name: string
@@ -269,6 +272,106 @@ describe("checkReplyLanguage", () => {
 	})
 })
 
+describe("skill text is not the user's own writing", () => {
+	it.each([
+		["TUI", TUI_SKILL],
+		["ACP", ACP_SKILL],
+	])("%s: a Chinese user can run a skill", (_surface, skill) => {
+		const outcome = (userTexts: string[]) =>
+			checkReplyLanguage({ userTexts, readText: "", reply: CHINESE_SAMPLE }).outcome
+
+		expect(outcome([CHINESE_REQUEST, skill])).toBe("ok")
+		expect(
+			checkReplyLanguage({ userTexts: [CHINESE_REQUEST, skill], readText: "", reply: CHINESE_SAMPLE }).userScript,
+		).toBe("han")
+		expect(outcome([`${skill}\n\n${CHINESE_REQUEST}`])).toBe("ok")
+		expect(outcome(["Please review this function", skill])).toBe("drift")
+	})
+})
+
+describe("requests for Chinese", () => {
+	it.each([
+		["请用中文回答", "ok"],
+		["請用繁體中文回答", "ok"],
+		["Please use Chinese from now on", "ok"],
+		["不要用中文回答", "drift"],
+		["Please do not use Chinese", "drift"],
+	])("%s gives %s", (request, expected) => {
+		expect(
+			checkReplyLanguage({
+				userTexts: [request, "Now run the full test suite again"],
+				readText: "",
+				reply: CHINESE_SAMPLE,
+			}).outcome,
+		).toBe(expected)
+	})
+})
+
+describe("translation requests", () => {
+	it("does not exempt a negated translation into Chinese", () => {
+		expect(
+			checkReplyLanguage({
+				userTexts: ["Do not translate the response into Chinese; explain the function as usual."],
+				readText: "",
+				reply: CHINESE_SAMPLE,
+			}).outcome,
+		).toBe("drift")
+	})
+
+	it("does not treat an i18n coding topic as a translation request", () => {
+		expect(
+			checkReplyLanguage({
+				userTexts: ["Fix the i18n locale fallback in this function and explain the change."],
+				readText: "",
+				reply: CHINESE_SAMPLE,
+			}).outcome,
+		).toBe("drift")
+	})
+
+	it("does not extend a targetless translation request beyond the request window", () => {
+		expect(
+			checkReplyLanguage({
+				userTexts: [ENGLISH_REQUEST, "translate the summary for our partner"],
+				readText: "",
+				reply: CHINESE_SAMPLE,
+				firstDriftUserCount: 1,
+			}).outcome,
+		).toBe("drift")
+	})
+
+	it("allows an explicit Chinese translation target after the first drift", () => {
+		expect(
+			checkReplyLanguage({
+				userTexts: [ENGLISH_REQUEST, "translate this paragraph into Chinese"],
+				readText: "",
+				reply: CHINESE_SAMPLE,
+				firstDriftUserCount: 1,
+			}).outcome,
+		).toBe("ok")
+	})
+})
+
+describe("Japanese history followed by Chinese", () => {
+	it.each([
+		[[JAPANESE_SAMPLE, CHINESE_REQUEST], "unsure"],
+		[[CHINESE_REQUEST, JAPANESE_SAMPLE], "drift"],
+	])("users %j give %s", (userTexts, expected) => {
+		expect(checkReplyLanguage({ userTexts, readText: "", reply: CHINESE_SAMPLE }).outcome).toBe(expected)
+	})
+})
+
+describe("tilde-fenced code", () => {
+	it.each(["```", "~~~"])("ignores a Chinese comment in %s-fenced code", (fence) => {
+		expect(
+			checkReplyLanguage({
+				userTexts: [ENGLISH_REQUEST],
+				readText: "",
+				reply: `The configuration path is stable.\n\n${fence}\n// ${CHINESE_SAMPLE}\n${fence}`,
+			}).outcome,
+		).toBe("ok")
+	})
+})
+
 describe("isChinesePin", () => {
 	it.each([
 		"zh",
@@ -302,9 +405,16 @@ describe("countHanLetters", () => {
 
 describe("stripNonProse", () => {
 	it("drops fenced code, inline code and URLs", () => {
-		const result = stripNonProse("a ```code 中文``` b `内联` c https://例.com/x d ```unclosed 中文")
+		const result = stripNonProse(
+			"a ```code 中文``` b `内联` c https://例.com/x e ~~~closed 繁體~~~ f d ```unclosed 中文",
+		)
+		const unclosedTilde = stripNonProse("g ~~~unclosed 漢字")
 
-		for (const removed of ["中文", "内联", "例"]) expect(result).not.toContain(removed)
-		for (const kept of ["a", "b", "c", "d"]) expect(result).toContain(kept)
+		for (const removed of ["中文", "内联", "例", "繁體", "漢字"]) {
+			expect(result).not.toContain(removed)
+			expect(unclosedTilde).not.toContain(removed)
+		}
+		for (const kept of ["a", "b", "c", "d", "e", "f"]) expect(result).toContain(kept)
+		expect(unclosedTilde).toContain("g")
 	})
 })

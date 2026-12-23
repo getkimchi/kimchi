@@ -130,6 +130,10 @@ vi.mock("../../prompt-construction/context-files.js", () => ({
 	loadProjectContextFiles: vi.fn().mockReturnValue([]),
 }))
 
+vi.mock("../../prompt-construction/session-user-loop.js", () => ({
+	hasUserLoop: vi.fn().mockReturnValue(false),
+}))
+
 vi.mock("../../telemetry/index.js", () => ({
 	default: vi.fn().mockReturnValue(() => {}),
 }))
@@ -216,6 +220,12 @@ import { createKimchiMcpAdapterExtension } from "../../mcp/index.js"
 import { createMemoryExtension } from "../../memory/index.js"
 import { buildRoleGuidelinesSection } from "../../orchestration/model-registry/guidelines/guidelines-resolver.js"
 import { loadProjectContextFiles } from "../../prompt-construction/context-files.js"
+import { hasUserLoop } from "../../prompt-construction/session-user-loop.js"
+import {
+	pinnedLanguageSection,
+	SUBAGENT_LANGUAGE_RULE_DISABLE_FLAG,
+	SUBAGENT_LANGUAGE_SECTION,
+} from "../../prompt-construction/system-prompt.js"
 import requestTimingExtension from "../../request-timing.js"
 import { createResponseRecoveryExtension } from "../../response-recovery.js"
 import telemetryExtension from "../../telemetry/index.js"
@@ -244,6 +254,7 @@ const mockGetConfig = vi.mocked(getConfig)
 const mockGetAgentConfig = vi.mocked(getAgentConfig)
 const mockGetToolNamesForType = vi.mocked(getToolNamesForType)
 const mockLoadProjectContextFiles = vi.mocked(loadProjectContextFiles)
+const mockHasUserLoop = vi.mocked(hasUserLoop)
 const mockBuildAgentPrompt = vi.mocked(buildAgentPrompt)
 const mockScanBriefSkills = vi.mocked(scanBriefSkills)
 const mockBuildRoleGuidelinesSection = vi.mocked(buildRoleGuidelinesSection)
@@ -3037,6 +3048,70 @@ describe("resumeAgent — maxDuration enforcement", () => {
 			turnsUsed: 1,
 			maxTurns: 5,
 		})
+	})
+})
+
+describe("runAgent — language prompt", () => {
+	let ctx: ReturnType<typeof makeFakeCtx>
+	let pi: ReturnType<typeof makeFakePi>
+
+	beforeEach(() => {
+		ctx = makeFakeCtx()
+		pi = makeFakePi()
+		mockCreateAgentSession.mockReset()
+		mockBuildAgentPrompt.mockReset()
+		mockBuildAgentPrompt.mockReturnValue("System prompt text")
+		mockGetConfig.mockReturnValue(makeTypeConfig({ extensions: false, skills: false }))
+		mockGetAgentConfig.mockReturnValue(makeAgentConfig())
+		mockGetToolNamesForType.mockReturnValue([])
+		mockLoadConfig.mockReset()
+		mockLoadConfig.mockReturnValue({} as ReturnType<typeof loadConfig>)
+		mockHasUserLoop.mockReset()
+		mockHasUserLoop.mockReturnValue(true)
+		mockCreateAgentSession.mockResolvedValue({
+			session: makeFakeSession() as unknown as Awaited<ReturnType<typeof createAgentSession>>["session"],
+			extensionsResult: { extensions: [], tools: [] } as unknown as Awaited<
+				ReturnType<typeof createAgentSession>
+			>["extensionsResult"],
+		})
+	})
+
+	afterEach(() => {
+		vi.clearAllMocks()
+	})
+
+	async function runAndReadLanguageBlock(): Promise<string | undefined> {
+		await runAgent(ctx as unknown as Parameters<typeof runAgent>[0], "General-Purpose", "do something", {
+			pi: pi as unknown as RunOptions["pi"],
+		})
+		return mockBuildAgentPrompt.mock.calls[0]?.[4]?.languageBlock
+	}
+
+	it("passes the adaptive language section when a user is present and no language is pinned", async () => {
+		expect(await runAndReadLanguageBlock()).toBe(SUBAGENT_LANGUAGE_SECTION)
+	})
+
+	it("passes the pinned language section when a language is pinned", async () => {
+		mockLoadConfig.mockReturnValue({ language: "French" } as ReturnType<typeof loadConfig>)
+
+		expect(await runAndReadLanguageBlock()).toBe(pinnedLanguageSection("French"))
+	})
+
+	it("omits the adaptive language section when no user is present", async () => {
+		mockHasUserLoop.mockReturnValue(false)
+
+		expect(await runAndReadLanguageBlock()).toBeUndefined()
+	})
+
+	it("omits the adaptive language section when its kill switch is set", async () => {
+		const previous = process.env[SUBAGENT_LANGUAGE_RULE_DISABLE_FLAG]
+		process.env[SUBAGENT_LANGUAGE_RULE_DISABLE_FLAG] = "1"
+		try {
+			expect(await runAndReadLanguageBlock()).toBeUndefined()
+		} finally {
+			if (previous === undefined) Reflect.deleteProperty(process.env, SUBAGENT_LANGUAGE_RULE_DISABLE_FLAG)
+			else process.env[SUBAGENT_LANGUAGE_RULE_DISABLE_FLAG] = previous
+		}
 	})
 })
 

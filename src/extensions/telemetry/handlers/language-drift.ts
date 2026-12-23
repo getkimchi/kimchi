@@ -3,6 +3,7 @@
  * closed vocabulary, counts and model ids listed below are forwarded.
  */
 
+import { USER_SCRIPTS } from "../../language-drift/check.js"
 import type { LanguageDriftDetectedPayload } from "../../language-drift/events.js"
 import type { TelemetryContext } from "../session-context.js"
 
@@ -22,7 +23,7 @@ export const LANGUAGE_DRIFT_TELEMETRY_ATTR_ALLOWLIST = [
 	"interactive",
 ] as const
 
-const USER_SCRIPTS = new Set<string>(["latin", "han", "kana", "hangul", "cyrillic", "other", "none"])
+const USER_SCRIPT_SET = new Set<string>(USER_SCRIPTS)
 const MODEL_ID = /^[A-Za-z0-9._:/-]{1,100}$/
 const THINKING_LEVEL = /^[a-z]{1,16}$/
 
@@ -41,7 +42,9 @@ export function handleLanguageDriftDetected(ctx: TelemetryContext, raw: unknown)
 		outcome: payload.outcome,
 		pinned: payload.pinned === true,
 		user_script:
-			typeof payload.user_script === "string" && USER_SCRIPTS.has(payload.user_script) ? payload.user_script : "other",
+			typeof payload.user_script === "string" && USER_SCRIPT_SET.has(payload.user_script)
+				? payload.user_script
+				: "other",
 		han_letters: hanLetters,
 		...(routedModel !== undefined ? { routed_model: routedModel } : {}),
 		turn_index: ctx.turnIndex,
