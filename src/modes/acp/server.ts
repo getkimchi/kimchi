@@ -72,7 +72,6 @@ import {
 	SessionManager,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent"
-import open from "open"
 import { prepareActivePromptKimchiCredential } from "../../auth/active-prompt-refresh.js"
 import { loginAuthPath } from "../../auth/gateway-credentials.js"
 import { performKimchiLogout } from "../../auth/logout.js"
@@ -212,6 +211,7 @@ import { subscribePlanReviewClosed } from "../../shared/planning/plan-review-bus
 import { takePendingRunReason } from "../../shared/run-reason-registry.js"
 import { thinkingLevelDescription, thinkingLevelName } from "../../thinking-levels.js"
 import { clampToSelection, thinkingSelection } from "../../thinking-selection.js"
+import { openUrlInBrowser } from "../../utils/open-url-in-browser.js"
 import { getVersion } from "../../utils.js"
 import { createAcpPermissionPrompter } from "./acp-prompter.js"
 import { createAcpUIContext } from "./acp-ui-context.js"
@@ -948,7 +948,7 @@ export class KimchiAcpAgent {
 		// A retry of an already completed browser leg does not reopen the browser.
 		if (begin.authorizeUrl && readE2eSeam("KIMCHI_E2E_FAKE_BROWSER_OPEN") !== "1") {
 			try {
-				await open(begin.authorizeUrl)
+				await openUrlInBrowser(begin.authorizeUrl)
 			} catch {
 				// Headless/SSH machines: no browser opens and no surface ever shows
 				// the URL — fail fast with the sign-in link instead of hanging

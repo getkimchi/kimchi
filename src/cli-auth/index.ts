@@ -7,9 +7,9 @@
  */
 
 import type { ChildProcess } from "node:child_process"
-import open from "open"
 import { resolveEndpoints } from "../config.js"
 import { readE2eSeam } from "../extensions/e2e-seam.js"
+import { openUrlInBrowser } from "../utils/open-url-in-browser.js"
 import { generateState, startCallbackServer } from "./callback-server.js"
 
 export interface BrowserAuthOptions {
@@ -78,7 +78,7 @@ export async function authenticateViaBrowser(options: BrowserAuthOptions = {}): 
 			log("If the browser did not open automatically, visit the URL above.")
 		} else {
 			log("Opening your browser to complete login…")
-			const opener = options._open ?? open
+			const opener = options._open ?? openUrlInBrowser
 			try {
 				await opener(browserUrl)
 			} catch {

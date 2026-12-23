@@ -23,8 +23,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent"
-import open from "open"
 import { getCliModeArg, hasPrintFlag } from "../cli-modes.js"
+import { openUrlInBrowser } from "../utils/open-url-in-browser.js"
 import { getVersion } from "../utils.js"
 import { redactObjectStrings } from "./pii-redaction/redactor.js"
 
@@ -149,7 +149,7 @@ async function createReportGist(bundle: BugReportBundle): Promise<string | undef
 export const deliveryDeps = {
 	createGist: createReportGist,
 	runGh: runGhGist,
-	openUrl: open as (url: string) => Promise<unknown>,
+	openUrl: (url: string): Promise<unknown> => openUrlInBrowser(url),
 }
 
 /** File the report on the getkimchi issue tracker (browser, template- and version-prefilled). */

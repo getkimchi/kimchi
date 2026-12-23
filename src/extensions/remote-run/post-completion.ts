@@ -12,12 +12,12 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
-import open from "open"
 import type { BearerCredentials } from "../../auth/gateway-credentials.js"
 import { resolveGatewayCredentials } from "../../auth/gateway-credentials.js"
 import { loadConfig, resolveEndpoints } from "../../config.js"
 import { authenticateWorkspace } from "../../sandbox/cloud/auth.js"
 import { logTuiNotice } from "../../tui-console.js"
+import { openUrlInBrowser } from "../../utils/open-url-in-browser.js"
 import { deleteRemoteSession, type RemoteSessionMeta } from "../agents/manager/remote-agent-runner.js"
 import type { PersistedGitWorkflow } from "../agents/remote-run-persistence.js"
 import { readE2eSeam } from "../e2e-seam.js"
@@ -90,7 +90,7 @@ async function openIde(ctx: ExtensionContext, remoteSession: RemoteSessionMeta, 
 	const sessionId = trySessionId(ctx)
 	trackRemoteExecution("ide.opened", promptPrefix, undefined, sessionId)
 	try {
-		await open(buildIdeUrl(remoteSession))
+		await openUrlInBrowser(buildIdeUrl(remoteSession))
 	} catch {
 		ctx.ui.notify("Could not open the web IDE in your browser.", "warning")
 	}
