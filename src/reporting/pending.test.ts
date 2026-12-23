@@ -66,6 +66,21 @@ afterEach(() => {
 })
 
 describe("pending reports", () => {
+	it("round-trips repeat values and session facts", () => {
+		const { dir } = fixture()
+		const repeated: ProblemRecord = {
+			...record(3),
+			reason: "bad_request",
+			repeatCount: 2,
+			values: { attempts: 3, retryable: false, provider: "kimchi-dev", model: "kimi-k3.1-pro" },
+			session: { model: "kimi-k3.1-pro", thinkingLevel: "high", turnCount: 4 },
+		}
+		appendPending(dir, [{ account: "AccountA", record: repeated }], NOW)
+		const taken = takePending(dir, "AccountA", NOW)
+		expect(taken.entries).toEqual([{ account: "AccountA", record: repeated }])
+		taken.done(true)
+	})
+
 	it("claims files until delivery is confirmed", () => {
 		const { root, dir } = fixture()
 		appendPending(dir, [entry(1), entry(2)], NOW)

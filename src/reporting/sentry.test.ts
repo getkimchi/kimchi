@@ -310,9 +310,16 @@ describe("Sentry destination", () => {
 		expect(attribute(logs[0], "occurredAt")).toBe(NOW)
 	})
 
-	it("marks repeat summaries and retains the repeat count", async () => {
+	it("renders repeat summaries with all handled attributes and repeat markers", async () => {
+		const first = toLog(record({ class: "handled", session: sessionFacts() }))
+		const repeated = record({ class: "handled", repeatCount: 2, session: sessionFacts() })
+		expect(toLog(repeated)).toEqual({
+			...first,
+			attributes: { ...first.attributes, eventType: "repeat", repeatCount: 2 },
+		})
+
 		const subject = fixture()
-		subject.destination.send(record({ class: "handled", repeatCount: 2 }))
+		subject.destination.send(repeated)
 		await subject.destination.flush(1000)
 		if (!subject.sinkPath) throw new Error("missing sink fixture")
 		const logs = logItems(subject.sinkPath)
