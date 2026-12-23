@@ -66,7 +66,7 @@ Open a raw SSH shell into a workspace. It is useful for debugging or running one
 - If this kimchi build cannot reach its own screen, `/terminal` refuses and lists what is missing. Update kimchi to fix it.
 - If Kimchi cannot pause its screen, it does not start ssh and shows `Failed to launch ssh: Could not pause the Kimchi screen: …`.
 
-When you exit the SSH session (`exit` or Ctrl-D), you return to kimchi.
+When you exit the SSH session normally (`exit` or Ctrl-D), ssh returns and Kimchi restores its screen before printing `Left <label>.`. Both this line and `Connecting to <label>…` use the workspace display name when it is known, or the first 8 characters of the workspace ID when `/terminal` cannot resolve a name. A failed ssh exit keeps the `ssh exited with code <code>.` warning and does not print the success closing line.
 
 **Examples:**
 
