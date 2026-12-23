@@ -8,9 +8,25 @@ type ValueSpec =
 	| { readonly kind: "enum"; readonly of: readonly string[] }
 	/** An id from Kimchi's own model catalogue. Never a name the user chose. */
 	| { readonly kind: "catalogId" }
+	/** One of our extension names, or the fixed third_party marker. */
+	| { readonly kind: "ownExtension" }
+	| { readonly kind: "eventName" }
+
+function defineSite<
+	const Reasons extends readonly string[],
+	const Values extends Readonly<Record<string, ValueSpec>>,
+	const DistinctBy extends readonly (keyof Values)[],
+>(site: {
+	readonly reasons: Reasons
+	readonly values: Values
+	readonly distinctBy: DistinctBy
+	readonly unhandled?: true
+}) {
+	return site
+}
 
 export const SITES = {
-	model_request: {
+	model_request: defineSite({
 		reasons: [
 			"budget_exhausted",
 			"rate_limit",
@@ -38,11 +54,37 @@ export const SITES = {
 			model: { kind: "catalogId" },
 			routedModel: { kind: "catalogId" },
 		},
-	},
-} as const satisfies Record<string, { reasons: readonly string[]; values: Readonly<Record<string, ValueSpec>> }>
+		distinctBy: [],
+	}),
+	crash: defineSite({
+		reasons: ["uncaught_exception", "unhandled_rejection", "session_start_failed"],
+		values: {},
+		distinctBy: [],
+		unhandled: true,
+	}),
+	startup: defineSite({
+		reasons: ["failed"],
+		values: {},
+		distinctBy: [],
+	}),
+	extension_load: defineSite({
+		reasons: ["failed"],
+		values: { extension: { kind: "ownExtension" } },
+		distinctBy: ["extension"],
+	}),
+	extension_error: defineSite({
+		reasons: ["handler_failed"],
+		values: { extension: { kind: "ownExtension" }, event: { kind: "eventName" } },
+		distinctBy: ["extension", "event"],
+	}),
+}
 
 export type SiteId = keyof typeof SITES
 export type ReasonOf<S extends SiteId> = (typeof SITES)[S]["reasons"][number]
+
+export function isUnhandledSite(site: SiteId): boolean {
+	return "unhandled" in SITES[site]
+}
 
 type ValueType<V> = V extends { readonly kind: "number" }
 	? number
@@ -50,7 +92,7 @@ type ValueType<V> = V extends { readonly kind: "number" }
 		? boolean
 		: V extends { readonly kind: "enum"; readonly of: infer O extends readonly string[] }
 			? O[number]
-			: V extends { readonly kind: "catalogId" }
+			: V extends { readonly kind: "catalogId" | "ownExtension" | "eventName" }
 				? string
 				: never
 
@@ -59,6 +101,8 @@ export type ValuesOf<S extends SiteId> = {
 }
 
 const CATALOG_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/
+const OWN_EXTENSION = /^[a-z][a-z0-9._-]{0,59}$/
+const EVENT_NAME = /^[a-z][a-z0-9_]{0,39}$/
 const hasOwn = (value: object, key: PropertyKey): boolean => Object.hasOwn(value, key)
 
 export function isSite(x: unknown): x is SiteId {
@@ -79,6 +123,14 @@ export function isCatalogId(value: unknown): value is string {
 	)
 }
 
+export function isOwnExtension(value: unknown): value is string {
+	return typeof value === "string" && OWN_EXTENSION.test(value) && scrubText(value) === value
+}
+
+export function isEventName(value: unknown): value is string {
+	return typeof value === "string" && EVENT_NAME.test(value) && scrubText(value) === value
+}
+
 function fitsSpec(value: unknown, spec: ValueSpec): value is string | number | boolean {
 	switch (spec.kind) {
 		case "number":
@@ -89,6 +141,10 @@ function fitsSpec(value: unknown, spec: ValueSpec): value is string | number | b
 			return typeof value === "string" && spec.of.includes(value)
 		case "catalogId":
 			return isCatalogId(value)
+		case "ownExtension":
+			return isOwnExtension(value)
+		case "eventName":
+			return isEventName(value)
 	}
 }
 

@@ -360,6 +360,19 @@ describe("Sentry destination", () => {
 		})
 	})
 
+	it("marks crash exceptions as unhandled and fatal, and other exceptions as handled", () => {
+		expect(
+			toEvent(record({ site: "crash", reason: "uncaught_exception", values: {}, error: { type: "Error" } })),
+		).toMatchObject({
+			level: "fatal",
+			exception: { values: [{ mechanism: { type: "generic", handled: false } }] },
+		})
+		expect(toEvent(record({ error: { type: "Error" } }))).toMatchObject({
+			level: "error",
+			exception: { values: [{ mechanism: { type: "generic", handled: true } }] },
+		})
+	})
+
 	it("writes nothing while canSend is false", async () => {
 		const subject = fixture(() => false)
 		subject.destination.send(record())
@@ -897,6 +910,30 @@ describe("Sentry report enrichment", () => {
 		}
 	})
 
+	it("omits organization identity only for reports marked as signed out", async () => {
+		const subject = fixture(
+			() => true,
+			true,
+			() => "org-e2e",
+		)
+		subject.destination.send(record(), { withoutOrganization: true })
+		subject.destination.send(record())
+		subject.destination.send(record({ class: "handled" }), { withoutOrganization: true })
+		subject.destination.send(record({ class: "handled" }))
+		await subject.destination.flush(1000)
+		if (!subject.sinkPath) throw new Error("missing sink fixture")
+
+		const events = itemPayloads(subject.sinkPath, "event")
+		expect(events).toHaveLength(2)
+		expect(events[0]).not.toHaveProperty("user")
+		expect(events[0].tags).not.toHaveProperty("organizationId")
+		expect(events[1]).toMatchObject({ user: { id: "org-e2e" }, tags: { organizationId: "org-e2e" } })
+		const logs = logItems(subject.sinkPath)
+		expect(logs).toHaveLength(2)
+		expect(attribute(logs[0], "organizationId")).toBeUndefined()
+		expect(attribute(logs[1], "organizationId")).toBe("org-e2e")
+	})
+
 	it("captures event-provided breadcrumbs, session facts, and organization identity", async () => {
 		const subject = fixture(
 			() => true,
@@ -1211,6 +1248,35 @@ describe("Sentry content boundaries", () => {
 		})
 	})
 
+	it("keeps only a generic mechanism with a boolean handled field", () => {
+		const cases: Array<{ mechanism: unknown; kept?: { type: "generic"; handled: boolean } }> = [
+			{ mechanism: { type: "onunhandledrejection", handled: false } },
+			{
+				mechanism: { type: "generic", handled: true, data: { private: "discard" } },
+				kept: { type: "generic", handled: true },
+			},
+			{ mechanism: { type: "generic", handled: "no" } },
+		]
+		for (const { mechanism, kept } of cases) {
+			expect(
+				scrubEvent({
+					exception: { values: [{ type: "model_request: bad_request", value: "Error", mechanism }] },
+				} as Parameters<typeof scrubEvent>[0]),
+			).toEqual({
+				sdk: SENTRY_SDK,
+				exception: {
+					values: [
+						{
+							type: "model_request: bad_request",
+							value: "Error",
+							...(kept !== undefined ? { mechanism: kept } : {}),
+						},
+					],
+				},
+			})
+		}
+	})
+
 	it("drops an exception title that is not a registered site and reason", () => {
 		const invalidTitles = [
 			"Error",
@@ -1270,6 +1336,25 @@ describe("Sentry content boundaries", () => {
 				contexts: { trace: { trace_id: "not-a-trace", span_id: "0123456789abcdef", op: "private" } },
 			} as Parameters<typeof scrubEvent>[0]),
 		).toEqual({ sdk: SENTRY_SDK, contexts: {} })
+	})
+
+	it("rechecks extension and event names in event tags and log attributes", () => {
+		expect(
+			scrubEvent({ tags: { extension: "third_party", event: "message_end" } } as Parameters<typeof scrubEvent>[0]),
+		).toEqual({ sdk: SENTRY_SDK, tags: { extension: "third_party", event: "message_end" } })
+		for (const tags of [
+			{ extension: "/Users/private/extension" },
+			{ extension: "PrivateExtension" },
+			{ event: "handler failed" },
+			{ event: "message-end" },
+		]) {
+			expect(scrubEvent({ tags } as Parameters<typeof scrubEvent>[0])).toEqual({ sdk: SENTRY_SDK, tags: {} })
+			expect(scrubLog({ level: "warn", message: "extension_error: handler_failed", attributes: tags })).toEqual({
+				level: "warn",
+				message: "extension_error: handler_failed",
+				attributes: {},
+			})
+		}
 	})
 
 	it("allowlists log attributes and fails closed on hostile inputs", () => {

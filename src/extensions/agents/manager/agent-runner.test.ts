@@ -211,12 +211,11 @@ import {
 	subagentBashDefaultTimeoutExtension,
 } from "../../agents/subagent-bash-clamp.js"
 import { createAutoModelRoutingExtension } from "../../auto-model/index.js"
-import infrastructureBreakerExtension from "../../infrastructure-breaker.js"
+import { nameExtensions } from "../../extension-names.js"
 import { createKimchiMcpAdapterExtension } from "../../mcp/index.js"
 import { createMemoryExtension } from "../../memory/index.js"
 import { buildRoleGuidelinesSection } from "../../orchestration/model-registry/guidelines/guidelines-resolver.js"
 import { loadProjectContextFiles } from "../../prompt-construction/context-files.js"
-import requestTimingExtension from "../../request-timing.js"
 import { createResponseRecoveryExtension } from "../../response-recovery.js"
 import telemetryExtension from "../../telemetry/index.js"
 import { perfExtension } from "../../telemetry/perf/extension.js"
@@ -239,6 +238,16 @@ import { registerAgentWorkerSessionAdapter } from "./agent-worker-session.js"
 import { PARENT_SESSION_ID_ENV_KEY } from "./constants.js"
 import { loadPermissionsModule } from "./permissions-loader.js"
 import { formatRunResultText } from "./result-text.js"
+
+function inlineNames(extensions: readonly InlineExtension[] | undefined): string[] {
+	return (extensions ?? []).map((extension) => (typeof extension === "function" ? "" : extension.name))
+}
+
+function inferredInlineName(extension: InlineExtension): string {
+	const [named] = nameExtensions([extension])
+	if (typeof named === "function") throw new Error("expected a named extension")
+	return named.name
+}
 
 const mockCreateAgentSession = vi.mocked(createAgentSession)
 const mockGetConfig = vi.mocked(getConfig)
@@ -484,8 +493,8 @@ describe("runAgent — telemetry extension", () => {
 		expect(ctorArg).toHaveProperty("extensionFactories")
 		expect(Array.isArray(ctorArg?.extensionFactories)).toBe(true)
 		expect(ctorArg?.extensionFactories).toHaveLength(12)
-		expect(ctorArg?.extensionFactories).toContain(codexCorrelationExtension)
-		expect(ctorArg?.extensionFactories).not.toContain(dapExtension)
+		expect(inlineNames(ctorArg?.extensionFactories)).toContain(inferredInlineName(codexCorrelationExtension))
+		expect(inlineNames(ctorArg?.extensionFactories)).not.toContain(inferredInlineName(dapExtension))
 		expect(mockReadTelemetryConfig).toHaveBeenCalled()
 		expect(mockTelemetryExtension).toHaveBeenCalledWith(mockReadTelemetryConfig.mock.results[0].value)
 		expect(mockCreateWorkerPermissionsExtension).toHaveBeenCalledWith({
@@ -656,7 +665,7 @@ describe("runAgent — telemetry extension", () => {
 		expect(ctorArg).toHaveProperty("extensionFactories")
 		expect(Array.isArray(ctorArg?.extensionFactories)).toBe(true)
 		expect(ctorArg?.extensionFactories).toHaveLength(12)
-		expect(ctorArg?.extensionFactories).not.toContain(dapExtension)
+		expect(inlineNames(ctorArg?.extensionFactories)).not.toContain(inferredInlineName(dapExtension))
 		expect(mockReadTelemetryConfig).toHaveBeenCalled()
 		expect(mockTelemetryExtension).toHaveBeenCalledWith(mockReadTelemetryConfig.mock.results[0].value)
 	})
@@ -691,8 +700,8 @@ describe("runAgent — telemetry extension", () => {
 		const autoFactories = mockDefaultResourceLoader.mock.calls[1]?.[0]?.extensionFactories ?? []
 		expect(mockCreateAutoModelRoutingExtension).toHaveBeenCalledOnce()
 		expect(mockCreateAutoModelRoutingExtension).toHaveBeenCalledWith()
-		expect(concreteFactories).not.toContain(autoRoutingExtension)
-		expect(autoFactories).toContain(autoRoutingExtension)
+		expect(inlineNames(concreteFactories)).not.toContain("auto-model-routing")
+		expect(inlineNames(autoFactories)).toContain("auto-model-routing")
 	})
 
 	it("adds the dap extension when the persona requests debug tools", async () => {
@@ -714,7 +723,7 @@ describe("runAgent — telemetry extension", () => {
 
 		const ctorArg = mockDefaultResourceLoader.mock.calls[0]?.[0]
 		expect(ctorArg?.extensionFactories).toHaveLength(13)
-		expect(ctorArg?.extensionFactories).toContain(dapExtension)
+		expect(inlineNames(ctorArg?.extensionFactories)).toContain(inferredInlineName(dapExtension))
 		// The debug tool names must flow into the child session's tool allowlist so the
 		// SDK activates them once the dap extension registers them on session_start.
 		expect(mockCreateAgentSession).toHaveBeenCalledWith(
@@ -2764,13 +2773,15 @@ describe("runAgent — inline extension factories and model-only inactivity", ()
 		})
 
 		const ctorArg = mockDefaultResourceLoader.mock.calls[0]?.[0]
-		expect(ctorArg?.extensionFactories).toContain(inlineExtension)
+		expect(inlineNames(ctorArg?.extensionFactories)).toContain(inferredInlineName(inlineExtension))
 	})
 
 	it("folds a caller's permission gate into the worker gate instead of loading it", async () => {
 		const guard: InlineExtension = () => {}
 		const report: InlineExtension = { name: "report", factory: () => {} }
-		const hostGate: InlineExtension = () => {}
+		const hostGate: InlineExtension = vi.fn(() => {})
+		const workerGate = vi.fn()
+		mockCreateWorkerPermissionsExtension.mockReturnValueOnce(workerGate)
 		const preApproved = (toolName: string) => toolName === "submit_verdict"
 		mockGetPermissionsExtensionOptions.mockImplementation((extension) =>
 			extension === hostGate ? { preApproved } : undefined,
@@ -2790,10 +2801,16 @@ describe("runAgent — inline extension factories and model-only inactivity", ()
 			expect.objectContaining({ preApproved, askParent: false }),
 		)
 		const factories = mockDefaultResourceLoader.mock.calls[0]?.[0]?.extensionFactories
-		expect(factories).toContain(guard)
-		expect(factories).toContain(report)
-		expect(factories).not.toContain(hostGate)
-		expect(factories).toContainEqual(expect.objectContaining({ name: "kimchi-worker-permissions" }))
+		expect(inlineNames(factories)).toContain(inferredInlineName(guard))
+		expect(inlineNames(factories)).toContain("report")
+		const workerEntry = factories?.find(
+			(extension) => typeof extension !== "function" && extension.name === "kimchi-worker-permissions",
+		)
+		const { api } = createExtensionApi()
+		await runInlineExtension(workerEntry, api)
+		expect(workerGate).toHaveBeenCalledOnce()
+		for (const extension of factories ?? []) await runInlineExtension(extension, api)
+		expect(hostGate).not.toHaveBeenCalled()
 	})
 
 	it("passes no pre-approval to the worker gate when the caller supplies no gate", async () => {
@@ -3680,11 +3697,11 @@ describe("buildInlineExtensionFactories", () => {
 		vi.clearAllMocks()
 	})
 
-	it("composes every factory in the canonical order when all gates are on", () => {
-		const telemetryFactory: InlineExtension = () => {}
-		const attributionFactory: InlineExtension = () => {}
-		const autoRoutingFactory: InlineExtension = () => {}
-		const clampFactory: InlineExtension = () => {}
+	it("composes every factory in the canonical order when all gates are on", async () => {
+		const telemetryFactory = vi.fn(function telemetryFactory() {})
+		const attributionFactory = vi.fn(function attributionFactory() {})
+		const autoRoutingFactory = vi.fn(function autoRoutingFactory() {})
+		const clampFactory = vi.fn(function clampFactory() {})
 		mockTelemetryExtension.mockReturnValueOnce(telemetryFactory)
 		mockCreateWorkAttributionExtension.mockReturnValueOnce(attributionFactory)
 		mockCreateAutoModelRoutingExtension.mockReturnValueOnce(autoRoutingFactory)
@@ -3701,24 +3718,30 @@ describe("buildInlineExtensionFactories", () => {
 			}),
 		)
 
-		expect(factories).toEqual([
-			telemetryFactory,
-			attributionFactory,
-			requestTimingExtension,
-			expect.any(Function), // report trail
-			expect.any(Function), // model-failure reporting
-			usageBreakdownExtension,
-			autoRoutingFactory,
-			expect.any(Function), // auto-model prompt rebuild
-			mockCreateResponseRecoveryExtension.mock.results[0].value,
-			clampFactory,
-			infrastructureBreakerExtension,
-			codexCorrelationExtension,
-			dapExtension,
-			mockCreateKimchiMcpAdapterExtension.mock.results[0].value,
-			{ name: "kimchi-worker-permissions", factory: WORKER_PERMISSIONS_EXTENSION }, // last gate before perf
-			perfExtension, // always last
+		expect(inlineNames(factories)).toEqual([
+			"telemetry",
+			"work-attribution",
+			"request-timing",
+			"report-trail",
+			"model-failure-reporting",
+			inferredInlineName(usageBreakdownExtension),
+			"auto-model-routing",
+			"auto-system-prompt",
+			"response-recovery",
+			"mock",
+			"infrastructure-breaker",
+			"codex-correlation",
+			inferredInlineName(dapExtension),
+			expect.any(String), // MCP adapter
+			"kimchi-worker-permissions",
+			"perf",
 		])
+		const { api } = createExtensionApi()
+		for (const index of [0, 1, 6, 9]) await runInlineExtension(factories[index], api)
+		expect(telemetryFactory).toHaveBeenCalledOnce()
+		expect(attributionFactory).toHaveBeenCalledOnce()
+		expect(autoRoutingFactory).toHaveBeenCalledOnce()
+		expect(clampFactory).toHaveBeenCalledOnce()
 		expect(mockReadTelemetryConfig).toHaveBeenCalledTimes(1)
 		expect(mockTelemetryExtension).toHaveBeenCalledWith(mockReadTelemetryConfig.mock.results[0].value)
 		expect(mockCreateWorkAttributionExtension).toHaveBeenCalledWith("work-1", segment)
@@ -3731,17 +3754,20 @@ describe("buildInlineExtensionFactories", () => {
 		)
 	})
 
-	it("registers work attribution exactly when the cost-per-PR resource is enabled", () => {
+	it("registers work attribution exactly when the cost-per-PR resource is enabled", async () => {
+		const attribution = vi.fn()
+		mockCreateWorkAttributionExtension.mockReturnValueOnce(attribution)
 		const enabled = buildInlineExtensionFactories(makeDeps({ costPerPrEnabled: true }))
 		expect(mockCreateWorkAttributionExtension).toHaveBeenCalledTimes(1)
 		expect(mockCreateWorkAttributionExtension).toHaveBeenCalledWith(null, undefined)
-		const attributionFactory = mockCreateWorkAttributionExtension.mock.results[0].value
 		expect(enabled).toHaveLength(13)
-		expect(enabled).toContain(attributionFactory)
+		await runInlineExtension(enabled[1], createExtensionApi().api)
+		expect(attribution).toHaveBeenCalledOnce()
 
 		const disabled = buildInlineExtensionFactories(makeDeps({ costPerPrEnabled: false }))
 		expect(disabled).toHaveLength(12)
-		expect(disabled).not.toContain(attributionFactory)
+		for (const extension of disabled) await runInlineExtension(extension, createExtensionApi().api)
+		expect(attribution).toHaveBeenCalledOnce()
 	})
 
 	it("uses the bash clamp when effectiveMaxDuration is positive and the default timeout when it is 0", () => {
@@ -3752,12 +3778,12 @@ describe("buildInlineExtensionFactories", () => {
 			"General-Purpose",
 			expect.any(Function),
 		)
-		expect(clamped).not.toContain(subagentBashDefaultTimeoutExtension)
+		expect(inlineNames(clamped)).not.toContain(inferredInlineName(subagentBashDefaultTimeoutExtension))
 
 		mockCreateSubagentBashClampExtension.mockClear()
 		const unlimited = buildInlineExtensionFactories(makeDeps({ effectiveMaxDuration: 0 }))
 		expect(mockCreateSubagentBashClampExtension).not.toHaveBeenCalled()
-		expect(unlimited).toContain(subagentBashDefaultTimeoutExtension)
+		expect(inlineNames(unlimited)).toContain(inferredInlineName(subagentBashDefaultTimeoutExtension))
 	})
 
 	it("registers the auto-model factories only for routed models", () => {
@@ -3766,53 +3792,69 @@ describe("buildInlineExtensionFactories", () => {
 
 		const routed = buildInlineExtensionFactories(makeDeps({ model: AUTO_MODEL }))
 		expect(mockCreateAutoModelRoutingExtension).toHaveBeenCalledWith()
-		expect(routed).toContain(autoRoutingFactory)
+		expect(inlineNames(routed)).toContain("auto-model-routing")
 		expect(routed).toHaveLength(14)
 
 		mockCreateAutoModelRoutingExtension.mockClear()
 		const concrete = buildInlineExtensionFactories(makeDeps({ model: CONCRETE_MODEL }))
 		expect(mockCreateAutoModelRoutingExtension).not.toHaveBeenCalled()
-		expect(concrete).not.toContain(autoRoutingFactory)
+		expect(inlineNames(concrete)).not.toContain("auto-model-routing")
 		expect(concrete).toHaveLength(12)
 	})
 
 	it("registers the dap extension exactly when shouldRegisterDapForTools admits the tool names", () => {
 		expect(shouldRegisterDapForTools(DEBUG_TOOL_NAMES)).toBe(true)
-		expect(buildInlineExtensionFactories(makeDeps({ toolNames: DEBUG_TOOL_NAMES }))).toContain(dapExtension)
+		expect(inlineNames(buildInlineExtensionFactories(makeDeps({ toolNames: DEBUG_TOOL_NAMES })))).toContain(
+			inferredInlineName(dapExtension),
+		)
 		expect(shouldRegisterDapForTools(["read", "bash"])).toBe(false)
-		expect(buildInlineExtensionFactories(makeDeps({ toolNames: ["read", "bash"] }))).not.toContain(dapExtension)
+		expect(inlineNames(buildInlineExtensionFactories(makeDeps({ toolNames: ["read", "bash"] })))).not.toContain(
+			inferredInlineName(dapExtension),
+		)
 	})
 
 	it.each([
 		true,
 		false,
-	])("includes the named worker gate before the trailing perf extension (extensions=%s)", (effectiveExtensions) => {
-		const factories = buildInlineExtensionFactories(makeDeps({ effectiveExtensions }))
-		expect(factories.at(-1)).toBe(perfExtension)
-		expect(factories.at(-2)).toEqual({
-			name: "kimchi-worker-permissions",
-			factory: WORKER_PERMISSIONS_EXTENSION,
-		})
+	])("loads the worker gate before the trailing perf extension (extensions=%s)", async (effectiveExtensions) => {
+		const workerGate = vi.fn()
+		const factories = buildInlineExtensionFactories(
+			makeDeps({ effectiveExtensions, workerPermissionsExtension: workerGate }),
+		)
+		expect(inlineNames(factories).at(-1)).toBe("perf")
+		expect(factories.at(-2)).toMatchObject({ name: "kimchi-worker-permissions" })
+		await runInlineExtension(factories.at(-2), createExtensionApi().api)
+		expect(workerGate).toHaveBeenCalledOnce()
 	})
 
-	it("appends the MCP adapter factory only when the persona asks for MCP", () => {
+	it("appends the MCP adapter factory only when the persona asks for MCP", async () => {
 		// true — the default for a persona with no extensions restriction.
+		const enabledAdapter = vi.fn()
+		mockCreateKimchiMcpAdapterExtension.mockReturnValueOnce(enabledAdapter)
 		const enabled = buildInlineExtensionFactories(makeDeps({ effectiveExtensions: true }))
 		expect(mockCreateKimchiMcpAdapterExtension).toHaveBeenCalledTimes(1)
-		expect(enabled).toContain(mockCreateKimchiMcpAdapterExtension.mock.results[0].value)
+		expect(enabled.at(-3)).toMatchObject({ name: "mcp-adapter" })
+		await runInlineExtension(enabled.at(-3), createExtensionApi().api)
+		expect(enabledAdapter).toHaveBeenCalledOnce()
 
 		// Explicit persona extension list that includes MCP.
 		mockCreateKimchiMcpAdapterExtension.mockClear()
+		const explicitAdapter = vi.fn()
+		mockCreateKimchiMcpAdapterExtension.mockReturnValueOnce(explicitAdapter)
 		const explicitList = buildInlineExtensionFactories(makeDeps({ effectiveExtensions: ["mcp"] }))
 		expect(mockCreateKimchiMcpAdapterExtension).toHaveBeenCalledTimes(1)
-		expect(explicitList).toContain(mockCreateKimchiMcpAdapterExtension.mock.results[0].value)
+		await runInlineExtension(explicitList.at(-3), createExtensionApi().api)
+		expect(explicitAdapter).toHaveBeenCalledOnce()
 
 		// An entry in the MCP namespace (a server/tool name, not the plain proxy)
 		// still installs the adapter — the tool filter later narrows the surface.
 		mockCreateKimchiMcpAdapterExtension.mockClear()
+		const namespacedAdapter = vi.fn()
+		mockCreateKimchiMcpAdapterExtension.mockReturnValueOnce(namespacedAdapter)
 		const namespaced = buildInlineExtensionFactories(makeDeps({ effectiveExtensions: ["mcp__github_lookup"] }))
 		expect(mockCreateKimchiMcpAdapterExtension).toHaveBeenCalledTimes(1)
-		expect(namespaced).toContain(mockCreateKimchiMcpAdapterExtension.mock.results[0].value)
+		await runInlineExtension(namespaced.at(-3), createExtensionApi().api)
+		expect(namespacedAdapter).toHaveBeenCalledOnce()
 	})
 
 	it("omits the MCP adapter factory when the mcp-apps resource toggle is off", () => {

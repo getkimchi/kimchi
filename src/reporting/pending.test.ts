@@ -196,6 +196,28 @@ describe("pending reports", () => {
 		expect(existsSync(path)).toBe(false)
 	})
 
+	it("delivers signed-out reports to any account only when anonymous reports are included", () => {
+		const { dir } = fixture()
+		appendPending(dir, [entry(1, ""), entry(2, "AccountC")], NOW)
+
+		const standard = takePending(dir, "AccountA", NOW)
+		expect(standard.entries).toEqual([])
+		standard.done(true)
+		expect(readdirSync(dir)).toHaveLength(1)
+
+		const anonymous = takePending(dir, "AccountA", NOW, { anonymous: true })
+		expect(anonymous.entries).toEqual([entry(1, "")])
+		anonymous.done(true)
+		expect(readdirSync(dir)).toHaveLength(1)
+
+		const other = takePending(dir, "AccountA", NOW, { anonymous: true })
+		expect(other.entries).toEqual([])
+		other.done(true)
+		const thirdAccount = takePending(dir, "AccountC", NOW)
+		expect(thirdAccount.entries).toEqual([entry(2, "AccountC")])
+		thirdAccount.done(true)
+	})
+
 	it("removes expired and far-future records", () => {
 		const { dir } = fixture()
 		appendPending(

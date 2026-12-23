@@ -169,6 +169,8 @@ export interface McpKimchiFixture extends KimchiFixture {
 export interface LaunchKimchiOptions {
 	/** Resets the terminal and prints this marker after Kimchi exits, so a test can safely relaunch in the same PTY. */
 	exitMarker?: string
+	/** Keep pre-exit output when testing crash diagnostics. Defaults to clearing for clean relaunches. */
+	clearOnExit?: boolean
 }
 
 export interface TuiScenarioTrace {
@@ -279,6 +281,8 @@ export type RunKimchiSessionOptions = CreateKimchiFixtureOptions & {
 	artifactName: string
 	/** Marker printed after exit for scenarios that relaunch Kimchi in the same terminal. */
 	exitMarker?: string
+	/** Keep pre-exit output when testing crash diagnostics. Defaults to clearing for clean relaunches. */
+	clearOnExit?: boolean
 	/** Expected startup text; override for scenarios that exit before showing the editor. */
 	startupText?: string
 	/**
@@ -561,7 +565,8 @@ export function launchKimchi(
 		throw new Error(
 			`launchKimchi: pidfile wrapper did not apply — the 'cd … &&' prefix no longer matches the launch command`,
 		)
-	const exitMarker = options.exitMarker ? `; printf '\\033c%s\\n' ${sh(options.exitMarker)}` : ""
+	const clear = options.clearOnExit === false ? "" : "\\033c"
+	const exitMarker = options.exitMarker ? `; printf '${clear}%s\\n' ${sh(options.exitMarker)}` : ""
 	terminal.submit(`${wrapped}${exitMarker}`)
 }
 
@@ -659,7 +664,7 @@ export async function runKimchiSession(
 	options: RunKimchiSessionOptions,
 	body: (fixture: KimchiFixture, trace: TuiScenarioTrace) => Promise<void>,
 ): Promise<void> {
-	const { artifactName, beforeReady, exitMarker, startupText = PROMPT_READY, ...fixtureOptions } = options
+	const { artifactName, beforeReady, clearOnExit, exitMarker, startupText = PROMPT_READY, ...fixtureOptions } = options
 	const fixture = await createKimchiFixture(fixtureOptions)
 	let artifactWritten = false
 	const steps: TuiStepSnapshot[] = []
@@ -675,7 +680,7 @@ export async function runKimchiSession(
 			fixture,
 			fixtureOptions.extraArgs ?? [],
 			{ ...fixtureOptions.env, ...fixture.seedEnv },
-			{ exitMarker },
+			{ exitMarker, clearOnExit },
 		)
 		if (beforeReady) await beforeReady(terminal)
 		await waitForText(terminal, startupText, { timeoutMs: STARTUP_TIMEOUT_MS })

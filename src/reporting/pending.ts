@@ -151,7 +151,12 @@ function cleanup(dir: string, now: number): void {
 	}
 }
 
-export function takePending(dir: string, account: string, now: number = Date.now()): PendingTake {
+export function takePending(
+	dir: string,
+	account: string,
+	now: number = Date.now(),
+	options: { anonymous?: boolean } = {},
+): PendingTake {
 	const claims: ClaimedFile[] = []
 	const newest: PendingEntry[] = []
 	cleanup(dir, now)
@@ -174,7 +179,10 @@ export function takePending(dir: string, account: string, now: number = Date.now
 			const batch = readEntries(claim, now)
 			const own: PendingEntry[] = []
 			const other: PendingEntry[] = []
-			for (const entry of batch) (entry.account === account ? own : other).push(entry)
+			for (const entry of batch) {
+				const isOwn = entry.account === account || (options.anonymous === true && entry.account === "")
+				;(isOwn ? own : other).push(entry)
+			}
 			// Foreign reports become independently waitable before this sender finishes.
 			if (other.length > 0) appendPending(dir, other, now)
 			const queued = new Set<PendingEntry>()

@@ -27,7 +27,7 @@ import {
 import type { ReportDestination } from "./report.js"
 import { scrubText } from "./scrub.js"
 import { cleanSessionFacts, cleanTrail, type SessionFacts } from "./session-trail.js"
-import { isCatalogId, isReason, isSite, SITES } from "./sites.js"
+import { isCatalogId, isEventName, isOwnExtension, isReason, isSite, isUnhandledSite, SITES } from "./sites.js"
 
 export interface SentryDestinationOptions {
 	dsn: string
@@ -43,13 +43,19 @@ export function cleanOrganizationId(value: unknown): string | undefined {
 	return typeof value === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(value) ? value : undefined
 }
 
-const CATALOG_VALUE_KEYS = new Set(
-	Object.values(SITES).flatMap((site) =>
-		Object.entries(site.values)
-			.filter(([, spec]) => spec.kind === "catalogId")
-			.map(([key]) => key),
-	),
-)
+function valueKeys(kind: "catalogId" | "ownExtension" | "eventName"): ReadonlySet<string> {
+	return new Set(
+		Object.values(SITES).flatMap((site) =>
+			Object.entries(site.values)
+				.filter(([, spec]) => spec.kind === kind)
+				.map(([key]) => key),
+		),
+	)
+}
+
+const CATALOG_VALUE_KEYS = valueKeys("catalogId")
+const OWN_EXTENSION_VALUE_KEYS = valueKeys("ownExtension")
+const EVENT_NAME_VALUE_KEYS = valueKeys("eventName")
 // Sentry derives a location from the sender's address unless it is told never to look at it.
 const SENTRY_SDK = { name: "kimchi.harness", version: SDK_VERSION, settings: { infer_ip: "never" as const } }
 
@@ -244,7 +250,7 @@ export function toEvent(record: ProblemRecord, extras: { organizationId?: string
 	breadcrumbs.sort((left, right) => (left.timestamp ?? 0) - (right.timestamp ?? 0))
 	return {
 		platform: "node",
-		level: "error",
+		level: isUnhandledSite(record.site) ? "fatal" : "error",
 		timestamp: Date.parse(record.at) / 1000,
 		...(record.facts?.version !== undefined ? { release: record.facts.version } : {}),
 		...(contexts !== undefined ? { contexts } : {}),
@@ -257,6 +263,7 @@ export function toEvent(record: ProblemRecord, extras: { organizationId?: string
 						values: [
 							{
 								type: recordMessage(record),
+								mechanism: { type: "generic", handled: !isUnhandledSite(record.site) },
 								value:
 									error.message !== undefined && errorClass !== undefined
 										? `${errorClass}: ${error.message}`
@@ -324,6 +331,8 @@ function cleanAttribute(name: string, value: unknown): string | number | boolean
 	if (name === "errorMessage") return isFixedErrorMessage(value) ? value : undefined
 	if (isSystemAttributeName(name)) return cleanSystemFacts({ [name]: value })?.[name]
 	if (CATALOG_VALUE_KEYS.has(name)) return isCatalogId(value) ? value : undefined
+	if (OWN_EXTENSION_VALUE_KEYS.has(name)) return isOwnExtension(value) ? value : undefined
+	if (EVENT_NAME_VALUE_KEYS.has(name)) return isEventName(value) ? value : undefined
 	if (typeof value === "string") return scrubText(value)
 	if (typeof value === "boolean") return value
 	if (typeof value === "number" && Number.isFinite(value)) return value
@@ -343,6 +352,8 @@ function cleanTag(name: string, value: unknown): string | undefined {
 	if (name === "errorMessage") return isFixedErrorMessage(value) ? value : undefined
 	if (isSystemAttributeName(name)) return undefined
 	if (CATALOG_VALUE_KEYS.has(name)) return isCatalogId(value) ? value : undefined
+	if (OWN_EXTENSION_VALUE_KEYS.has(name)) return isOwnExtension(value) ? value : undefined
+	if (EVENT_NAME_VALUE_KEYS.has(name)) return isEventName(value) ? value : undefined
 	if (typeof value === "string") return scrubText(value)
 	if (typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value)))
 		return scrubText(String(value))
@@ -572,7 +583,8 @@ export function scrubEvent(event: Event): Event | null {
 		if (typeof event.event_id === "string") cleaned.event_id = event.event_id
 		if (typeof event.timestamp === "number" && Number.isFinite(event.timestamp)) cleaned.timestamp = event.timestamp
 		if (typeof event.platform === "string") cleaned.platform = event.platform
-		if (event.level !== undefined) cleaned.level = event.level
+		if (event.level === "fatal" || event.level === "error" || event.level === "warning" || event.level === "info")
+			cleaned.level = event.level
 		if (typeof event.release === "string") cleaned.release = event.release
 		if (typeof event.environment === "string") cleaned.environment = event.environment
 		cleaned.sdk = { ...SENTRY_SDK, settings: { ...SENTRY_SDK.settings } }
@@ -582,6 +594,11 @@ export function scrubEvent(event: Event): Event | null {
 			cleaned.exception = {
 				values: (event.exception.values ?? []).map((exception) => {
 					const type = cleanExceptionTitle(exception.type)
+					const mechanism = exception.mechanism
+					const cleanedMechanism =
+						isObject(mechanism) && mechanism.type === "generic" && typeof mechanism.handled === "boolean"
+							? { type: "generic" as const, handled: mechanism.handled }
+							: undefined
 					const frames = exception.stacktrace?.frames
 						?.slice(0, 50)
 						.map((frame) => {
@@ -593,6 +610,7 @@ export function scrubEvent(event: Event): Event | null {
 						.filter((frame) => frame !== undefined)
 					return {
 						...(type !== undefined ? { type } : {}),
+						...(cleanedMechanism !== undefined ? { mechanism: cleanedMechanism } : {}),
 						value: cleanExceptionDetail(exception.value),
 						...(frames !== undefined ? { stacktrace: { frames } } : {}),
 					}
@@ -872,11 +890,12 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 					countOutcomeCollectors.delete(requests)
 				}
 			},
-			send(record) {
+			send(record, sendOptions) {
 				try {
 					let organizationId: string | undefined
 					try {
-						organizationId = cleanOrganizationId(options.organizationId?.())
+						organizationId =
+							sendOptions?.withoutOrganization === true ? undefined : cleanOrganizationId(options.organizationId?.())
 					} catch {
 						organizationId = undefined
 					}

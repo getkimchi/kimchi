@@ -1,14 +1,17 @@
 import { arch, cpus, platform, release, totalmem } from "node:os"
 import { join } from "node:path"
 import { defaultAgentDir } from "../agent-dir.js"
+import { getEnvironmentApiKey } from "../config.js"
 import { classifyVersion } from "../extensions/build-info.js"
 import { readE2eSeam } from "../extensions/e2e-seam.js"
 import { getOrgPolicyStatus } from "../org-policy.js"
 import { startConsoleLineCapture } from "./console-lines.js"
+import { type CrashInteractiveModeClass, installCrashHooks } from "./crash-hooks.js"
 import { SENTRY_DSN } from "./dsn.js"
 import { createReportingGate } from "./gate.js"
 import { cleanClientName, cleanCommandName, cleanSystemFacts, type RunMode, type SystemFacts } from "./record.js"
 import { disableReporting, initReporting } from "./report.js"
+import { startReportSender } from "./sender.js"
 
 function readSystemFact<K extends keyof SystemFacts>(system: SystemFacts, key: K, read: () => SystemFacts[K]): void {
 	try {
@@ -39,9 +42,12 @@ export function startReporting(options: {
 	runMode: RunMode
 	version: string
 	clientName: () => string | undefined
+	interactiveMode?: CrashInteractiveModeClass
+	backgroundSender?: boolean
 	command?: string
 }): void {
 	try {
+		installCrashHooks({ interactiveMode: options.interactiveMode })
 		const sinkPath = readE2eSeam("KIMCHI_E2E_REPORT_SINK")
 		const classified = classifyVersion(options.version)
 		const channel = options.version === "0.0.0" ? "dev" : classified.channel
@@ -72,6 +78,9 @@ export function startReporting(options: {
 			runCountsDir: join(process.env.KIMCHI_CODING_AGENT_DIR ?? defaultAgentDir(), "report-runs"),
 			release: options.version,
 			channel,
+			...(options.backgroundSender === false
+				? {}
+				: { startSender: () => void startReportSender({ apiKey: getEnvironmentApiKey() }) }),
 			loadDestination: async (canSend) => {
 				const { createSentryDestination } = await import("./sentry.js")
 				return createSentryDestination({

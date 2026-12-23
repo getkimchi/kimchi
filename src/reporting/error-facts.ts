@@ -173,12 +173,21 @@ function stackFacts(
 	}
 }
 
-export function describeErrorText(stack: string, isOwnFrame: (path: string) => boolean = isOwnFramePath): ErrorFacts {
+export function describeErrorText(
+	stack: string,
+	isOwnFrame: (path: string) => boolean = isOwnFramePath,
+	message?: string,
+): ErrorFacts {
+	const fixedMessage = isFixedErrorMessage(message) ? message : undefined
 	try {
 		const parsed = stackFacts(stack, isOwnFrame)
-		return { type: "Error", ...(parsed.frames.length > 0 ? { frames: parsed.frames } : {}) }
+		return {
+			type: "Error",
+			...(fixedMessage !== undefined ? { message: fixedMessage } : {}),
+			...(parsed.frames.length > 0 ? { frames: parsed.frames } : {}),
+		}
 	} catch {
-		return { type: "Error" }
+		return { type: "Error", ...(fixedMessage !== undefined ? { message: fixedMessage } : {}) }
 	}
 }
 
