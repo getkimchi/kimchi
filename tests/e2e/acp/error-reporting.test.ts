@@ -81,6 +81,10 @@ async function stopThroughStdin(current: AcpFixture): Promise<void> {
 	expect(result).toEqual({ exitCode: 0, signal: null })
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
 function sinkItems(path: string): Array<{ type: string; payload: Record<string, unknown> }> {
 	if (!existsSync(path)) return []
 	const items: Array<{ type: string; payload: Record<string, unknown> }> = []
@@ -92,10 +96,22 @@ function sinkItems(path: string): Array<{ type: string; payload: Record<string, 
 			.map((part) => JSON.parse(part) as Record<string, unknown>)
 		for (let index = 0; index < envelope.length - 1; index++) {
 			const type = envelope[index].type
-			if (type === "event" || type === "log") items.push({ type, payload: envelope[index + 1] })
+			const payload = envelope[index + 1]
+			if (type === "event") items.push({ type, payload })
+			if (type === "log" && Array.isArray(payload.items)) {
+				for (const entry of payload.items) if (isRecord(entry)) items.push({ type, payload: entry })
+			}
 		}
 	}
 	return items
+}
+
+function reportAttribute(payload: Record<string, unknown>, name: string): unknown {
+	const attributes = payload.attributes
+	if (!isRecord(attributes)) return undefined
+	const value = attributes[name]
+	if (isRecord(value) && "value" in value) return value.value
+	return value
 }
 
 afterEach(async () => {
@@ -135,7 +151,7 @@ export default (pi) => {
 		expect(ownSourceCount).toBeGreaterThan(0)
 	})
 
-	it("sends one scrubbed bad-request event with session, trace and client identity", async () => {
+	it("sends one scrubbed bad-request event and a repeat summary with session and client identity", async () => {
 		const { fixture: current, sinkPath } = await startReportingFixture("error-reporting-user-choice", "USER_CHOICE")
 		const sessionId = await runThreeFailures(current)
 		const request = current.fake.requests.find((entry) => entry.url.startsWith("/openai/v1/chat/completions"))
@@ -145,7 +161,8 @@ export default (pi) => {
 		expect(traceId).toMatch(/^[0-9a-f]{32}$/)
 
 		await stopThroughStdin(current)
-		const events = sinkItems(sinkPath).filter((item) => item.type === "event")
+		const items = sinkItems(sinkPath)
+		const events = items.filter((item) => item.type === "event")
 		expect(events).toHaveLength(1)
 		expect(events[0].payload).toMatchObject({
 			message: "model_request: bad_request",
@@ -175,9 +192,45 @@ export default (pi) => {
 		expect(breadcrumbs).toEqual(
 			expect.arrayContaining([expect.objectContaining({ category: "model_response", data: { status: 400 } })]),
 		)
-		const contexts = events[0].payload.contexts as { harness?: { turn_count?: unknown } } | undefined
+		const contexts = events[0].payload.contexts as
+			| { harness?: { model?: unknown; thinking_level?: unknown; turn_count?: unknown } }
+			| undefined
+		expect(contexts?.harness?.model).toBe("basic")
+		expect(typeof contexts?.harness?.thinking_level).toBe("string")
 		expect(typeof contexts?.harness?.turn_count).toBe("number")
 		expect(contexts?.harness?.turn_count as number).toBeGreaterThanOrEqual(1)
+
+		const repeats = items.filter(
+			(item) => item.type === "log" && reportAttribute(item.payload, "eventType") === "repeat",
+		)
+		expect(repeats).toHaveLength(1)
+		const summary = repeats[0].payload
+		expect(summary.body).toBe("model_request: bad_request")
+		expect({
+			httpStatusCode: reportAttribute(summary, "httpStatusCode"),
+			retryable: reportAttribute(summary, "retryable"),
+			attempts: reportAttribute(summary, "attempts"),
+			subagent: reportAttribute(summary, "subagent"),
+			thirdPartyProvider: reportAttribute(summary, "thirdPartyProvider"),
+			provider: reportAttribute(summary, "provider"),
+			model: reportAttribute(summary, "model"),
+			sessionModel: reportAttribute(summary, "sessionModel"),
+			sessionThinkingLevel: reportAttribute(summary, "sessionThinkingLevel"),
+			sessionTurnCount: reportAttribute(summary, "sessionTurnCount"),
+			repeatCount: reportAttribute(summary, "repeatCount"),
+		}).toEqual({
+			httpStatusCode: 400,
+			retryable: false,
+			attempts: 1,
+			subagent: false,
+			thirdPartyProvider: false,
+			provider: "kimchi-dev/openai",
+			model: "basic",
+			sessionModel: contexts?.harness?.model,
+			sessionThinkingLevel: contexts?.harness?.thinking_level,
+			sessionTurnCount: 3,
+			repeatCount: 2,
+		})
 		const raw = readFileSync(sinkPath, "utf8")
 		for (const seed of [PROMPT_SEED, PROVIDER_SEED, API_KEY_SEED, current.homeDir]) expect(raw).not.toContain(seed)
 	})

@@ -71,8 +71,9 @@ interface PairState {
 	repeats: number
 	count: number
 	revision: number
-	lastTraceId?: string
 	values: ProblemRecord["values"]
+	session: ProblemRecord["session"]
+	lastTraceId?: string
 }
 
 interface SessionState {
@@ -488,14 +489,9 @@ export function reportProblem<S extends SiteId>(problem: Problem<S>, options: Re
 		const sessionId = cleanSessionId(problem.sessionId)
 		const traceId = cleanTraceId(problem.traceId)
 		const sanitized = sanitizeValues(problem.site, problem.values)
+		const snapshot = sessionSnapshot(sessionId)
 		dropped.undeclaredValues += sanitized.dropped
 		const distinct = SITES[problem.site].distinctBy.map((key) => sanitized.values[key])
-		const distinctValues = Object.fromEntries(
-			SITES[problem.site].distinctBy.flatMap((key) => {
-				const value = sanitized.values[key]
-				return value === undefined ? [] : [[key, value]]
-			}),
-		)
 		if (problem.site !== "crash") {
 			const sessionKey = sessionId ?? SHARED_SESSION
 			const session = sessionFor(sessionKey)
@@ -503,6 +499,8 @@ export function reportProblem<S extends SiteId>(problem: Problem<S>, options: Re
 			const key = JSON.stringify([problem.site, problem.reason, problem.class, distinct])
 			const existing = session.pairs.get(key)
 			if (existing) {
+				existing.values = sanitized.values
+				existing.session = snapshot.session
 				if (traceId !== undefined) existing.lastTraceId = traceId
 				existing.repeats++
 				existing.count++
@@ -519,8 +517,9 @@ export function reportProblem<S extends SiteId>(problem: Problem<S>, options: Re
 				repeats: 0,
 				count: 1,
 				revision: reportingEpoch(),
+				values: sanitized.values,
+				session: snapshot.session,
 				lastTraceId: traceId,
-				values: distinctValues,
 			})
 		}
 
@@ -530,7 +529,6 @@ export function reportProblem<S extends SiteId>(problem: Problem<S>, options: Re
 				: problem.error !== undefined
 					? describeError(problem.error)
 					: undefined
-		const snapshot = sessionSnapshot(sessionId)
 		const logs = problem.class === "issue" ? renderConsoleLines(rememberedConsoleLines()) : undefined
 		const record: ProblemRecord = {
 			v: 1,
@@ -588,6 +586,7 @@ export function endReportingSession(sessionId: string): void {
 					...(cleaned !== undefined ? { sessionId: cleaned } : {}),
 					...(pair.lastTraceId !== undefined ? { traceId: pair.lastTraceId } : {}),
 					values: pair.values,
+					...(pair.session !== undefined ? { session: pair.session } : {}),
 					repeatCount: pair.repeats,
 				})
 			}

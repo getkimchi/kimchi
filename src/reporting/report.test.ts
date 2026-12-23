@@ -28,7 +28,13 @@ import {
 	userReportGateState,
 } from "./report.js"
 import { noteRunEnded, type RunBucket } from "./run-counts.js"
-import { recordStep, resetSessionTrailForTests, sessionSnapshot, updateSessionFacts } from "./session-trail.js"
+import {
+	endSessionTrail,
+	recordStep,
+	resetSessionTrailForTests,
+	sessionSnapshot,
+	updateSessionFacts,
+} from "./session-trail.js"
 import { buildUserReport, type UserReport } from "./user-report.js"
 
 const NOW = Date.parse("2026-01-08T00:00:00.000Z")
@@ -939,24 +945,112 @@ describe("session facts and trails", () => {
 })
 
 describe("session deduplication and rate limits", () => {
-	it("sends one issue per session and a repeat summary at shutdown", async () => {
+	it("sends the latest repeat values and session facts in the shutdown summary", async () => {
 		const subject = fixture()
-		for (let index = 0; index < 3; index++) {
-			reportProblem({ sessionId: session(1), site: "model_request", reason: "bad_request", class: "issue" })
+		for (const [attempts, model, thinkingLevel, turnCount] of [
+			[1, "kimi-k3.1-pro", "low", 4],
+			[2, "kimi-k3.1-pro", "medium", 5],
+			[3, "kimi-k3.1-mini", "high", 6],
+		] as const) {
+			updateSessionFacts(session(1), { model: "kimi-k3.1-pro", thinkingLevel, turnCount })
+			reportProblem({
+				sessionId: session(1),
+				site: "model_request",
+				reason: "bad_request",
+				class: "issue",
+				traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+				values: {
+					attempts,
+					retryable: false,
+					subagent: false,
+					thirdPartyProvider: false,
+					provider: "kimchi-dev",
+					model,
+				},
+			})
 		}
 		await flushReporting()
 		expect(subject.sent).toHaveLength(1)
 		endReportingSession(session(1))
 		await flushReporting()
+
 		expect(subject.sent).toHaveLength(2)
 		expect(subject.sent[1]).toMatchObject({
 			site: "model_request",
 			reason: "bad_request",
 			class: "handled",
 			sessionId: session(1),
-			values: {},
+			traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+			values: {
+				attempts: 3,
+				retryable: false,
+				subagent: false,
+				thirdPartyProvider: false,
+				provider: "kimchi-dev",
+				model: "kimi-k3.1-mini",
+			},
+			session: { model: "kimi-k3.1-pro", thinkingLevel: "high", turnCount: 6 },
 			repeatCount: 2,
 		})
+		expect(subject.sent[1]).not.toHaveProperty("trail")
+		expect(subject.sent[1]).not.toHaveProperty("logLines")
+		expect(subject.sent[1]).not.toHaveProperty("error")
+	})
+
+	it("keeps the latest session facts after the session trail has ended", async () => {
+		const subject = fixture()
+		updateSessionFacts(session(1), { model: "kimi-k3.1-pro", thinkingLevel: "low", turnCount: 1 })
+		reportProblem({
+			sessionId: session(1),
+			site: "model_request",
+			reason: "bad_request",
+			class: "issue",
+			values: { attempts: 1 },
+		})
+		updateSessionFacts(session(1), { model: "kimi-k3.1-mini", thinkingLevel: "high", turnCount: 2 })
+		reportProblem({
+			sessionId: session(1),
+			site: "model_request",
+			reason: "bad_request",
+			class: "issue",
+			values: { attempts: 2 },
+		})
+		await flushReporting()
+
+		endSessionTrail(session(1))
+		endReportingSession(session(1))
+		await flushReporting()
+
+		expect(subject.sent).toHaveLength(2)
+		expect(subject.sent[1]).toMatchObject({
+			values: { attempts: 2 },
+			session: { model: "kimi-k3.1-mini", thinkingLevel: "high", turnCount: 2 },
+			repeatCount: 1,
+		})
+	})
+
+	it("drops and counts undeclared values on a repeated occurrence", async () => {
+		const subject = fixture()
+		reportProblem({
+			sessionId: session(1),
+			site: "model_request",
+			reason: "bad_request",
+			class: "issue",
+			values: { attempts: 1 },
+		})
+		const repeatedValues = { attempts: 2, retryable: false, undeclared: "discard" }
+		reportProblem({
+			sessionId: session(1),
+			site: "model_request",
+			reason: "bad_request",
+			class: "issue",
+			values: repeatedValues,
+		})
+		endReportingSession(session(1))
+		await flushReporting()
+
+		expect(droppedReportCounts().undeclaredValues).toBe(1)
+		expect(subject.sent[1]?.values).toEqual({ attempts: 2, retryable: false })
 	})
 
 	it("sends a handled report and a later issue with the same site and reason", async () => {
@@ -1045,6 +1139,7 @@ describe("session deduplication and rate limits", () => {
 			{ extension: "first", event: "message_end" },
 			{ extension: "first", event: "message_end" },
 			{ extension: "second", event: "message_end" },
+			{ extension: "second", event: "message_end" },
 			{ extension: "first", event: "agent_end" },
 		] as const) {
 			reportProblem({
@@ -1064,11 +1159,11 @@ describe("session deduplication and rate limits", () => {
 		])
 		endReportingSession(session(1))
 		await flushReporting()
-		expect(subject.sent).toHaveLength(4)
-		expect(subject.sent[3]).toMatchObject({
-			values: { extension: "first", event: "message_end" },
-			repeatCount: 1,
-		})
+		expect(subject.sent).toHaveLength(5)
+		expect(subject.sent.slice(3)).toMatchObject([
+			{ values: { extension: "first", event: "message_end" }, repeatCount: 1 },
+			{ values: { extension: "second", event: "message_end" }, repeatCount: 1 },
+		])
 	})
 
 	it("keeps the cap of 20 distinct report keys per session", async () => {
