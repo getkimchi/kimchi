@@ -227,6 +227,20 @@ describe("createCliSsoCallbacks", () => {
 		expect(console.log).toHaveBeenCalledWith(expect.stringContaining("https://login.kimchi.dev/authorize?x=1"))
 	})
 
+	it("tells the user to use the printed link when the browser cannot be opened", async () => {
+		const { callbacks } = make()
+		openMock.mockRejectedValueOnce(new Error("spawn xdg-open ENOENT"))
+
+		callbacks.onAuth({ url: "https://login.kimchi.dev/authorize?x=1", instructions: "Complete sign-in." })
+
+		await vi.waitFor(() =>
+			expect(console.log).toHaveBeenCalledWith(
+				"Couldn't open your browser automatically. Please visit the URL above manually.",
+			),
+		)
+		expect(console.log).toHaveBeenCalledWith(expect.stringContaining("https://login.kimchi.dev/authorize?x=1"))
+	})
+
 	it("skips the browser open under the e2e seam", async () => {
 		vi.stubEnv("KIMCHI_E2E_FAKE_BROWSER_OPEN", "1")
 		const { callbacks } = make()

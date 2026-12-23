@@ -7,10 +7,18 @@
  */
 
 import type { ChildProcess } from "node:child_process"
-import open from "open"
 import { resolveEndpoints } from "../config.js"
 import { readE2eSeam } from "../extensions/e2e-seam.js"
+import { openUrlInBrowser } from "../utils/open-url-in-browser.js"
 import { generateState, startCallbackServer } from "./callback-server.js"
+
+/** Thrown by authenticateViaBrowser when `onOpenFailure` is "fail" and no browser could be opened. */
+export class BrowserOpenError extends Error {
+	constructor() {
+		super("Browser login failed: could not open a browser")
+		this.name = "BrowserOpenError"
+	}
+}
 
 export interface BrowserAuthOptions {
 	/** Base URL of the Kimchi web app (default: https://app.kimchi.dev) */
@@ -19,6 +27,11 @@ export interface BrowserAuthOptions {
 	quiet?: boolean
 	/** Injected open function for testing */
 	_open?: (url: string) => Promise<ChildProcess | undefined>
+	/** What to do when the browser cannot be opened. "wait" (the default) logs
+	 *  the link and keeps waiting for the callback, which suits a terminal where
+	 *  the user can open the link. "fail" ends the flow with a BrowserOpenError,
+	 *  for clients that have no place to show the link while they wait. */
+	onOpenFailure?: "wait" | "fail"
 	/** Optional callback to receive status messages instead of console.log */
 	onMessage?: (message: string) => void
 	/** Optional callback invoked with the browser URL before the browser opens */
@@ -78,10 +91,11 @@ export async function authenticateViaBrowser(options: BrowserAuthOptions = {}): 
 			log("If the browser did not open automatically, visit the URL above.")
 		} else {
 			log("Opening your browser to complete login…")
-			const opener = options._open ?? open
+			const opener = options._open ?? openUrlInBrowser
 			try {
 				await opener(browserUrl)
 			} catch {
+				if (options.onOpenFailure === "fail") throw new BrowserOpenError()
 				log("Couldn't open your browser automatically. Please visit the URL above manually.")
 			}
 		}

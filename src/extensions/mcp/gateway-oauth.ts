@@ -1,4 +1,4 @@
-import open from "open"
+import { openUrlInBrowser } from "../../utils/open-url-in-browser.js"
 import {
 	type GatewayConnectorContext,
 	GatewayConnectorError,
@@ -163,7 +163,7 @@ export async function runGatewayOAuth(
 		if (options.signal?.aborted) return { ok: false, error: "cancelled" }
 		return { ok: false, error: error instanceof Error ? error.message : String(error) }
 	}
-	const openUrl = options.openUrl ?? (open as (url: string) => Promise<unknown>)
+	const openUrl = options.openUrl ?? ((url: string): Promise<unknown> => openUrlInBrowser(url))
 	try {
 		await openUrl(start.authorizeUri)
 	} catch {
