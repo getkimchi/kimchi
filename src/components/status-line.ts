@@ -548,7 +548,7 @@ function buildRemoteSegment(theme: Theme): Segment | null {
 
 function buildModelSegment(ctx: ExtensionContext, theme: Theme): Segment {
 	const modelId = ctx.model?.id ?? "n/a"
-	const text = `${accentText(theme, modelId)} ${dimText(theme, "→ ctrl+p")}`
+	const text = `${dimText(theme, modelId)} ${dimText(theme, "→ ctrl+p")}`
 	return { id: "model", text, width: visibleWidth(text) }
 }
 
