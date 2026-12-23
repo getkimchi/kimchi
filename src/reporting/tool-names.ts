@@ -21,6 +21,7 @@ export const OWN_TOOL_NAMES: ReadonlySet<string> = new Set([
 	"edit",
 	"find",
 	"get_subagent_result",
+	"get_usage_report",
 	"grep",
 	"list_agents",
 	"list_models",
