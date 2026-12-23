@@ -17,6 +17,7 @@ import { type ConsoleLogLevel, cleanUnmatchedLogLineCount, isRenderedLogText } f
 import {
 	type Channel,
 	cleanClientName,
+	cleanCommandName,
 	cleanOrganizationId,
 	cleanSessionId,
 	cleanSystemFacts,
@@ -135,6 +136,7 @@ const KNOWN_ATTRIBUTES = new Set([
 	"os",
 	"arch",
 	"acpClient",
+	"command",
 	"errorType",
 	"nodeErrorCode",
 	"errorMessage",
@@ -159,6 +161,7 @@ function recordAttributes(record: ProblemRecord): Record<string, string | number
 	if (record.facts?.os !== undefined) attributes.os = record.facts.os
 	if (record.facts?.arch !== undefined) attributes.arch = record.facts.arch
 	if (record.facts?.clientName !== undefined) attributes.acpClient = record.facts.clientName
+	if (record.facts?.command !== undefined) attributes.command = record.facts.command
 	for (const [key, value] of Object.entries(record.values)) attributes[key] = value
 	if (record.error?.type !== undefined) attributes.errorType = record.error.type
 	if (record.error?.code !== undefined) attributes.nodeErrorCode = record.error.code
@@ -182,6 +185,7 @@ function systemContexts(input: {
 	channel?: Channel
 	runMode?: RunMode
 	clientName?: string
+	command?: string
 }): NonNullable<Event["contexts"]> {
 	const system = input.system
 	const contexts: NonNullable<Event["contexts"]> = {
@@ -205,6 +209,7 @@ function systemContexts(input: {
 			...(input.channel !== undefined ? { channel: input.channel } : {}),
 			...(input.runMode !== undefined ? { run_mode: input.runMode } : {}),
 			...(input.clientName !== undefined ? { client_name: input.clientName } : {}),
+			...(input.command !== undefined ? { command: input.command } : {}),
 			...(system?.uptimeSeconds !== undefined ? { uptime_seconds: system.uptimeSeconds } : {}),
 			...(system?.heapUsedMb !== undefined ? { heap_used_mb: system.heapUsedMb } : {}),
 			...(system?.terminalColumns !== undefined ? { terminal_columns: system.terminalColumns } : {}),
@@ -235,6 +240,7 @@ function eventContexts(record: ProblemRecord): NonNullable<Event["contexts"]> | 
 					channel: record.facts.channel,
 					runMode: record.facts.runMode,
 					clientName: record.facts.clientName,
+					command: record.facts.command,
 				})
 	if (record.unmatchedLogLines !== undefined) {
 		contexts.harness = { ...contexts.harness, unmatched_log_lines: record.unmatchedLogLines }
@@ -429,6 +435,7 @@ function harnessLogIncluded(value: unknown): "true" | "false" | undefined {
 function cleanAttribute(name: string, value: unknown): string | number | boolean | undefined {
 	if (name === "harnessLogIncluded") return harnessLogIncluded(value)
 	if (name === "organizationId") return cleanOrganizationId(value)
+	if (name === "command") return cleanCommandName(value)
 	if (Object.hasOwn(SESSION_ATTRIBUTE_FACTS, name)) return cleanSessionAttribute(name, value)
 	if (name === "sessionId") return cleanSessionId(value)
 	if (name === "traceId") return cleanTraceId(value)
@@ -447,6 +454,7 @@ function cleanAttribute(name: string, value: unknown): string | number | boolean
 function cleanTag(name: string, value: unknown): string | undefined {
 	if (name === "harnessLogIncluded") return harnessLogIncluded(value)
 	if (name === "organizationId") return cleanOrganizationId(value)
+	if (name === "command") return cleanCommandName(value)
 	if (Object.hasOwn(SESSION_ATTRIBUTE_FACTS, name)) {
 		const sessionAttribute = cleanSessionAttribute(name, value)
 		return sessionAttribute === undefined ? undefined : String(sessionAttribute)
@@ -529,7 +537,12 @@ function cleanChannel(value: unknown): Channel | undefined {
 }
 
 function cleanRunMode(value: unknown): string | undefined {
-	return value === "tui" || value === "print" || value === "json" || value === "rpc" || value === "acp"
+	return value === "tui" ||
+		value === "print" ||
+		value === "json" ||
+		value === "rpc" ||
+		value === "acp" ||
+		value === "command"
 		? value
 		: undefined
 }
@@ -565,6 +578,7 @@ const HARNESS_CONTEXT: ContextAllowList = {
 	channel: cleanChannel,
 	run_mode: cleanRunMode,
 	client_name: cleanClientName,
+	command: cleanCommandName,
 	uptime_seconds: cleanSystemContextFact("uptimeSeconds"),
 	heap_used_mb: cleanSystemContextFact("heapUsedMb"),
 	terminal_columns: cleanSystemContextFact("terminalColumns"),
