@@ -1275,27 +1275,39 @@ describe("christmas todo celebration", () => {
 		delete process.env.KIMCHI_XMAS
 	})
 
-	it("builds a small tree with one ornament per completed todo", () => {
-		const lines = buildTodoChristmasTree(theme, 3)
-		expect(lines).toHaveLength(5)
+	it("builds the balanced small tree with ornaments in every slot", () => {
+		const lines = buildTodoChristmasTree(theme, 2)
+		// Four rows: star, crown, ornament tier, trunk — all at one width.
+		expect(lines).toHaveLength(4)
+		expect(new Set(lines.map((line) => visibleWidth(line))).size).toBe(1)
 		expect(lines[0]).toContain("★")
-		expect(lines[4]).toContain("┃")
-		// 3 ornaments placed, remaining slots stay tree.
-		const ornaments = lines.join("").match(/●/g)?.length ?? 0
-		expect(ornaments).toBe(3)
+		expect(lines[1]).toContain("▲▲▲")
+		expect(lines[3]).toContain("┃")
+		expect((lines.join("").match(/●/g) ?? []).length).toBe(2)
+		// Three completed todos still use the small tree.
+		expect(buildTodoChristmasTree(theme, 3)).toHaveLength(4)
 	})
 
-	it("scales to the large tree past five todos and notes the surplus past nine", () => {
-		const large = buildTodoChristmasTree(theme, 7)
-		expect((large.join("").match(/●/g) ?? []).length).toBe(7)
-
-		const overflowing = buildTodoChristmasTree(theme, 12)
-		expect(overflowing).toHaveLength(6)
-		expect((overflowing.join("").match(/●/g) ?? []).length).toBe(9)
-		expect(overflowing[5]).toContain("+3")
+	it("scales to the large tree past three todos with all five slots ornamented", () => {
+		const ornamentColors: string[] = []
+		const colorTheme = {
+			fg: (color: string, text: string) => {
+				if (text === "●") ornamentColors.push(color)
+				return text
+			},
+		} as Theme
+		for (const count of [4, 7, 12]) {
+			const large = buildTodoChristmasTree(colorTheme, count)
+			expect(large).toHaveLength(5)
+			expect(new Set(large.map((line) => visibleWidth(line))).size).toBe(1)
+			expect((large.join("").match(/●/g) ?? []).length).toBe(5)
+			expect(large[4]).toContain("┃")
+		}
+		// Every ornament slot is filled, cycling the palette.
+		expect(ornamentColors.slice(0, 5)).toEqual(["mdLink", "error", "mdLink", "mdLink", "error"])
 	})
 
-	it("renders the tree as the strip body when every todo is completed", () => {
+	it("keeps the todo items visible and puts the tree beside them when every todo is completed", () => {
 		const setWidget = vi.fn()
 		const ctx = createUiContext(TEST_SESSION_ID, setWidget)
 		applyWriteTodos(
@@ -1312,9 +1324,40 @@ describe("christmas todo celebration", () => {
 		const component = setWidget.mock.calls[0][1]
 		const instance = component({ requestRender: vi.fn() }, theme)
 		const lines = instance.render(80)
+		const text = lines.join("\n")
 		expect(lines[0]).toContain("2/2 ✓")
-		expect(lines.join("")).toContain("★")
-		expect(lines.join("")).toContain("●")
+		// Items share rows with the tree (left of them): same strip height.
+		expect(lines[1]).toContain("★")
+		expect(lines[1]).toContain("wrap")
+		expect(lines[1].indexOf("★")).toBeLessThan(lines[1].indexOf("wrap"))
+		expect(lines[2]).toContain("deliver")
+		expect(text).toContain("●")
+		// Header + small tree's four rows; the tree is not stacked below.
+		expect(lines).toHaveLength(1 + buildTodoChristmasTree(theme, 2).length)
+	})
+
+	it("drops the tree on narrow terminals and keeps the rows inside the width", () => {
+		const setWidget = vi.fn()
+		const ctx = createUiContext(TEST_SESSION_ID, setWidget)
+		applyWriteTodos(
+			{
+				todos: [
+					{ content: "wrap", status: "completed" },
+					{ content: "deliver", status: "completed" },
+				],
+			},
+			TEST_SESSION_ID,
+		)
+		syncTodoWidget(ctx)
+		const component = setWidget.mock.calls[0][1]
+		const instance = component({ requestRender: vi.fn() }, theme)
+
+		expect(instance.render(80).join("")).toContain("★")
+		const narrow = instance.render(24)
+		const text = narrow.join("")
+		expect(text).not.toContain("★")
+		expect(text).toContain("wrap")
+		for (const line of narrow) expect(visibleWidth(line)).toBeLessThanOrEqual(20)
 	})
 
 	it("keeps the strip visible on all-done instead of auto-hiding", () => {

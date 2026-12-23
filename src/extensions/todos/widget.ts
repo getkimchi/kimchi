@@ -1,5 +1,11 @@
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent"
-import { Key, type TuiMouseEvent, type TuiMouseEventResult, truncateToWidth } from "@earendil-works/pi-tui"
+import {
+	Key,
+	type TuiMouseEvent,
+	type TuiMouseEventResult,
+	truncateToWidth,
+	visibleWidth,
+} from "@earendil-works/pi-tui"
 import { isChristmasActive } from "../../config/christmas-config.js"
 import { readE2eSeam } from "../e2e-seam.js"
 import { BRAILLE_FRAMES } from "../spinner.js"
@@ -447,7 +453,12 @@ function headerScopeLabel(groups: WidgetScopeGroup[]): string | undefined {
 	return formatScopeLabel(groups[0].scope)
 }
 
-function buildTodoWidgetLines(theme: Theme, state: TodoWidgetState, sessionId: string): string[] {
+function buildTodoWidgetLines(
+	theme: Theme,
+	state: TodoWidgetState,
+	sessionId: string,
+	availableWidth: number,
+): string[] {
 	const groups = collectWidgetScopes(sessionId)
 
 	if (groups.length === 0) {
@@ -474,55 +485,46 @@ function buildTodoWidgetLines(theme: Theme, state: TodoWidgetState, sessionId: s
 		agentActive: state.agentActive,
 	})
 
-	// Christmas celebration: with every todo completed, the expanded body
-	// becomes a decorated tree — one ornament per wrapped todo.
+	// All done in season: the list stays visible, with the tree beside it.
 	const allDone = counts.total > 0 && counts.completed === counts.total
+	const body = buildTodoBodyLines(theme, groups, state, terminalRows)
 	if (allDone && isChristmasActive()) {
-		return [headerLine, ...buildTodoChristmasTree(theme, counts.completed)]
+		return [headerLine, ...placeTreeBesideList(body, buildTodoChristmasTree(theme, counts.completed), availableWidth)]
 	}
 
-	const body = buildTodoBodyLines(theme, groups, state, terminalRows)
 	return [headerLine, ...body]
 }
 
 // ── Christmas celebration tree ─────────────────────────────────────────────
 
 /** Ornament colors for the completed-todos tree, cycled like fairy lights. */
-const TREE_ORNAMENT_COLORS = ["error", "warning", "mdLink"] as const
+const TREE_ORNAMENT_COLORS = ["mdLink", "error", "mdLink"] as const
 
 interface TreeRow {
 	/** Row template: `o` marks an ornament slot, `▲` a tree cell, `★` the star. */
 	text: string
 }
 
-const TREE_SMALL_ROWS: TreeRow[] = [{ text: "   ★   " }, { text: "  ▲▲▲  " }, { text: " ▲o▲o▲ " }, { text: "▲o▲o▲o▲" }]
+// Star, crown, ornament tier, trunk — four rows small / five rows large.
+const TREE_SMALL_ROWS: TreeRow[] = [{ text: "   ★   " }, { text: "  ▲▲▲  " }, { text: " ▲o▲o▲ " }]
 const TREE_LARGE_ROWS: TreeRow[] = [
 	{ text: "    ★    " },
 	{ text: "   ▲▲▲   " },
 	{ text: "  ▲o▲o▲  " },
 	{ text: " ▲o▲o▲o▲ " },
-	{ text: "▲o▲o▲o▲o▲" },
 ]
 
-/** Mini Christmas tree rendered as the todo strip body when every todo is
- *  completed during the Christmas season: a star on top, one ornament per
- *  wrapped todo (cycling red/amber/blue like fairy lights), and a trunk.
- *  Small trees hold up to 5 ornaments, large ones 9; a larger haul notes the
- *  surplus beside the trunk. */
+/** Celebration tree: every slot is an ornament, cycling the shared colors.
+ *  Small tree for up to three todos, large for more. */
 export function buildTodoChristmasTree(theme: Theme, completedCount: number): string[] {
-	const rows = completedCount > 5 ? TREE_LARGE_ROWS : TREE_SMALL_ROWS
-	const capacity = rows.reduce((sum, row) => sum + (row.text.match(/o/g)?.length ?? 0), 0)
+	const rows = completedCount > 3 ? TREE_LARGE_ROWS : TREE_SMALL_ROWS
 	let ornamentIndex = 0
 	const lines = rows.map(({ text }) => {
 		let line = ""
 		for (const ch of text) {
 			if (ch === "o") {
-				if (ornamentIndex < completedCount) {
-					line += theme.fg(TREE_ORNAMENT_COLORS[ornamentIndex % TREE_ORNAMENT_COLORS.length], "●")
-					ornamentIndex++
-				} else {
-					line += theme.fg("success", "▲")
-				}
+				line += theme.fg(TREE_ORNAMENT_COLORS[ornamentIndex % TREE_ORNAMENT_COLORS.length], "●")
+				ornamentIndex++
 			} else if (ch === "★") {
 				line += theme.fg("warning", ch)
 			} else if (ch === "▲") {
@@ -534,9 +536,33 @@ export function buildTodoChristmasTree(theme: Theme, completedCount: number): st
 		return line
 	})
 	const trunk = theme.fg("dim", "┃")
-	const overflow = completedCount > capacity ? theme.fg("dim", ` +${completedCount - capacity}`) : ""
 	const pad = " ".repeat(rows === TREE_LARGE_ROWS ? 4 : 3)
-	lines.push(`${pad}${trunk}${overflow}`)
+	lines.push(`${pad}${trunk}${pad}`)
+	return lines
+}
+
+/** Narrowest list column a tree may squeeze into; below it the tree is dropped. */
+const MIN_SIDE_BY_SIDE_LIST_WIDTH = 20
+const TREE_LIST_GAP = "  "
+
+/** Tree on the left, list to its right, sharing rows so the strip does not
+ *  grow by the tree's height. Too narrow for both columns: list alone. */
+function placeTreeBesideList(list: string[], tree: string[], maxWidth: number): string[] {
+	const treeWidth = Math.max(0, ...tree.map((line) => visibleWidth(line)))
+	const listBudget = maxWidth - TREE_LIST_GAP.length - treeWidth
+	if (listBudget < MIN_SIDE_BY_SIDE_LIST_WIDTH) return list
+	const rows = Math.max(list.length, tree.length)
+	const lines: string[] = []
+	for (let row = 0; row < rows; row++) {
+		const left = tree[row] ?? ""
+		const right = list[row]
+		if (right === undefined) {
+			lines.push(left)
+			continue
+		}
+		const pad = " ".repeat(Math.max(0, treeWidth - visibleWidth(left)))
+		lines.push(`${left}${pad}${TREE_LIST_GAP}${truncateToWidth(right, listBudget)}`)
+	}
 	return lines
 }
 
@@ -670,8 +696,9 @@ function mountTodoWidget(
 		return {
 			render(width: number): string[] {
 				if (!state.visible) return []
-				return buildTodoWidgetLines(theme, state, sessionId).map((line) =>
-					truncateToWidth(line, Math.max(1, width - 4)),
+				const contentWidth = Math.max(1, width - 4)
+				return buildTodoWidgetLines(theme, state, sessionId, contentWidth).map((line) =>
+					truncateToWidth(line, contentWidth),
 				)
 			},
 			invalidate: unregister,

@@ -55,6 +55,7 @@ import { createResponseRecoveryExtension } from "../../response-recovery.js"
 import type { SkillTriggerHit } from "../../skills-manager/skill-triggers.js"
 import telemetryExtension from "../../telemetry/index.js"
 import { perfExtension } from "../../telemetry/perf/extension.js"
+import usageBreakdownExtension from "../../usage-breakdown/index.js"
 import {
 	createWorkAttributionExtension,
 	getWorkId,
@@ -1277,6 +1278,7 @@ export function buildInlineExtensionFactories(deps: InlineExtensionFactoryDeps):
 		requestTimingExtension,
 		{ name: "report-trail", factory: createReportTrailExtension({ subagent: true }) },
 		{ name: "model-failure-reporting", factory: createModelFailureReportingExtension({ subagent: true }) },
+		usageBreakdownExtension,
 		...autoExtensionFactories,
 		{ name: "response-recovery", factory: createResponseRecoveryExtension({ headlessNotices: "suppress" }) },
 		bashExtension,
