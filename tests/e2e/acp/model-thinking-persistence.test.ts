@@ -306,6 +306,126 @@ describe("ACP integration — model Thinking level persistence", () => {
 	})
 
 	it.each([
+		{ name: "saved level", savedBeta: "low", chatBeta: undefined, alpha: "max", expected: "low" },
+		{ name: "built-in fallback", savedBeta: undefined, chatBeta: undefined, alpha: "low", expected: "high" },
+		{ name: "level picked earlier in this chat", savedBeta: "max", chatBeta: "low", alpha: "max", expected: "low" },
+	])("uses the target's $name on an agent set_model switch before the next request", async ({
+		name,
+		savedBeta,
+		chatBeta,
+		alpha,
+		expected,
+	}) => {
+		const fixture = await start({
+			artifactName: `model-thinking-agent-switch-${name.replaceAll(" ", "-")}`,
+			models: CATALOG,
+			defaultModel: "alpha",
+			responses: [
+				{
+					stream: ["Switching models."],
+					toolCalls: [{ function: { name: "set_model", arguments: JSON.stringify({ model: BETA_REF }) } }],
+				},
+				{ stream: ["Switched models."] },
+			],
+			clientMeta: MODEL_THINKING_META,
+			seedHome: (home) => {
+				if (savedBeta) seedDefaults(home, { [BETA_REF]: savedBeta })
+			},
+		})
+		const session = await newThinkingSession(fixture)
+		if (chatBeta) {
+			await selectModel(fixture, session.sessionId, BETA_REF)
+			await setStandardThinkingLevel(fixture, session.sessionId, chatBeta)
+			await selectModel(fixture, session.sessionId, ALPHA_REF)
+		}
+		await setStandardThinkingLevel(fixture, session.sessionId, alpha)
+
+		const turn = await fixture.conn.request("session/prompt", {
+			sessionId: session.sessionId,
+			prompt: [{ type: "text", text: "Switch to Beta with set_model, then answer" }],
+		})
+
+		expect(turn.stopReason).toBe("end_turn")
+		const requests = fixture.fake.requests
+			.filter((request) => request.method === "POST" && request.url.startsWith("/openai/v1/chat/completions"))
+			.map((request) => request.body as { reasoning_effort?: string })
+		expect(requests.map((request) => request.reasoning_effort)).toEqual([alpha, expected])
+		expect(readDefaults(fixture.homeDir)).toEqual(savedBeta ? { [BETA_REF]: savedBeta } : undefined)
+		expect(readDefaultModel(fixture.homeDir)).toBe("alpha")
+		expect(currentModel(await newThinkingSession(fixture))).toBe(ALPHA_REF)
+
+		const configUpdate = fixture.client.sessionUpdates.findLast(
+			(notification) =>
+				notification.sessionId === session.sessionId && notification.update.sessionUpdate === "config_option_update",
+		)?.update
+		expect(currentModel(configUpdate)).toBe(BETA_REF)
+		expect(currentThinkingLevel(configUpdate)).toBe(expected)
+		expect(rowThinkingLevel(configUpdate, BETA_REF)?.currentValue).toBe(expected)
+	})
+
+	it("resumes an agent-selected model with its chat level without changing the new-chat default", async () => {
+		const first = await start({
+			artifactName: "model-thinking-agent-switch-resume-first",
+			models: CATALOG,
+			defaultModel: "alpha",
+			responses: [
+				{
+					stream: ["Switching models."],
+					toolCalls: [{ function: { name: "set_model", arguments: JSON.stringify({ model: BETA_REF }) } }],
+				},
+				{ stream: ["Switched models."] },
+			],
+			clientMeta: MODEL_THINKING_META,
+			keepDirsOnStop: true,
+			seedHome: (home) => seedDefaults(home, { [BETA_REF]: "max" }),
+		})
+		const session = await newThinkingSession(first)
+		await selectModel(first, session.sessionId, BETA_REF)
+		await setStandardThinkingLevel(first, session.sessionId, "low")
+		await selectModel(first, session.sessionId, ALPHA_REF)
+		const turn = await first.conn.request("session/prompt", {
+			sessionId: session.sessionId,
+			prompt: [{ type: "text", text: "Switch to Beta with set_model, then answer" }],
+		})
+		expect(turn.stopReason).toBe("end_turn")
+		expect(readDefaultModel(first.homeDir)).toBe("alpha")
+		expect(readDefaults(first.homeDir)).toEqual({ [BETA_REF]: "max" })
+		const { homeDir, workDir } = first
+		await stop(first)
+
+		const second = await start({
+			artifactName: "model-thinking-agent-switch-resume-second",
+			models: CATALOG,
+			defaultModel: "alpha",
+			responses: [{ stream: ["Resumed at the chat level."] }],
+			clientMeta: MODEL_THINKING_META,
+			homeDirOverride: homeDir,
+			workDirOverride: workDir,
+			seedHome: (home) => seedDefaults(home, { [BETA_REF]: "max" }),
+		})
+		const loaded = await second.conn.request("session/load", {
+			sessionId: session.sessionId,
+			cwd: workDir,
+			mcpServers: [],
+		})
+		expect(currentModel(loaded)).toBe(BETA_REF)
+		expect(currentThinkingLevel(loaded)).toBe("low")
+		expect(readDefaultModel(second.homeDir)).toBe("alpha")
+
+		const resumedTurn = await second.conn.request("session/prompt", {
+			sessionId: session.sessionId,
+			prompt: [{ type: "text", text: "Check the resumed request level" }],
+		})
+		expect(resumedTurn.stopReason).toBe("end_turn")
+		const requests = second.fake.requests
+			.filter((request) => request.method === "POST" && request.url.startsWith("/openai/v1/chat/completions"))
+			.map((request) => request.body as { reasoning_effort?: string })
+		expect(requests.map((request) => request.reasoning_effort)).toEqual(["low"])
+		expect(currentModel(await newThinkingSession(second))).toBe(ALPHA_REF)
+		expect(readDefaults(second.homeDir)).toEqual({ [BETA_REF]: "max" })
+	})
+
+	it.each([
 		{ stored: "minimal", expected: "low", direction: "higher" },
 		{ stored: "max", expected: "high", direction: "lower" },
 	])("resolves a persisted value to the nearest $direction supported level", async ({ stored, expected }) => {

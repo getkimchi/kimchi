@@ -14235,6 +14235,43 @@ describe("setSessionConfigOption", () => {
 			expect(writeModelThinkingLevelDefault).not.toHaveBeenCalled()
 		})
 
+		it("remembers a level change after a turn ends before set_model finishes", async () => {
+			registerModelThinkingLevels("test/reasoner", ["low", "high", "max"])
+			const fake = new FakeAgentSession("test-session-thinkingLevel-late-set-model")
+			fake.model = REASONING_MODEL
+			const agent = makeAgent(fake)
+			await optIntoModelThinking(agent)
+			await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+			fake.promptImpl = async () => {
+				fake.emit({ type: "agent_start" })
+				fake.emit({
+					type: "tool_execution_start",
+					toolCallId: "set-model-late",
+					toolName: "set_model",
+					args: { model: "test/reasoner" },
+				})
+			}
+
+			await expect(
+				agent.prompt({ sessionId: fake.sessionId, prompt: [{ type: "text", text: "Switch models" }] }),
+			).resolves.toMatchObject({ stopReason: "end_turn" })
+			fake.emit({
+				type: "tool_execution_end",
+				toolCallId: "set-model-late",
+				toolName: "set_model",
+				result: { content: [] },
+				isError: false,
+			})
+			fake.emit({ type: "thinking_level_changed", level: "max" })
+
+			expect(fake.branch).toContainEqual(
+				expect.objectContaining({
+					customType: "model_effort_selection",
+					data: { modelId: "test/reasoner", value: "max" },
+				}),
+			)
+		})
+
 		it("preserves legacy behavior for a non-opt-in client and rejects its fresh edit", async () => {
 			registerModelThinkingLevels("test/reasoner", ["low", "high", "max"])
 			vi.mocked(readModelThinkingLevelDefaults).mockReturnValue({ "test/reasoner": "max" })
