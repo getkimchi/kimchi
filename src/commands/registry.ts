@@ -11,6 +11,7 @@ import { runAuth } from "./auth.js"
 import { runBridge } from "./bridge.js"
 import { runClaude } from "./claude.js"
 import { runCodex } from "./codex.js"
+import { runCompletion } from "./completion.js"
 import { runConfig } from "./config.js"
 import { runCursor } from "./cursor.js"
 import { runEnv } from "./env.js"
@@ -51,6 +52,7 @@ export const COMMANDS: CommandDefinition[] = [
 	{ name: "mcp", summary: "MCP server utilities (probe and diagnostics)", run: runMcp },
 	{ name: "memory", summary: "Manage persistent memory (search, delete, reset)", run: runMemory },
 	{ name: "env", summary: "List environment variables recognised by kimchi", run: runEnv },
+	{ name: "completion", summary: "Print shell completions (kimchi completion bash|zsh|fish)", run: runCompletion },
 	{ name: "version", summary: "Print the kimchi version", run: runVersion },
 	{ name: "auth", summary: "Pi provider auth CLI (not available; use `kimchi login`)", run: runAuth, hidden: true },
 ]

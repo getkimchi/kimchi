@@ -130,6 +130,20 @@ describe("dispatchSubcommand", () => {
 		expect(messages).toContain("Usage: kimchi config")
 	})
 
+	// `kimchi completion` used to fall through to the harness, which started
+	// an interactive agent session instead of printing a completion script.
+	it("handles the completion subcommand instead of falling through to the harness", async () => {
+		const result = await dispatchSubcommand(["completion", "bash"])
+		expect(result).toEqual({ kind: "handled", exitCode: 0 })
+		expect(logSpy.mock.calls.map((c) => String(c[0] ?? "")).join("\n")).toContain("kimchi bash completion")
+	})
+
+	it("lists the completion subcommand in help", async () => {
+		await dispatchSubcommand(["--help"])
+		const out = logSpy.mock.calls.map((c) => String(c[0] ?? "")).join("\n")
+		expect(out).toContain("kimchi completion")
+	})
+
 	// ---------------------------------------------------------------- package commands
 
 	it("runs a package-provided subcommand and returns its exit code", async () => {
