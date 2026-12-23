@@ -39,6 +39,7 @@ const FAILURE_CLASSES: Record<ReasonOf<"model_request">, ReportClass> = {
 	content_filter: "handled",
 	context_window_exceeded: "handled",
 	invalid_request_payload: "issue",
+	request_validation_failed: "issue",
 	model_retired: "handled",
 	platform_key_unavailable: "handled",
 	credits_exhausted: "handled",
@@ -87,8 +88,11 @@ export function createModelFailureReportingExtension(options: { subagent: boolea
 				const httpStatusCode =
 					classified?.httpStatusCode ?? Number.parseInt(LEADING_HTTP_STATUS.exec(raw)?.[1] ?? "", 10)
 				const status = Number.isFinite(httpStatusCode) ? httpStatusCode : undefined
+				// The gateway rejected a request-body field before any model ran. The report
+				// contains no gateway text; inspect the model, thinking level and tools sent at
+				// that moment, and the code that builds those fields.
 				const reason = requestValidationError
-					? "invalid_request_payload"
+					? "request_validation_failed"
 					: (classified?.reason ?? (status === 400 || status === 422 ? "bad_request" : "unclassified"))
 				const traceId = traceIdFromHeaders(headers)
 				const routedModel =

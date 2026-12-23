@@ -27,8 +27,9 @@ const invalidValueType: ValuesOf<"model_request"> = { attempts: "1" }
 void [validReason, validValues, invalidSite, invalidReason, invalidValueKey, invalidValueType]
 
 describe("report site registry", () => {
-	it("contains every gateway reason and the fallback", () => {
-		expect(SITES.model_request.reasons).toHaveLength(14)
+	it("contains every gateway reason, the reporting-only validation reason, and the fallback", () => {
+		expect(SITES.model_request.reasons).toHaveLength(15)
+		expect(SITES.model_request.reasons).toContain("request_validation_failed")
 		expect(SITES.model_request.reasons.at(-1)).toBe("unclassified")
 	})
 
@@ -37,6 +38,7 @@ describe("report site registry", () => {
 		expect(isSite("toString")).toBe(false)
 		expect(isSite("__proto__")).toBe(false)
 		expect(isReason("model_request", "bad_request")).toBe(true)
+		expect(isReason("model_request", "request_validation_failed")).toBe(true)
 		expect(isReason("model_request", "unclassified")).toBe(true)
 		expect(isReason("model_request", "toString")).toBe(false)
 		expect(isReason("model_request", "__proto__")).toBe(false)
