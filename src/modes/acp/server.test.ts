@@ -4560,6 +4560,68 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 		expect(fake.promptCalls.map((c) => c.prompt)).toEqual(["again"])
 	})
 
+	// Regression (#2198): prompt() only checked entry.turn before awaiting
+	// tryParseSkillCommand / waitForIdle inside runPrompt(). Two concurrent
+	// session/prompt calls both passed the guard before either created
+	// entry.turn, letting the second overwrite entry.turn and leaving the
+	// first JSON-RPC request permanently pending.
+	describe("concurrent session/prompt admission", () => {
+		const outcomeOf = (pending: Promise<{ stopReason: string }>) =>
+			Promise.race([pending.then((r) => r.stopReason), delay(250).then(() => "hung" as const)])
+
+		it("rejects a back-to-back concurrent prompt before tryParseSkillCommand resolves without hanging the first", async () => {
+			let releaseFirst!: () => void
+			fake.promptImpl = () =>
+				new Promise<void>((resolve) => {
+					releaseFirst = resolve
+				})
+
+			const first = agent.prompt({ sessionId, prompt: [{ type: "text", text: "first" }] })
+			const second = agent.prompt({ sessionId, prompt: [{ type: "text", text: "second" }] })
+
+			await expect(second).rejects.toMatchObject({
+				code: -32600,
+				message: expect.stringContaining("a prompt is already in progress for this session"),
+			})
+
+			await vi.waitFor(() => expect(fake.promptCalls).toHaveLength(1))
+			releaseFirst()
+
+			expect(await outcomeOf(first)).toBe("end_turn")
+			expect(fake.promptCalls.map((c) => c.prompt)).toEqual(["first"])
+
+			// Once the first prompt settles, a subsequent sequential prompt succeeds.
+			fake.promptImpl = async () => {}
+			await expect(agent.prompt({ sessionId, prompt: [{ type: "text", text: "third" }] })).resolves.toEqual({
+				stopReason: "end_turn",
+			})
+			expect(fake.promptCalls.map((c) => c.prompt)).toEqual(["first", "third"])
+		})
+
+		it("rejects a concurrent prompt while an earlier prompt is waiting out an unsolicited run", async () => {
+			let releaseIdle!: () => void
+			fake.waitForIdleImpl = () =>
+				new Promise<void>((resolve) => {
+					releaseIdle = resolve
+				})
+			fake.emit({ type: "agent_start" })
+
+			const first = agent.prompt({ sessionId, prompt: [{ type: "text", text: "waiting" }] })
+			await delay(0)
+
+			await expect(agent.prompt({ sessionId, prompt: [{ type: "text", text: "concurrent" }] })).rejects.toMatchObject({
+				code: -32600,
+				message: expect.stringContaining("a prompt is already in progress for this session"),
+			})
+
+			fake.emit({ type: "agent_settled" } as AgentSessionEvent)
+			releaseIdle()
+
+			expect(await outcomeOf(first)).toBe("end_turn")
+			expect(fake.promptCalls.map((c) => c.prompt)).toEqual(["waiting"])
+		})
+	})
+
 	// Regression (PR #1616 review): close and shutdown only serviced prompts
 	// that owned a turn, so a prompt parked behind an unsolicited run was never
 	// answered and the run kept streaming against the disposed session.

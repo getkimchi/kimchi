@@ -1521,7 +1521,7 @@ export class KimchiAcpAgent {
 	}
 
 	private async doSetModel(record: SessionRecord, value: string, persist = true): Promise<string> {
-		if (record.turn) {
+		if (record.turn || record.pendingPrompts?.size) {
 			throw RequestError.invalidRequest(undefined, "a prompt is already in progress for this session")
 		}
 		if (!value) {
@@ -2046,7 +2046,7 @@ export class KimchiAcpAgent {
 		if (!entry) {
 			throw RequestError.invalidParams(undefined, `unknown sessionId ${params.sessionId}`)
 		}
-		if (entry.turn) {
+		if (entry.turn || entry.pendingPrompts?.size) {
 			throw RequestError.invalidRequest(undefined, "a prompt is already in progress for this session")
 		}
 		// Compaction runs outside the main agent loop (its lifecycle streams via
