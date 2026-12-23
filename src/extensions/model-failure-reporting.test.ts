@@ -9,6 +9,9 @@ import { createModelFailureReportingExtension, modelFailureClass } from "./model
 
 const SESSION_ID = "00000000-0000-4000-8000-000000000001"
 const TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736"
+const GATEWAY_VALIDATION_ERROR = `2 validation errors:
+  {'type': 'literal_error', 'loc': ('body', 'reasoning_effort', "literal['none','minimal','low','medium','high','xhigh','ultra','max']"), 'msg': "Input should be 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'ultra' or 'max'", 'input': 'off', 'ctx': {'expected': "'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'ultra' or 'max'"}}
+  {'type': 'float_parsing', 'loc': ('body', 'reasoning_effort', 'constrained-float'), 'msg': 'Input should be a valid number, unable to parse string as a number', 'input': 'off'}`
 let sent: ProblemRecord[]
 let gateRevision = 1
 
@@ -224,6 +227,108 @@ describe("model failure reporting", () => {
 			class: className,
 			values: { httpStatusCode: status, retryable: false },
 		})
+	})
+
+	it("reports a gateway request-validation error as an issue without retaining its text", async () => {
+		const subject = harness()
+		await subject.messageEnd(GATEWAY_VALIDATION_ERROR)
+		await subject.settled()
+		await flushReporting()
+
+		expect(sent).toHaveLength(1)
+		expect(sent[0]).toMatchObject({
+			reason: "invalid_request_payload",
+			class: "issue",
+			values: { retryable: false },
+		})
+		expect(sent[0].values).not.toHaveProperty("httpStatusCode")
+		for (const text of ["literal_error", "reasoning_effort", "Input should be", "'off'"]) {
+			expect(JSON.stringify(sent[0])).not.toContain(text)
+		}
+	})
+
+	it("accepts a validation heading immediately followed by a redaction marker", async () => {
+		const raw = `2 validation errorREDACTED  {'type': 'literal_error', 'loc': ('body', 'reasoning_effort', "literal['none','minimal','low','medium','high','xhigh','ultra','max']"), 'msg': "Input should be 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'ultra' or 'max'", 'input': 'off'}`
+		const subject = harness()
+		await subject.messageEnd(raw)
+		await subject.settled()
+		await flushReporting()
+
+		expect(sent[0]).toMatchObject({ reason: "invalid_request_payload", class: "issue" })
+	})
+
+	it("accepts a singular validation heading, other preamble text, and bracketed body locations", async () => {
+		const raw = GATEWAY_VALIDATION_ERROR.replace(
+			"2 validation errors:\n  {",
+			"1 validation error\nunstructured gateway text\n  {",
+		).replace("'loc': ('body'", '"loc": ["body"')
+		const subject = harness()
+		await subject.messageEnd(raw)
+		await subject.settled()
+		await flushReporting()
+
+		expect(sent[0]).toMatchObject({
+			reason: "invalid_request_payload",
+			class: "issue",
+			values: { retryable: false },
+		})
+		expect(sent[0].values).not.toHaveProperty("httpStatusCode")
+	})
+
+	it("keeps third-party request-validation failures handled", async () => {
+		const subject = harness()
+		await subject.messageEnd(GATEWAY_VALIDATION_ERROR, {
+			provider: "user-provider",
+			model: "user/private-model",
+		})
+		await subject.settled()
+		await flushReporting()
+
+		expect(sent[0]).toMatchObject({ reason: "invalid_request_payload", class: "handled" })
+	})
+
+	it.each([
+		"The response mentioned a validation error while explaining a request",
+		"2 validation errors:\n {'type': 'literal_error', 'loc': ('reasoning_effort', 'x')}",
+	])("leaves text without the complete validation shape unclassified: %s", async (raw) => {
+		const subject = harness()
+		await subject.messageEnd(raw)
+		await subject.settled()
+		await flushReporting()
+
+		expect(sent[0]).toMatchObject({ reason: "unclassified", class: "handled" })
+	})
+
+	it("gives the validation shape precedence over another shared-classifier reason", async () => {
+		const subject = harness()
+		await subject.messageEnd(
+			"2 validation errors: context length\n {'type': 'literal_error', 'loc': ('body', 'reasoning_effort')}",
+		)
+		await subject.settled()
+		await flushReporting()
+
+		expect(sent[0]).toMatchObject({ reason: "invalid_request_payload", class: "issue" })
+	})
+
+	it("omits custom provider and model names from repeat summaries", async () => {
+		const subject = harness()
+		for (const model of ["private-first-model", "private-second-model", "private-latest-model"]) {
+			await subject.messageEnd("400 Bad Request", { provider: "user-provider", model })
+			await subject.settled()
+		}
+		await subject.shutdown()
+
+		expect(sent).toHaveLength(2)
+		expect(sent[1]).toMatchObject({
+			class: "handled",
+			repeatCount: 2,
+			values: { retryable: false, attempts: 1, subagent: false, thirdPartyProvider: true },
+		})
+		expect(sent[1].values).not.toHaveProperty("provider")
+		expect(sent[1].values).not.toHaveProperty("model")
+		for (const text of ["user-provider", "private-latest-model"]) {
+			expect(JSON.stringify(sent[1])).not.toContain(text)
+		}
 	})
 
 	it("always handles custom providers and omits their names", async () => {
