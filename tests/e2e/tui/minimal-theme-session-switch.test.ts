@@ -11,9 +11,13 @@ import {
 
 test.use(TUI_TEST_CONFIG)
 
-/** Foreground color of the cell where `needle` starts. `serialize()` lists only changes from the cell before. */
+/**
+ * Foreground color of the cell where `needle` starts. `serialize()` lists only
+ * changes from the cell before, and counts rows from the top of the scrollback.
+ */
 function foregroundOf(terminal: Terminal, needle: string): number | undefined {
 	const rows = terminal.getViewableBuffer()
+	const firstRow = terminal.getBuffer().length - rows.length
 	const y = rows.findLastIndex((row) => row.join("").includes(needle))
 	const x = rows[y]?.join("").indexOf(needle) ?? -1
 	const { shifts } = terminal.serialize()
@@ -21,7 +25,7 @@ function foregroundOf(terminal: Terminal, needle: string): number | undefined {
 	for (let row = 0; row <= y; row++) {
 		const end = row === y ? x : (rows[row]?.length ?? 0) - 1
 		for (let column = 0; column <= end; column++) {
-			color = shifts.get(`${column},${row}`)?.fgColor ?? color
+			color = shifts.get(`${column},${firstRow + row}`)?.fgColor ?? color
 		}
 	}
 	return color
