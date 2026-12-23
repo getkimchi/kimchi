@@ -3704,9 +3704,6 @@ export class KimchiAcpAgent {
 			case "tool_execution_end": {
 				if (event.toolName === "set_model" && getClientOptedIntoModelThinking(this.clientCapabilities)) {
 					this.modelThinkingSwitches.delete(entry)
-				}
-				if (!turn) return
-				if (event.toolName === "set_model" && getClientOptedIntoModelThinking(this.clientCapabilities)) {
 					if (!event.isError) {
 						// set_model bypasses doSetModel. Resolve its target before the next request
 						// and publish the level that request will use.
@@ -3720,6 +3717,7 @@ export class KimchiAcpAgent {
 						})
 					}
 				}
+				if (!turn) return
 				// submit_plan ends the model turn while the review is still open:
 				// mark the hold so prompt() resolution skips finalizeTurn and the
 				// review's outcome drives finalization instead. A FAILED execution
