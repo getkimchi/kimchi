@@ -14,8 +14,6 @@ export function getResourceSettingsPath(): string {
 		: join(defaultAgentDir(), "settings.json")
 }
 
-export const settingsPath = getResourceSettingsPath
-
 export function readResourceSettings(path = getResourceSettingsPath()): ResourceSettings {
 	// Stat-gated cache: isResourceEnabled is consulted on every bash tool_call
 	// and every hook event, so the common case must not re-read and re-parse
