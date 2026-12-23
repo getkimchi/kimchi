@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -168,6 +168,26 @@ _kimchi`,
 	})
 
 	describe("fish", () => {
+		// The fish script's shape is asserted here without a fish binary, so it
+		// is covered on every host. The tests below then prove it actually
+		// works wherever fish is installed.
+		it("emits complete lines for the command, its subcommands, and the shells", async () => {
+			const path = await writeScript("fish")
+			const script = readFileSync(path, "utf-8")
+
+			expect(script).toContain("complete -c kimchi -f")
+			expect(script).toContain("__fish_use_subcommand")
+			expect(script).toContain("setup")
+			expect(script).toContain("version")
+			expect(script).toContain("__fish_seen_subcommand_from completion")
+			expect(script).toContain("bash zsh fish")
+			// Every line must be a complete fish command — no stray quoting.
+			for (const line of script.split("\n")) {
+				if (!line.trim() || line.startsWith("#")) continue
+				expect(line, `not a fish command: ${line}`).toMatch(/^complete -c kimchi /)
+			}
+		})
+
 		it("parses as a valid fish completion script", async () => {
 			const fish = shellBinary("fish")
 			if (!fish) return // fish is not installed on this host — nothing to assert

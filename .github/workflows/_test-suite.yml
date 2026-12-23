@@ -32,7 +32,7 @@ on:
         type: boolean
         default: false
       shells:
-        description: "Install zsh and fish for the shell-completion tests"
+        description: "Install zsh for the shell-completion tests"
         type: boolean
         default: false
       bubblewrap:
