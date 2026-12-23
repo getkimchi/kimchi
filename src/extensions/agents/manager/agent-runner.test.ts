@@ -483,7 +483,7 @@ describe("runAgent — telemetry extension", () => {
 		const ctorArg = mockDefaultResourceLoader.mock.calls[0]?.[0]
 		expect(ctorArg).toHaveProperty("extensionFactories")
 		expect(Array.isArray(ctorArg?.extensionFactories)).toBe(true)
-		expect(ctorArg?.extensionFactories).toHaveLength(10)
+		expect(ctorArg?.extensionFactories).toHaveLength(12)
 		expect(ctorArg?.extensionFactories).toContain(codexCorrelationExtension)
 		expect(ctorArg?.extensionFactories).not.toContain(dapExtension)
 		expect(mockReadTelemetryConfig).toHaveBeenCalled()
@@ -655,7 +655,7 @@ describe("runAgent — telemetry extension", () => {
 		const ctorArg = mockDefaultResourceLoader.mock.calls[0]?.[0]
 		expect(ctorArg).toHaveProperty("extensionFactories")
 		expect(Array.isArray(ctorArg?.extensionFactories)).toBe(true)
-		expect(ctorArg?.extensionFactories).toHaveLength(10)
+		expect(ctorArg?.extensionFactories).toHaveLength(12)
 		expect(ctorArg?.extensionFactories).not.toContain(dapExtension)
 		expect(mockReadTelemetryConfig).toHaveBeenCalled()
 		expect(mockTelemetryExtension).toHaveBeenCalledWith(mockReadTelemetryConfig.mock.results[0].value)
@@ -713,7 +713,7 @@ describe("runAgent — telemetry extension", () => {
 		})
 
 		const ctorArg = mockDefaultResourceLoader.mock.calls[0]?.[0]
-		expect(ctorArg?.extensionFactories).toHaveLength(11)
+		expect(ctorArg?.extensionFactories).toHaveLength(13)
 		expect(ctorArg?.extensionFactories).toContain(dapExtension)
 		// The debug tool names must flow into the child session's tool allowlist so the
 		// SDK activates them once the dap extension registers them on session_start.
@@ -774,7 +774,7 @@ describe("runAgent — telemetry extension", () => {
 		// Eight host-installed factories plus the worker permission gate: no web
 		// or MCP factories, and no caller-provided inline factories in this
 		// focused profile run.
-		expect(loaderOptions?.extensionFactories).toHaveLength(10)
+		expect(loaderOptions?.extensionFactories).toHaveLength(12)
 		expect(mockScanBriefSkills).not.toHaveBeenCalled()
 		expect(mockCreateKimchiMcpAdapterExtension).not.toHaveBeenCalled()
 	})
@@ -3705,6 +3705,8 @@ describe("buildInlineExtensionFactories", () => {
 			telemetryFactory,
 			attributionFactory,
 			requestTimingExtension,
+			expect.any(Function), // report trail
+			expect.any(Function), // model-failure reporting
 			usageBreakdownExtension,
 			autoRoutingFactory,
 			expect.any(Function), // auto-model prompt rebuild
@@ -3734,11 +3736,11 @@ describe("buildInlineExtensionFactories", () => {
 		expect(mockCreateWorkAttributionExtension).toHaveBeenCalledTimes(1)
 		expect(mockCreateWorkAttributionExtension).toHaveBeenCalledWith(null, undefined)
 		const attributionFactory = mockCreateWorkAttributionExtension.mock.results[0].value
-		expect(enabled).toHaveLength(11)
+		expect(enabled).toHaveLength(13)
 		expect(enabled).toContain(attributionFactory)
 
 		const disabled = buildInlineExtensionFactories(makeDeps({ costPerPrEnabled: false }))
-		expect(disabled).toHaveLength(10)
+		expect(disabled).toHaveLength(12)
 		expect(disabled).not.toContain(attributionFactory)
 	})
 
@@ -3765,13 +3767,13 @@ describe("buildInlineExtensionFactories", () => {
 		const routed = buildInlineExtensionFactories(makeDeps({ model: AUTO_MODEL }))
 		expect(mockCreateAutoModelRoutingExtension).toHaveBeenCalledWith()
 		expect(routed).toContain(autoRoutingFactory)
-		expect(routed).toHaveLength(12)
+		expect(routed).toHaveLength(14)
 
 		mockCreateAutoModelRoutingExtension.mockClear()
 		const concrete = buildInlineExtensionFactories(makeDeps({ model: CONCRETE_MODEL }))
 		expect(mockCreateAutoModelRoutingExtension).not.toHaveBeenCalled()
 		expect(concrete).not.toContain(autoRoutingFactory)
-		expect(concrete).toHaveLength(10)
+		expect(concrete).toHaveLength(12)
 	})
 
 	it("registers the dap extension exactly when shouldRegisterDapForTools admits the tool names", () => {
@@ -3819,7 +3821,7 @@ describe("buildInlineExtensionFactories", () => {
 		const factories = buildInlineExtensionFactories(makeDeps({ mcpAppsEnabled: false }))
 
 		expect(mockCreateKimchiMcpAdapterExtension).not.toHaveBeenCalled()
-		expect(factories).toHaveLength(9)
+		expect(factories).toHaveLength(11)
 	})
 
 	it("omits the MCP adapter factory for allowlists that exclude MCP", () => {
@@ -3827,13 +3829,13 @@ describe("buildInlineExtensionFactories", () => {
 		// servers) only to filter its tool out afterwards.
 		const unrelated = buildInlineExtensionFactories(makeDeps({ effectiveExtensions: ["unrelated"] }))
 		expect(mockCreateKimchiMcpAdapterExtension).not.toHaveBeenCalled()
-		expect(unrelated).toHaveLength(9) // core factories + lazy worker permission gate + perf
+		expect(unrelated).toHaveLength(11) // core factories + lazy worker permission gate + perf
 
 		// An explicitly empty extension allowlist also stays MCP-free.
 		mockCreateKimchiMcpAdapterExtension.mockClear()
 		const emptyArray = buildInlineExtensionFactories(makeDeps({ effectiveExtensions: [] }))
 		expect(mockCreateKimchiMcpAdapterExtension).not.toHaveBeenCalled()
-		expect(emptyArray).toHaveLength(9)
+		expect(emptyArray).toHaveLength(11)
 	})
 
 	it("loads memory for extendable workers with the parent's override key", async () => {
@@ -3844,7 +3846,7 @@ describe("buildInlineExtensionFactories", () => {
 
 		const factories = buildInlineExtensionFactories(makeDeps({ memoryOverrideSessionManager }))
 
-		expect(factories).toHaveLength(11) // Core/MCP factories plus memory.
+		expect(factories).toHaveLength(13) // Core/MCP factories plus memory.
 		const childApi = createExtensionApi()
 		for (const factory of factories) await runInlineExtension(factory, childApi.api)
 
@@ -3868,7 +3870,7 @@ describe("buildInlineExtensionFactories", () => {
 		const factories = buildInlineExtensionFactories(makeDeps({ effectiveExtensions: false }))
 
 		expect(mockCreateKimchiMcpAdapterExtension).not.toHaveBeenCalled()
-		expect(factories).toHaveLength(9) // core factories + lazy worker permission gate + perf
+		expect(factories).toHaveLength(11) // core factories + lazy worker permission gate + perf
 	})
 
 	it("passes the effective cwd to the MCP adapter factory", () => {
