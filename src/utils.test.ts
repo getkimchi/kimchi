@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { packagedBinaryName } from "./update/packaged-binary.js"
 import { detectVersion } from "./utils.js"
 
 describe("getVersion", () => {
@@ -61,6 +62,12 @@ describe("detectVersion", () => {
 	it("uses the reported version when there is no package.json (bundled binary)", () => {
 		expect(detectVersion(dir, "1.27.0")).toBe("1.27.0")
 	})
+
+	it("uses the reported version for a packaged binary with a source-shaped root", () => {
+		writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "@kimchi-dev/cli", version: "0.0.0" }))
+		expect(detectVersion(dir, "1.27.0", join(dir, "bin", packagedBinaryName()))).toBe("1.27.0")
+		expect(detectVersion(dir, "1.27.0", join(dir, "bin", "bun"))).toBe("dev")
+	})
 })
 
 describe("getDetectedVersion", () => {
@@ -73,9 +80,9 @@ describe("getDetectedVersion", () => {
 	})
 
 	it("reports dev for a source run even when the package dir reports a release", async () => {
-		// entry.ts points PI_PACKAGE_DIR at an installed release's share dir when the
-		// checkout's resources aren't built: getVersion() then reports that release
-		// while the code runs from source (this test runs from the kimchi checkout).
+		// PI_PACKAGE_DIR can be overridden to an installed release's share dir:
+		// getVersion() then reports that release while the code runs from source
+		// (this test runs from the kimchi checkout).
 		const tmpDir = mkdtempSync(resolve(tmpdir(), "kimchi-test-"))
 		writeFileSync(resolve(tmpDir, "package.json"), JSON.stringify({ name: "kimchi-test", version: "1.2.3" }))
 		vi.stubEnv("PI_PACKAGE_DIR", tmpDir)
