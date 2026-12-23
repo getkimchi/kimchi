@@ -109,6 +109,7 @@ function destinationFixture() {
 	const sent: ProblemRecord[] = []
 	const feedback: UserReport[] = []
 	let feedbackResult: "sent" | "sent_conversation_unsure" | "failed" = "sent"
+	const sendOptions: Array<{ withoutOrganization?: boolean } | undefined> = []
 	const sentCounts: RunBucket[][] = []
 	const sendRunCounts = vi.fn((buckets: readonly RunBucket[]) => {
 		sentCounts.push([...buckets])
@@ -120,8 +121,9 @@ function destinationFixture() {
 		return feedbackResult
 	})
 	const destination: ReportDestination = {
-		send(record) {
+		send(record, options) {
 			sent.push(record)
+			sendOptions.push(options)
 		},
 		sendFeedback,
 		sendRunCounts,
@@ -130,6 +132,7 @@ function destinationFixture() {
 	return {
 		destination,
 		sent,
+		sendOptions,
 		feedback,
 		sentCounts,
 		sendRunCounts,
@@ -155,7 +158,12 @@ function temporaryDirectory(prefix: string): string {
 	return directory
 }
 
-function fixture(initial: GateState = "allowed", existingPendingDir?: string, initialAccount = "AccountA") {
+function fixture(
+	initial: GateState = "allowed",
+	existingPendingDir?: string,
+	initialAccount = "AccountA",
+	startSender?: () => void,
+) {
 	const directory = temporaryDirectory("reporting-report-")
 	const pendingDir = existingPendingDir ?? join(directory, "pending-reports")
 	const runCountsDir = join(directory, "report-runs")
@@ -172,6 +180,7 @@ function fixture(initial: GateState = "allowed", existingPendingDir?: string, in
 		channel: "release",
 		loadDestination,
 		now: () => now,
+		...(startSender !== undefined ? { startSender } : {}),
 	})
 	return {
 		...gate,
@@ -343,6 +352,50 @@ describe("report routing", () => {
 		pending.done(true)
 	})
 
+	it.each(["allowed", "unknown"] as const)("starts at most one sender under the %s gate", (state) => {
+		const startSender = vi.fn()
+		fixture(state, undefined, "AccountA", startSender)
+
+		reportProblem({ site: "crash", reason: "uncaught_exception", class: "issue" }, { persist: true })
+		reportProblem({ site: "crash", reason: "unhandled_rejection", class: "issue" }, { persist: true })
+
+		expect(startSender).toHaveBeenCalledOnce()
+	})
+
+	it("does not start a sender for denied, disabled, or non-persisted reports", async () => {
+		const deniedStart = vi.fn()
+		fixture("denied", undefined, "AccountA", deniedStart)
+		reportProblem({ site: "crash", reason: "uncaught_exception", class: "issue" }, { persist: true })
+		expect(deniedStart).not.toHaveBeenCalled()
+
+		resetReportingForTests()
+		const disabledStart = vi.fn()
+		fixture("allowed", undefined, "AccountA", disabledStart)
+		disableReporting()
+		reportProblem({ site: "crash", reason: "uncaught_exception", class: "issue" }, { persist: true })
+		expect(disabledStart).not.toHaveBeenCalled()
+
+		resetReportingForTests()
+		const ordinaryStart = vi.fn()
+		fixture("allowed", undefined, "AccountA", ordinaryStart)
+		reportProblem({ site: "model_request", reason: "bad_request", class: "issue" })
+		await flushReporting()
+		expect(ordinaryStart).not.toHaveBeenCalled()
+	})
+
+	it("contains a sender failure after writing the record", () => {
+		const startSender = vi.fn(() => {
+			throw new Error("sender failed")
+		})
+		const subject = fixture("allowed", undefined, "AccountA", startSender)
+
+		expect(() =>
+			reportProblem({ site: "crash", reason: "uncaught_exception", class: "issue" }, { persist: true }),
+		).not.toThrow()
+		expect(startSender).toHaveBeenCalledOnce()
+		expect(readdirSync(subject.pendingDir)).toHaveLength(1)
+	})
+
 	it("persists two different crashes instead of counting the second as a repeat", () => {
 		const subject = fixture()
 		const first = new TypeError("first")
@@ -454,6 +507,39 @@ describe("report routing", () => {
 		await sendWaitingReports()
 		expect(second.sent).toHaveLength(1)
 		expect(readdirSync(first.pendingDir)).toEqual([])
+	})
+
+	it("sends signed-out waiting reports without an organization under any allowed account", async () => {
+		const directory = temporaryDirectory("reporting-anonymous-pending-")
+		const pendingDir = join(directory, "pending-reports")
+		appendPending(
+			pendingDir,
+			[
+				{ account: "", record: problemRecord({ site: "crash", reason: "uncaught_exception" }) },
+				{ account: "AccountA", record: problemRecord() },
+			],
+			NOW,
+		)
+		const subject = fixture("allowed", pendingDir, "AccountA")
+
+		await sendWaitingReports()
+
+		expect(subject.sent).toHaveLength(2)
+		expect(subject.sendOptions).toEqual([{ withoutOrganization: true }, undefined])
+		expect(readdirSync(pendingDir)).toEqual([])
+	})
+
+	it("does not delete signed-out reports when policy denies the current account", () => {
+		const directory = temporaryDirectory("reporting-anonymous-denied-")
+		const pendingDir = join(directory, "pending-reports")
+		appendPending(pendingDir, [{ account: "", record: problemRecord() }], NOW)
+		const subject = fixture("unknown", pendingDir, "AccountA")
+		subject.setPolicyKnown(true)
+		subject.setState("denied")
+
+		const pending = takePending(pendingDir, "", NOW)
+		expect(pending.entries).toEqual([{ account: "", record: problemRecord() }])
+		pending.done(true)
 	})
 
 	it("restores pending records when delivery is not confirmed", async () => {
@@ -805,6 +891,33 @@ describe("run counting", () => {
 		await expect(flushReporting()).resolves.toBe(true)
 		expect(withReport.flush).toHaveBeenCalled()
 		secondOutcome.resolve(true)
+	})
+
+	it("sends reports without touching run counts when the sender disables them", async () => {
+		const directory = temporaryDirectory("reporting-sender-counts-")
+		const pendingDir = join(directory, "pending-reports")
+		appendPending(pendingDir, [{ account: "AccountA", record: problemRecord() }], NOW)
+		const subject = fixture("allowed", pendingDir)
+		noteRunEnded(
+			subject.runCountsDir,
+			"AccountA",
+			{ release: "1.2.3", channel: "release", outcome: "crashed" },
+			NOW - 25 * hourMs,
+		)
+		const before = readdirSync(subject.runCountsDir).map((name) => [
+			name,
+			readFileSync(join(subject.runCountsDir, name), "utf8"),
+		])
+
+		await sendWaitingReports(2000, { runCounts: false })
+		await sendWaitingReports(2000, { runCounts: false })
+
+		expect(subject.sent).toHaveLength(1)
+		expect(subject.sendRunCounts).not.toHaveBeenCalled()
+		expect(subject.flush).toHaveBeenCalledOnce()
+		expect(
+			readdirSync(subject.runCountsDir).map((name) => [name, readFileSync(join(subject.runCountsDir, name), "utf8")]),
+		).toEqual(before)
 	})
 
 	it("deletes only the denied account's run-count files", () => {

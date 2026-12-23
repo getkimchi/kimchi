@@ -1226,6 +1226,30 @@ describe("Sentry report enrichment", () => {
 		}
 	})
 
+	it("omits organization identity only for reports marked as signed out", async () => {
+		const subject = fixture(
+			() => true,
+			true,
+			() => "org-e2e",
+		)
+		subject.destination.send(record(), { withoutOrganization: true })
+		subject.destination.send(record())
+		subject.destination.send(record({ class: "handled" }), { withoutOrganization: true })
+		subject.destination.send(record({ class: "handled" }))
+		await subject.destination.flush(1000)
+		if (!subject.sinkPath) throw new Error("missing sink fixture")
+
+		const events = itemPayloads(subject.sinkPath, "event")
+		expect(events).toHaveLength(2)
+		expect(events[0]).not.toHaveProperty("user")
+		expect(events[0].tags).not.toHaveProperty("organizationId")
+		expect(events[1]).toMatchObject({ user: { id: "org-e2e" }, tags: { organizationId: "org-e2e" } })
+		const logs = logItems(subject.sinkPath)
+		expect(logs).toHaveLength(2)
+		expect(attribute(logs[0], "organizationId")).toBeUndefined()
+		expect(attribute(logs[1], "organizationId")).toBe("org-e2e")
+	})
+
 	it("captures event-provided breadcrumbs, session facts, and organization identity", async () => {
 		const subject = fixture(
 			() => true,

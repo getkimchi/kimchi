@@ -1072,11 +1072,12 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 					countOutcomeCollectors.delete(requests)
 				}
 			},
-			send(record) {
+			send(record, sendOptions) {
 				try {
 					let organizationId: string | undefined
 					try {
-						organizationId = cleanOrganizationId(options.organizationId?.())
+						organizationId =
+							sendOptions?.withoutOrganization === true ? undefined : cleanOrganizationId(options.organizationId?.())
 					} catch {
 						organizationId = undefined
 					}
