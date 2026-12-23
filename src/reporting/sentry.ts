@@ -16,6 +16,7 @@ import { type ConsoleLogLevel, cleanUnmatchedLogLineCount, isRenderedLogText } f
 import {
 	type Channel,
 	cleanClientName,
+	cleanCommandName,
 	cleanSessionId,
 	cleanSystemFacts,
 	cleanTraceId,
@@ -126,6 +127,7 @@ const KNOWN_ATTRIBUTES = new Set([
 	"os",
 	"arch",
 	"acpClient",
+	"command",
 	"errorType",
 	"nodeErrorCode",
 	"errorMessage",
@@ -150,6 +152,7 @@ function recordAttributes(record: ProblemRecord): Record<string, string | number
 	if (record.facts?.os !== undefined) attributes.os = record.facts.os
 	if (record.facts?.arch !== undefined) attributes.arch = record.facts.arch
 	if (record.facts?.clientName !== undefined) attributes.acpClient = record.facts.clientName
+	if (record.facts?.command !== undefined) attributes.command = record.facts.command
 	for (const [key, value] of Object.entries(record.values)) attributes[key] = value
 	if (record.error?.type !== undefined) attributes.errorType = record.error.type
 	if (record.error?.code !== undefined) attributes.nodeErrorCode = record.error.code
@@ -196,6 +199,7 @@ function eventContexts(record: ProblemRecord): NonNullable<Event["contexts"]> | 
 			channel: record.facts.channel,
 			run_mode: record.facts.runMode,
 			...(record.facts.clientName !== undefined ? { client_name: record.facts.clientName } : {}),
+			...(record.facts.command !== undefined ? { command: record.facts.command } : {}),
 			...(system?.uptimeSeconds !== undefined ? { uptime_seconds: system.uptimeSeconds } : {}),
 			...(system?.heapUsedMb !== undefined ? { heap_used_mb: system.heapUsedMb } : {}),
 			...(system?.terminalColumns !== undefined ? { terminal_columns: system.terminalColumns } : {}),
@@ -319,6 +323,7 @@ export function toLog(
 
 function cleanAttribute(name: string, value: unknown): string | number | boolean | undefined {
 	if (name === "organizationId") return cleanOrganizationId(value)
+	if (name === "command") return cleanCommandName(value)
 	if (Object.hasOwn(SESSION_ATTRIBUTE_FACTS, name)) return cleanSessionAttribute(name, value)
 	if (name === "sessionId") return cleanSessionId(value)
 	if (name === "traceId") return cleanTraceId(value)
@@ -336,6 +341,7 @@ function cleanAttribute(name: string, value: unknown): string | number | boolean
 
 function cleanTag(name: string, value: unknown): string | undefined {
 	if (name === "organizationId") return cleanOrganizationId(value)
+	if (name === "command") return cleanCommandName(value)
 	if (Object.hasOwn(SESSION_ATTRIBUTE_FACTS, name)) {
 		const sessionAttribute = cleanSessionAttribute(name, value)
 		return sessionAttribute === undefined ? undefined : String(sessionAttribute)
@@ -418,7 +424,12 @@ function cleanChannel(value: unknown): Channel | undefined {
 }
 
 function cleanRunMode(value: unknown): string | undefined {
-	return value === "tui" || value === "print" || value === "json" || value === "rpc" || value === "acp"
+	return value === "tui" ||
+		value === "print" ||
+		value === "json" ||
+		value === "rpc" ||
+		value === "acp" ||
+		value === "command"
 		? value
 		: undefined
 }
@@ -454,6 +465,7 @@ const HARNESS_CONTEXT: ContextAllowList = {
 	channel: cleanChannel,
 	run_mode: cleanRunMode,
 	client_name: cleanClientName,
+	command: cleanCommandName,
 	uptime_seconds: cleanSystemContextFact("uptimeSeconds"),
 	heap_used_mb: cleanSystemContextFact("heapUsedMb"),
 	terminal_columns: cleanSystemContextFact("terminalColumns"),
