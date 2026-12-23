@@ -78,10 +78,10 @@ export function normalizeMem0SearchResults(raw: unknown): Mem0SearchHit[] {
 /**
  * Extraction model — resolved against the gateway's live model list at
  * capture-worker start (models deprecate; per-user gateway access varies).
- * deepseek-v4-flash: benchmarks showed it is the only suitable model for
- * extraction, and the flash tier keeps capture latency low.
+ * deepseek-v4.1-flash-1214 succeeds the previous benchmark-validated
+ * extraction model, and the flash tier keeps capture latency low.
  */
-export const EXTRACTION_MODEL = "deepseek-v4-flash-0731"
+export const EXTRACTION_MODEL = "deepseek-v4.1-flash-1214"
 
 /** Options for {@link resolveExtractionModel}. */
 export interface ExtractionModelOptions {
@@ -96,10 +96,10 @@ export interface ExtractionModelOptions {
 /**
  * Resolve the extraction model: the config-file override
  * (memoryExtraction.model in ~/.config/kimchi/config.json) wins;
- * otherwise deepseek-v4-flash when it's on the gateway's model list (one
+ * otherwise deepseek-v4.1-flash when it's on the gateway's model list (one
  * cheap call). If the list itself is unreachable, use it anyway — a
  * likely-right model beats failing capture entirely. Throws when the list
- * is reachable and deepseek-v4-flash is not on it.
+ * is reachable and deepseek-v4.1-flash is not on it.
  *
  * Deliberately NOT routed through the auto router: benchmarking showed the
  * router picks models suited to conversation, not to strict-JSON extraction

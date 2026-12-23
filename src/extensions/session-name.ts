@@ -22,7 +22,7 @@ import { SKILL_INVOKE_PREFIX } from "./skills-manager/skill-triggers.js"
 import { createNativeUsageCapture } from "./work-attribution/native-usage.js"
 import { getWorkId, pinWorkContext, recordProviderRequest, warnWorkAttribution } from "./work-attribution.js"
 
-export const SESSION_NAME_MODEL = "deepseek-v4-flash-0731"
+export const SESSION_NAME_MODEL = "deepseek-v4.1-flash-1214"
 const SESSION_NAME_TIMEOUT_MS = 10_000
 const SESSION_NAME_MAX_ATTEMPTS = 3
 
@@ -231,6 +231,7 @@ async function createSessionNameSuggestion(
 					],
 					max_tokens: 40,
 					temperature: 0,
+					reasoning_effort: "none",
 				}),
 			},
 			{

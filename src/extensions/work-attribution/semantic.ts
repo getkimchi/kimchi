@@ -413,6 +413,7 @@ export async function classifyWorkIntent(
 						samplingParams:
 							isKimchiProvider(model.provider) && model.api === "openai-completions"
 								? {
+										reasoning_effort: "none",
 										response_format: {
 											type: "json_schema",
 											json_schema: {

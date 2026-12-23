@@ -194,7 +194,11 @@ it("decides on the matching models in order, the next one answering when a model
 	const server = await provider([JSON.stringify({ decision: "specific" }), JSON.stringify({ decision: "match" })])
 	const [broken, answering] = WORK_MATCHING_MODEL_REFS.map((ref, index) => {
 		const [name, id] = ref.split("/")
-		return { ...createModel(id, name), baseUrl: [failing, server][index].model.baseUrl }
+		return {
+			...createModel(id, name),
+			baseUrl: [failing, server][index].model.baseUrl,
+			reasoning: true,
+		}
 	})
 	// Permission classifier models that are not matching models never decide.
 	const permissionOnly = createModel("minimax-m3", "kimchi-dev")
@@ -209,6 +213,7 @@ it("decides on the matching models in order, the next one answering when a model
 	expect(registry.getApiKeyAndHeaders.mock.calls.map(([model]) => model)).toEqual([broken, answering])
 	expect(failing.requests).toHaveLength(1)
 	expect(server.requests.map((request) => JSON.parse(request.body).model)).toEqual([answering.id, answering.id])
+	for (const request of server.requests) expect(JSON.parse(request.body).reasoning_effort).toBe("none")
 	const overhead = readWorkRecords(join(server.root, "agent")).filter((row) => row.type === "request")
 	expect(overhead.map((row) => row.model)).toEqual([broken.id, answering.id, answering.id])
 })
