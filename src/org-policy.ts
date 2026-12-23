@@ -8,6 +8,7 @@ import {
 	type OrgPolicy,
 	type OrgPolicyFailureReason,
 	type OrgPolicyStage,
+	parsePromptStoragePolicy,
 	parseResourcePolicyMap,
 	parseResourcePolicyName,
 } from "./api/org-settings.js"
@@ -136,6 +137,15 @@ function validateCachedPolicy(raw: unknown): OrgPolicy | undefined {
 	if (typeof source.usageReporting === "string" && KNOWN_USAGE_REPORTING.has(source.usageReporting)) {
 		policy.usageReporting = source.usageReporting as OrgPolicy["usageReporting"]
 	}
+	if (
+		source.promptStorage !== null &&
+		typeof source.promptStorage === "object" &&
+		!Array.isArray(source.promptStorage)
+	) {
+		const cachedStorage = source.promptStorage as Record<string, unknown>
+		const promptStorage = parsePromptStoragePolicy(cachedStorage.enabled, cachedStorage.source)
+		if (promptStorage) policy.promptStorage = promptStorage
+	}
 	// Same rules as the wire parser (shared walker): unknown policy values are
 	// dropped, unknown resource ids are kept (they are inert — the store only
 	// resolves ids it is asked about) so a newer platform's entries survive
@@ -149,7 +159,13 @@ function validateCachedPolicy(raw: unknown): OrgPolicy | undefined {
 		if (Object.keys(entries).length > 0) policy.redaction = entries
 	}
 
-	if (!policy.allowedPermissionModes && policy.usageReporting === undefined && !policy.resources && !policy.redaction)
+	if (
+		!policy.allowedPermissionModes &&
+		policy.usageReporting === undefined &&
+		!policy.promptStorage &&
+		!policy.resources &&
+		!policy.redaction
+	)
 		return undefined
 	return policy
 }

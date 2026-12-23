@@ -2,11 +2,12 @@ import { existsSync, readFileSync } from "node:fs"
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { MCP_STATUS_EVENT, type McpStatusSnapshot } from "pi-mcp-adapter"
 import { getMe } from "../../api/me.js"
+import type { PromptStorageSource } from "../../api/org-settings.js"
 import { getOrganization, type Organization, verifyApiKey } from "../../api/organizations.js"
 import { resolveGatewayCredentials } from "../../auth/gateway-credentials.js"
 import { type ApiKeySource, getApiKeySource, getEnvironmentApiKey, getSavedApiKey, loadConfig } from "../../config.js"
 import { isKimchiProvider, KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
-import { getOrgPolicyStatus } from "../../org-policy.js"
+import { getOrgPolicy, getOrgPolicyStatus } from "../../org-policy.js"
 import { refFromModel } from "../../shared/model-ref.js"
 import { getVersion } from "../../utils.js"
 import { isAutoRoutedModel } from "../auto-model/constants.js"
@@ -39,6 +40,7 @@ interface StatusRowsDeps {
 	loginMethod: string
 	organization: Organization | undefined
 	policy?: string
+	promptStorage?: string
 	email: string | undefined
 	sessionName: string | undefined
 	sessionId: string | undefined
@@ -66,6 +68,7 @@ export function buildStatusRows(deps: StatusRowsDeps): string[] {
 		identityRows.push(row("Organization:", `${deps.organization.name} (${deps.organization.id})`))
 	}
 	if (deps.email) identityRows.push(row("Email:", deps.email))
+	identityRows.push(row("Prompt storage:", deps.promptStorage ?? "unavailable"))
 	if (deps.policy) identityRows.push(row("Org policy:", deps.policy))
 
 	const sessionRows = [
@@ -200,6 +203,23 @@ function policyStatusLabel(): string | undefined {
 	}
 }
 
+const PROMPT_STORAGE_SCOPE_LABELS: Record<PromptStorageSource, string> = {
+	ORGANIZATION: "organization default",
+	TEAM: "team",
+	USER: "user",
+	API_KEY: "API key",
+}
+
+/** Missing and unresolved policy is not a verdict that storage is off. */
+function promptStorageStatusLabel(): string {
+	const storage = getOrgPolicy()?.promptStorage
+	if (!storage) return "unavailable"
+	const resolved = `${storage.enabled ? "enabled" : "disabled"} · ${PROMPT_STORAGE_SCOPE_LABELS[storage.source]}`
+	const status = getOrgPolicyStatus()
+	if (status.kind !== "cached") return resolved
+	return `${resolved} · cached, last confirmed ${new Date(status.fetchedAt).toISOString()}; current state unavailable`
+}
+
 export function gatherStatusRows(ctx: ExtensionContext, sources: StatusSources = {}): string[] {
 	const envApiKey = getEnvironmentApiKey()
 
@@ -223,6 +243,7 @@ export function gatherStatusRows(ctx: ExtensionContext, sources: StatusSources =
 		}),
 		organization: sources.identity?.organization,
 		policy: policyStatusLabel(),
+		promptStorage: promptStorageStatusLabel(),
 		email: sources.identity?.email,
 		sessionName: ctx.sessionManager.getSessionName(),
 		sessionId: ctx.sessionManager.getSessionId(),
