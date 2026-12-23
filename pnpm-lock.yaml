@@ -20,7 +20,7 @@ overrides:
   '@earendil-works/pi-coding-agent>minimatch': ^11.0.1
   '@microsoft/tui-test>glob': ^14.0.2
   nanoid@3: ^3.3.18
-  open: ^11.0.4
+  pi-mcp-adapter>open: ^11.0.4
   postcss: ^8.5.18
   protobufjs: ^7.6.1
   qs: ^6.16.1

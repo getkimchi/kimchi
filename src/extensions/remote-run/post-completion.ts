@@ -89,10 +89,11 @@ function buildIdeUrl(remoteSession: RemoteSessionMeta): string {
 async function openIde(ctx: ExtensionContext, remoteSession: RemoteSessionMeta, promptPrefix: string): Promise<void> {
 	const sessionId = trySessionId(ctx)
 	trackRemoteExecution("ide.opened", promptPrefix, undefined, sessionId)
+	const url = buildIdeUrl(remoteSession)
 	try {
-		await openUrlInBrowser(buildIdeUrl(remoteSession))
+		await openUrlInBrowser(url)
 	} catch {
-		ctx.ui.notify("Could not open the web IDE in your browser.", "warning")
+		ctx.ui.notify(`Could not open the web IDE in your browser. Open this link yourself: ${url}`, "warning")
 	}
 }
 

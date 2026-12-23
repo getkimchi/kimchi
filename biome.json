@@ -30,7 +30,8 @@
 					"options": {
 						"paths": {
 							"node:child_process": "Use execFileNoTerminal or execFileSyncNoTerminal from src/utils/no-terminal-process.ts for non-interactive child processes.",
-							"child_process": "Use execFileNoTerminal or execFileSyncNoTerminal from src/utils/no-terminal-process.ts for non-interactive child processes."
+							"child_process": "Use execFileNoTerminal or execFileSyncNoTerminal from src/utils/no-terminal-process.ts for non-interactive child processes.",
+							"open": "Use openUrlInBrowser from src/utils/open-url-in-browser.ts, which keeps the process alive when the browser launcher fails."
 						}
 					}
 				}
@@ -175,6 +176,7 @@
 				"src/utils/clipboard-read.ts",
 				"src/utils/export-worker.ts",
 				"src/utils/no-terminal-process.ts",
+				"src/utils/open-url-in-browser.ts",
 				"src/utils/spawn-kimchi-subprocess.ts"
 			],
 			"linter": {

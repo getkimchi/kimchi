@@ -1,5 +1,8 @@
 import childProcess from "node:child_process"
 import { EventEmitter } from "node:events"
+import { readdirSync, readFileSync } from "node:fs"
+import { dirname, join, sep } from "node:path"
+import { fileURLToPath } from "node:url"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { openUrlInBrowser } from "./open-url-in-browser.js"
 
@@ -68,5 +71,58 @@ describe("openUrlInBrowser", () => {
 			throw new Error("xdg-open missing")
 		})
 		await expect(openUrlInBrowser(URL, { launch })).rejects.toThrow("xdg-open missing")
+	})
+
+	it("carries on after the wait when the launcher neither starts nor fails", async () => {
+		const launch = vi.fn(() => new Promise<never>(() => {}))
+		await expect(openUrlInBrowser(URL, { launch, waitMs: 10 })).resolves.toBeUndefined()
+		expect(launch).toHaveBeenCalledWith(URL)
+	})
+
+	it("leaves no unhandled rejection when the launcher fails after the wait ran out", async () => {
+		let failLauncher: (error: Error) => void = () => {}
+		const launch = vi.fn(
+			() =>
+				new Promise<never>((_resolve, reject) => {
+					failLauncher = reject
+				}),
+		)
+		const unhandled = vi.fn()
+		process.on("unhandledRejection", unhandled)
+		try {
+			await openUrlInBrowser(URL, { launch, waitMs: 10 })
+			failLauncher(new Error("spawn xdg-open ENOENT"))
+			await new Promise((resolve) => setTimeout(resolve, 20))
+		} finally {
+			process.off("unhandledRejection", unhandled)
+		}
+		expect(unhandled).not.toHaveBeenCalled()
+	})
+
+	it("keeps an error listener on a launcher that starts after the wait ran out", async () => {
+		const launcher = new EventEmitter()
+		let finishStart: (value: EventEmitter) => void = () => {}
+		const launch = vi.fn(
+			() =>
+				new Promise<EventEmitter>((resolve) => {
+					finishStart = resolve
+				}),
+		)
+		await openUrlInBrowser(URL, { launch, waitMs: 10 })
+		finishStart(launcher)
+		await new Promise((resolve) => setTimeout(resolve, 20))
+		expect(() => launcher.emit("error", new Error("late failure"))).not.toThrow()
+	})
+
+	it("is the only file in src/ that uses the open package", () => {
+		const srcDir = join(dirname(fileURLToPath(import.meta.url)), "..")
+		// Tolerates line breaks and covers static imports, dynamic imports and require.
+		const usesOpenPackage = /(?:from|import|require)\s*\(?\s*["']open["']/
+		const offenders: string[] = []
+		for (const file of readdirSync(srcDir, { recursive: true, encoding: "utf8" })) {
+			if (!file.endsWith(".ts") || file.endsWith(".test.ts") || file.endsWith(".d.ts")) continue
+			if (usesOpenPackage.test(readFileSync(join(srcDir, file), "utf8"))) offenders.push(file.split(sep).join("/"))
+		}
+		expect(offenders).toEqual(["utils/open-url-in-browser.ts"])
 	})
 })

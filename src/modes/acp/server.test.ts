@@ -100,6 +100,11 @@ vi.mock("chokidar", async (importOriginal) => {
 // starting a real callback server or opening a browser.
 vi.mock("../../cli-auth/index.js", () => ({
 	authenticateViaBrowser: vi.fn(),
+	BrowserOpenError: class BrowserOpenError extends Error {},
+}))
+// The SSO path opens the browser itself; tests decide whether that works.
+vi.mock("../../utils/open-url-in-browser.js", () => ({
+	openUrlInBrowser: vi.fn(async () => {}),
 }))
 // Mock config writes so tests don't touch the real config file, but keep
 // DEFAULT_SKILL_PATHS so skill discovery in the ACP server works.
@@ -218,7 +223,7 @@ import type { Model } from "@earendil-works/pi-ai"
 import type * as ActivePromptRefresh from "../../auth/active-prompt-refresh.js"
 import { prepareActivePromptKimchiCredential } from "../../auth/active-prompt-refresh.js"
 import { populateCliArgs } from "../../cli-args.js"
-import { authenticateViaBrowser } from "../../cli-auth/index.js"
+import { authenticateViaBrowser, BrowserOpenError } from "../../cli-auth/index.js"
 import { revokeKimchiRefreshToken } from "../../cli-auth/oauth.js"
 import {
 	captureApiKeyFromEnvironment,
@@ -278,6 +283,7 @@ import {
 } from "../../sandbox/worker/acp-protocol.js"
 import { notifyPlanReviewClosed } from "../../shared/planning/plan-review-bus.js"
 import { THINKING_LEVEL_DESCRIPTIONS } from "../../thinking-levels.js"
+import { openUrlInBrowser } from "../../utils/open-url-in-browser.js"
 import {
 	asSession as asBaseSession,
 	BaseFakeAgentSession,
@@ -1448,6 +1454,7 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 			expect(authenticateViaBrowser).toHaveBeenCalledWith({
 				webAppUrl: "https://app.kimchi.dev",
 				successMessage: ACP_SUCCESS_MESSAGE,
+				onOpenFailure: "fail",
 			})
 			expect(ACP_SUCCESS_MESSAGE).not.toContain("CLI")
 			expect(writeApiKey).toHaveBeenCalledWith("castai_v1_test-token", undefined, { region: "us" })
@@ -1469,6 +1476,7 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 			expect(authenticateViaBrowser).toHaveBeenCalledWith({
 				webAppUrl: "https://app.eu.kimchi.dev",
 				successMessage: ACP_SUCCESS_MESSAGE,
+				onOpenFailure: "fail",
 			})
 			expect(writeApiKey).toHaveBeenCalledWith("castai_v1_eu-token", undefined, { region: "eu" })
 			expect(updateModelsConfig).toHaveBeenCalledWith(join(tempAgentDir, "models.json"), "castai_v1_eu-token")
@@ -1488,6 +1496,7 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 			expect(authenticateViaBrowser).toHaveBeenCalledWith({
 				webAppUrl: "https://app.kimchi.dev",
 				successMessage: ACP_SUCCESS_MESSAGE,
+				onOpenFailure: "fail",
 			})
 			expect(writeApiKey).toHaveBeenCalledWith("castai_v1_us-token", undefined, { region: "us" })
 		})
@@ -1524,6 +1533,7 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 			expect(authenticateViaBrowser).toHaveBeenCalledWith({
 				webAppUrl: "https://kimchi.example.com",
 				successMessage: ACP_SUCCESS_MESSAGE,
+				onOpenFailure: "fail",
 			})
 			// The resolved endpoints are persisted next to the region so later
 			// launches resolve without the login that discovered them.
@@ -1596,6 +1606,7 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 			expect(authenticateViaBrowser).toHaveBeenCalledWith({
 				webAppUrl: "https://kimchi.example.com",
 				successMessage: ACP_SUCCESS_MESSAGE,
+				onOpenFailure: "fail",
 			})
 			// The resolved endpoints ride along with the key so later launches
 			// resolve without the login that discovered them.
@@ -1684,6 +1695,32 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 			// The web-app Agent Auth handoff is a different method — untouched.
 			expect(authenticateViaBrowser).not.toHaveBeenCalled()
 			expect(writeApiKey).not.toHaveBeenCalled()
+		})
+
+		it("fails fast with the sign-in link when no browser can be opened for SSO", async () => {
+			vi.stubEnv("KIMCHI_E2E_FAKE_BROWSER_OPEN", "")
+			onTestFinished(() => {
+				vi.unstubAllEnvs()
+			})
+			vi.mocked(openUrlInBrowser).mockReset()
+			vi.mocked(openUrlInBrowser).mockRejectedValueOnce(new Error("spawn xdg-open ENOENT"))
+			const sso = makeFakeSsoManager()
+			const testAgent = new KimchiAcpAgent(
+				makeConn(),
+				{
+					extensionFactories: [],
+					agentDir: tempAgentDir,
+					sessionFactory: async () => asSession(fake),
+				},
+				sso.manager,
+			)
+
+			await expect(testAgent.authenticate({ methodId: "kimchi-sso-us" })).rejects.toThrow(
+				"Could not open a browser for Cast AI sign-in. Open https://login.kimchi.dev/authorize?x=1 manually, then retry.",
+			)
+			expect(openUrlInBrowser).toHaveBeenCalledWith("https://login.kimchi.dev/authorize?x=1")
+			expect(sso.cancel).toHaveBeenCalledWith({ requestId: "req-1" })
+			expect(sso.awaitResult).not.toHaveBeenCalled()
 		})
 
 		it("preserves a rejected SSO bearer when model refresh falls back to cached models", async () => {
@@ -1907,6 +1944,20 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 
 			await expect(testAgent.authenticate({ methodId: "kimchi-agent" })).rejects.toThrow(
 				/Browser authentication failed/,
+			)
+			expect(writeApiKey).not.toHaveBeenCalled()
+		})
+
+		it("fails fast when no browser can be opened for the Kimchi-account sign-in", async () => {
+			vi.mocked(authenticateViaBrowser).mockRejectedValue(new BrowserOpenError())
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(fake),
+			})
+
+			await expect(testAgent.authenticate({ methodId: "kimchi-agent" })).rejects.toThrow(
+				"Could not open a browser for Kimchi sign-in. Run `kimchi login` in a terminal on the machine where Kimchi runs, then retry.",
 			)
 			expect(writeApiKey).not.toHaveBeenCalled()
 		})

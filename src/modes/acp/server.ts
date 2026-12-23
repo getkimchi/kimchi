@@ -85,7 +85,7 @@ import {
 	KIMCHI_SSO_AUTH_METHOD_ID,
 } from "../../cli-auth/auth-methods.js"
 import { startCallbackServer } from "../../cli-auth/callback-server.js"
-import { authenticateViaBrowser } from "../../cli-auth/index.js"
+import { authenticateViaBrowser, BrowserOpenError } from "../../cli-auth/index.js"
 import { exchangeAuthorizationCode, listUserOrganizations } from "../../cli-auth/oauth.js"
 import {
 	clearApiKey,
@@ -886,8 +886,18 @@ export class KimchiAcpAgent {
 			;({ token } = await authenticateViaBrowser({
 				webAppUrl: endpointsForRegion(region, { endpoints: selfHostedEndpoints }).webAppUrl,
 				successMessage: ACP_SUCCESS_MESSAGE,
+				onOpenFailure: "fail",
 			}))
 		} catch (error) {
+			// No browser on this machine and no surface to show the link while
+			// waiting: fail fast, like the SSO path, instead of waiting for the
+			// callback timeout.
+			if (error instanceof BrowserOpenError) {
+				throw RequestError.internalError(
+					undefined,
+					"Could not open a browser for Kimchi sign-in. Run `kimchi login` in a terminal on the machine where Kimchi runs, then retry.",
+				)
+			}
 			const detail = error instanceof Error ? error.message : String(error)
 			throw RequestError.internalError(undefined, `Browser authentication failed: ${detail}`)
 		}
