@@ -857,24 +857,44 @@ function readCachedMetadata(modelsJsonPath: string): ModelMetadata[] | undefined
 	}
 }
 
+/** The fixed malformed-store error, narrowed to the file that broke and the
+ * position V8 reports. Neither names a stored value, so the message is safe to
+ * show even when a provider entry carries an API key. */
+function malformedModelsStoreError(modelsJsonPath: string, parseError?: unknown): Error {
+	const position = /line \d+ column \d+/.exec(parseError instanceof Error ? parseError.message : "")
+	return new Error(`${MODELS_STORE_MALFORMED_MESSAGE}: ${modelsJsonPath}${position ? ` (${position[0]})` : ""}`)
+}
+
+/**
+ * The user-owned providers in the current models.json, ready to be merged back
+ * with the refreshed Kimchi blocks. A store that cannot be read fails closed:
+ * returning `{}` here would rewrite the file without the providers the user
+ * added by hand, which is the one outcome a refresh must never produce.
+ */
 function readExistingProviders(modelsJsonPath: string): Record<string, unknown> {
 	if (!existsSync(modelsJsonPath)) return {}
+	let config: unknown
 	try {
-		const raw = readFileSync(modelsJsonPath, "utf-8")
-		const config = JSON.parse(raw)
-		const providers = config?.providers ?? {}
-		// Strip all kimchi-managed providers (kimchi-dev and kimchi-dev/* sub-providers,
-		// including kimchi-dev/openai-codex), kimchi-experimental, and a leftover block
-		// under pi's own `openai-codex` id, so they get regenerated on refresh.
-		const rest: Record<string, unknown> = {}
-		for (const [name, value] of Object.entries(providers as Record<string, unknown>)) {
-			if (name.startsWith("kimchi-dev") || name === "kimchi-experimental" || name === PI_CODEX_PROVIDER_ID) continue
-			rest[name] = value
-		}
-		return rest
-	} catch {
-		return {}
+		config = JSON.parse(readFileSync(modelsJsonPath, "utf-8"))
+	} catch (error) {
+		throw malformedModelsStoreError(modelsJsonPath, error)
 	}
+	if (config === null || typeof config !== "object" || Array.isArray(config)) {
+		throw malformedModelsStoreError(modelsJsonPath)
+	}
+	const providers = (config as { providers?: unknown }).providers ?? {}
+	if (typeof providers !== "object" || providers === null || Array.isArray(providers)) {
+		throw malformedModelsStoreError(modelsJsonPath)
+	}
+	// Strip all kimchi-managed providers (kimchi-dev and kimchi-dev/* sub-providers,
+	// including kimchi-dev/openai-codex), kimchi-experimental, and a leftover block
+	// under pi's own `openai-codex` id, so they get regenerated on refresh.
+	const rest: Record<string, unknown> = {}
+	for (const [name, value] of Object.entries(providers as Record<string, unknown>)) {
+		if (name.startsWith("kimchi-dev") || name === "kimchi-experimental" || name === PI_CODEX_PROVIDER_ID) continue
+		rest[name] = value
+	}
+	return rest
 }
 
 export async function validateApiKey(apiKey: string, options: FetchModelsOptions = {}): Promise<void> {
@@ -1071,7 +1091,9 @@ export function readExperimentalModels(modelsJsonPath: string): ModelMetadata[] 
  * fallback is disabled or no models exist.
  *
  * User-added providers (anything other than "kimchi-dev") are preserved across
- * updates so custom model configurations are not lost on startup.
+ * updates so custom model configurations are not lost on startup. A models.json
+ * that cannot be read is left byte-identically in place and reported instead of
+ * being replaced: rewriting it would drop every provider the user added.
  */
 export async function updateModelsConfig(
 	modelsJsonPath: string,
