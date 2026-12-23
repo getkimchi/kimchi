@@ -6,9 +6,10 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest"
 import { setFixedErrorMessagesForTests } from "./fixed-messages.js"
 import type { ProblemRecord, ProcessFacts } from "./record.js"
 import { flushReporting, initReporting, reportProblem, resetReportingForTests } from "./report.js"
-import { createSentryDestination, scrubEvent, scrubLog, toEvent, toLog } from "./sentry.js"
+import { createSentryDestination, scrubEvent, scrubFeedback, scrubLog, toEvent, toFeedback, toLog } from "./sentry.js"
 import { resetSessionTrailForTests } from "./session-trail.js"
 import { setSourceFilesForTests } from "./source-files.js"
+import { buildUserReport, formatUserReport, prepareNote, type UserReport } from "./user-report.js"
 
 const NOW = "2026-01-08T00:00:00.000Z"
 const SESSION_ID = "00000000-0000-4000-8000-000000000001"
@@ -74,6 +75,34 @@ function record(overrides: Partial<ProblemRecord> = {}): ProblemRecord {
 		facts: facts(),
 		...overrides,
 	}
+}
+
+function userReport(message = "The /model command doesn't switch"): UserReport {
+	return buildUserReport({
+		at: NOW,
+		sessionId: SESSION_ID,
+		previousSessionId: "00000000-0000-4000-8000-000000000002",
+		source: "command",
+		trigger: "model_failure",
+		message,
+		diagnostics: [
+			{ key: "version", label: "Kimchi version", value: "1.2.3" },
+			{ key: "os", label: "System", value: "darwin" },
+			{ key: "arch", label: "Architecture", value: "arm64" },
+			{ key: "contextPercent", label: "Context used", value: 42 },
+			{ key: "extendedKeyboard", label: "Extended keyboard", value: false },
+		],
+	})
+}
+
+function fullUserReport(): UserReport {
+	return buildUserReport({
+		...userReport(),
+		organizationId: "org_123",
+		system: facts().system,
+		session: sessionFacts(),
+		trail: trail(),
+	})
 }
 
 function sessionFacts(): NonNullable<ProblemRecord["session"]> {
@@ -157,12 +186,12 @@ function isObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-function sinkLines(path: string): Record<string, unknown>[] {
+function sinkEnvelopes(path: string): Record<string, unknown>[][] {
 	if (!existsSync(path)) return []
 	return readFileSync(path, "utf-8")
 		.split("\n")
 		.filter((line) => line.length > 0)
-		.flatMap((line) => {
+		.map((line) => {
 			const wrapper = JSON.parse(line) as { body: string }
 			return wrapper.body
 				.split("\n")
@@ -171,11 +200,16 @@ function sinkLines(path: string): Record<string, unknown>[] {
 		})
 }
 
+function sinkLines(path: string): Record<string, unknown>[] {
+	return sinkEnvelopes(path).flat()
+}
+
 function itemPayloads(path: string, type: string): Record<string, unknown>[] {
-	const lines = sinkLines(path)
 	const payloads: Record<string, unknown>[] = []
-	for (let index = 0; index < lines.length - 1; index++) {
-		if (lines[index].type === type) payloads.push(lines[index + 1])
+	for (const envelope of sinkEnvelopes(path)) {
+		for (let index = 1; index < envelope.length - 1; index += 2) {
+			if (envelope[index].type === type) payloads.push(envelope[index + 1])
+		}
 	}
 	return payloads
 }
@@ -398,6 +432,7 @@ describe("Sentry destination", () => {
 		initReporting({
 			gate: {
 				state: () => "allowed",
+				userReportState: () => "allowed",
 				revision: () => revision,
 				account: () => accountHash,
 				policyKnown: () => true,
@@ -422,6 +457,7 @@ describe("Sentry destination", () => {
 						dispatched++
 						destination.send(record)
 					},
+					sendFeedback: (report, timeoutMs) => destination.sendFeedback(report, timeoutMs),
 					flush: (timeoutMs) => destination.flush(timeoutMs),
 				}
 			},
@@ -670,6 +706,171 @@ describe("Sentry destination", () => {
 		expect(raw).not.toContain("ip_address")
 		expect(raw).not.toContain("server_name")
 		expect(raw).not.toContain("server.address")
+	})
+})
+
+describe("confirmed user feedback", () => {
+	it("maps the full reviewed report to exactly the declared feedback fields", () => {
+		const subject = fullUserReport()
+		const event = toFeedback(subject)
+		expect(event.user).toEqual({ id: "org_123" })
+		expect(event.tags).toMatchObject({ organizationId: "org_123" })
+		expect(event.breadcrumbs).toEqual(toEvent(record({ trail: trail() })).breadcrumbs)
+		expect(event.contexts).toEqual({
+			feedback: { message: subject.message, source: "kimchi-report" },
+			os: { name: "macOS", kernel_version: "25.6.0" },
+			device: { processor_count: 8, memory_size: 16 * 2 ** 30 },
+			runtime: { name: "node", version: "22.14.0" },
+			app: {
+				app_memory: 512 * 2 ** 20,
+				app_start_time: new Date(Date.parse(NOW) - 3600 * 1000).toISOString(),
+			},
+			harness: {
+				uptime_seconds: 3600,
+				heap_used_mb: 128,
+				terminal_columns: 120,
+				terminal_rows: 40,
+				...expectedSessionContext(),
+			},
+		})
+	})
+
+	it("rebuilds feedback contexts, user, and breadcrumbs from their allowlists", () => {
+		const subject = toFeedback(fullUserReport())
+		const timestamp = Date.parse(NOW) / 1000
+		const stuffed = {
+			...subject,
+			user: { ...subject.user, email: ["private", "example.com"].join("@"), username: "private" },
+			contexts: {
+				...subject.contexts,
+				unknown: { value: "private" },
+				os: { ...subject.contexts?.os, unknown: "private" },
+			},
+			breadcrumbs: [
+				{ timestamp, category: "unknown", data: {} },
+				{ timestamp, category: "turn_started", message: "private", data: {} },
+			],
+		} as Parameters<typeof scrubFeedback>[0]
+		const cleaned = scrubFeedback(stuffed)
+		expect(cleaned?.user).toEqual({ id: "org_123" })
+		expect(cleaned?.contexts).not.toHaveProperty("unknown")
+		expect(cleaned?.contexts?.os).toEqual({ name: "macOS", kernel_version: "25.6.0" })
+		expect(cleaned?.breadcrumbs).toEqual([
+			{ timestamp, category: "turn_started", type: "default", level: "info", data: {} },
+		])
+		expect(cleaned?.breadcrumbs?.[0]).not.toHaveProperty("message")
+	})
+
+	it("keeps the old feedback shape when the four additions are absent", () => {
+		const event = scrubFeedback(toFeedback(userReport()))
+		expect(event?.user).toBeUndefined()
+		expect(event?.breadcrumbs).toBeUndefined()
+		expect(Object.keys(event?.contexts ?? {})).toEqual(["feedback"])
+	})
+
+	it("adds exactly the four reviewed values to a full diagnostics attachment", async () => {
+		const report = fullUserReport()
+		const subject = fixture()
+		await expect(subject.destination.sendFeedback(report, 1000)).resolves.toBe(true)
+		if (!subject.sinkPath) throw new Error("missing sink fixture")
+		expect(itemPayloads(subject.sinkPath, "attachment")).toEqual([
+			{
+				...Object.fromEntries(report.diagnostics.map((line) => [line.key, line.value])),
+				organizationId: report.organizationId,
+				system: report.system,
+				session: report.session,
+				trail: report.trail,
+			},
+		])
+	})
+
+	it("writes one feedback event and one diagnostics attachment with exactly the reviewed content", async () => {
+		const secret = "sk-exampleSeed1234567890"
+		const { message } = await prepareNote(
+			`The /model command doesn't switch; see https://example.com/docs and /Users/alice/a.ts. ${secret}`,
+			async (text) => text,
+		)
+		const report = userReport(message)
+		const subject = fixture()
+		await expect(subject.destination.sendFeedback(report, 1000)).resolves.toBe(true)
+		if (!subject.sinkPath) throw new Error("missing sink fixture")
+
+		const events = itemPayloads(subject.sinkPath, "feedback")
+		const attachments = itemPayloads(subject.sinkPath, "attachment")
+		expect(events).toHaveLength(1)
+		expect(attachments).toHaveLength(1)
+		expect(events[0]).toMatchObject({
+			type: "feedback",
+			level: "info",
+			platform: "node",
+			sdk: SENTRY_SDK,
+			contexts: { feedback: { message: report.message, source: "kimchi-report" } },
+			tags: {
+				sessionId: SESSION_ID,
+				previousSessionId: "00000000-0000-4000-8000-000000000002",
+				reportSource: "command",
+				trigger: "model_failure",
+				runMode: "tui",
+				os: "darwin",
+				arch: "arm64",
+				harnessVersion: "1.2.3",
+				sessionLogsIncluded: "false",
+			},
+		})
+		expect(attachments[0]).toEqual(Object.fromEntries(report.diagnostics.map((line) => [line.key, line.value])))
+		expect(sinkLines(subject.sinkPath)).toContainEqual(
+			expect.objectContaining({ type: "attachment", filename: "diagnostics.json", content_type: "application/json" }),
+		)
+		const formatted = formatUserReport(report)
+		expect(formatted).toContain(report.message)
+		for (const line of report.diagnostics) expect(formatted).toContain(`${line.label}: ${String(line.value)}`)
+		const raw = readFileSync(subject.sinkPath, "utf8")
+		expect(raw).not.toContain(secret)
+		expect(raw).not.toMatch(/"infer_ip"\s*:\s*"(?!never")[^"]*"/)
+	})
+
+	it("drops an unprepared message that still contains a token", async () => {
+		const report = userReport("token sk-exampleSeed1234567890")
+		const event = scrubFeedback({
+			type: "feedback",
+			contexts: { feedback: { message: report.message, source: "kimchi-report" } },
+		})
+		expect(event).toBeNull()
+		const subject = fixture()
+		await expect(subject.destination.sendFeedback(report, 1000)).resolves.toBe(false)
+		expect(subject.sinkPath && existsSync(subject.sinkPath)).toBe(false)
+	})
+
+	it.each([
+		[200, true],
+		[500, false],
+	])("resolves %s delivery as %s", async (status, expected) => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(null, { status })),
+		)
+		const subject = fixture(() => true, false)
+		await expect(subject.destination.sendFeedback(userReport(), 1000)).resolves.toBe(expected)
+	})
+
+	it("resolves a rejected fetch as failed delivery", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => {
+				throw new Error("offline")
+			}),
+		)
+		const subject = fixture(() => true, false)
+		await expect(subject.destination.sendFeedback(userReport(), 1000)).resolves.toBe(false)
+	})
+
+	it("resolves false at the delivery timeout", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(() => new Promise<Response>(() => {})),
+		)
+		const subject = fixture(() => true, false)
+		await expect(subject.destination.sendFeedback(userReport(), 20)).resolves.toBe(false)
 	})
 })
 
@@ -1067,6 +1268,7 @@ describe("Sentry content boundaries", () => {
 		initReporting({
 			gate: {
 				state: () => "allowed",
+				userReportState: () => "allowed",
 				revision: () => 1,
 				account: () => "AccountA",
 				policyKnown: () => true,
@@ -1104,6 +1306,7 @@ describe("Sentry content boundaries", () => {
 		initReporting({
 			gate: {
 				state: () => "allowed",
+				userReportState: () => "allowed",
 				revision: () => 1,
 				account: () => "AccountA",
 				policyKnown: () => true,

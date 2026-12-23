@@ -59,6 +59,7 @@ beforeEach(() => {
 	initReporting({
 		gate: {
 			state: () => "allowed",
+			userReportState: () => "allowed",
 			revision: () => gateRevision,
 			account: () => "AccountA",
 			policyKnown: () => true,
@@ -72,6 +73,7 @@ beforeEach(() => {
 		channel: "release",
 		loadDestination: async () => ({
 			send: (record) => sent.push(record),
+			sendFeedback: async () => true,
 			flush: async () => true,
 		}),
 	})

@@ -12,15 +12,20 @@ import {
 	droppedReportCounts,
 	endReportingSession,
 	flushReporting,
+	getLastTraceId,
+	getSessionReports,
 	initReporting,
 	markRunCrashed,
 	markSessionRun,
+	onFirstIssue,
 	type ReportDestination,
 	recordRunAtExitForTests,
 	reportingEpoch,
 	reportProblem,
 	resetReportingForTests,
+	sendUserReport,
 	sendWaitingReports,
+	userReportGateState,
 } from "./report.js"
 import { noteRunEnded, type RunBucket } from "./run-counts.js"
 import {
@@ -30,6 +35,7 @@ import {
 	sessionSnapshot,
 	updateSessionFacts,
 } from "./session-trail.js"
+import { buildUserReport, type UserReport } from "./user-report.js"
 
 const NOW = Date.parse("2026-01-08T00:00:00.000Z")
 const NOW_ISO = new Date(NOW).toISOString()
@@ -57,12 +63,14 @@ function problemRecord(overrides: Partial<ProblemRecord> = {}): ProblemRecord {
 
 function fakeGate(initial: GateState = "allowed", initialAccount = "AccountA") {
 	let state = initial
+	let userState = initial
 	let revision = 1
 	let account = initialAccount
 	let known = initial !== "unknown"
 	const listeners = new Set<() => void>()
 	const gate: ReportingGate = {
 		state: () => state,
+		userReportState: () => userState,
 		revision: () => revision,
 		account: () => account,
 		policyKnown: () => known,
@@ -82,6 +90,9 @@ function fakeGate(initial: GateState = "allowed", initialAccount = "AccountA") {
 			state = next
 			for (const listener of [...listeners]) listener()
 		},
+		setUserState(next: GateState) {
+			userState = next
+		},
 		setRevision(next: number) {
 			revision = next
 		},
@@ -96,6 +107,8 @@ function fakeGate(initial: GateState = "allowed", initialAccount = "AccountA") {
 
 function destinationFixture() {
 	const sent: ProblemRecord[] = []
+	const feedback: UserReport[] = []
+	let feedbackResult = true
 	const sendOptions: Array<{ withoutOrganization?: boolean } | undefined> = []
 	const sentCounts: RunBucket[][] = []
 	const sendRunCounts = vi.fn((buckets: readonly RunBucket[]) => {
@@ -103,15 +116,32 @@ function destinationFixture() {
 		return Promise.resolve(true)
 	})
 	const flush = vi.fn(async (): Promise<boolean> => true)
+	const sendFeedback = vi.fn(async (report: UserReport): Promise<boolean> => {
+		feedback.push(report)
+		return feedbackResult
+	})
 	const destination: ReportDestination = {
 		send(record, options) {
 			sent.push(record)
 			sendOptions.push(options)
 		},
+		sendFeedback,
 		sendRunCounts,
 		flush,
 	}
-	return { destination, sent, sendOptions, sentCounts, sendRunCounts, flush }
+	return {
+		destination,
+		sent,
+		sendOptions,
+		feedback,
+		sentCounts,
+		sendRunCounts,
+		sendFeedback,
+		flush,
+		setFeedbackResult(result: boolean) {
+			feedbackResult = result
+		},
+	}
 }
 
 function deferred<T>() {
@@ -1373,6 +1403,7 @@ describe("content safety and failure containment", () => {
 		const gate = fakeGate()
 		const destination: ReportDestination = {
 			send() {},
+			sendFeedback: async () => false,
 			flush: () => new Promise<boolean>(() => {}),
 		}
 		initReporting({
@@ -1388,5 +1419,153 @@ describe("content safety and failure containment", () => {
 		const started = Date.now()
 		await expect(flushReporting(25)).resolves.toBe(false)
 		expect(Date.now() - started).toBeLessThan(250)
+	})
+})
+
+function userReport(): UserReport {
+	return buildUserReport({
+		at: NOW_ISO,
+		sessionId: session(1),
+		source: "command",
+		message: "The /model command doesn't switch",
+		diagnostics: [{ key: "version", label: "Kimchi version", value: "1.2.3" }],
+	})
+}
+
+describe("confirmed user reports", () => {
+	it("returns unavailable when reporting is not configured", async () => {
+		expect(userReportGateState()).toBe("denied")
+		await expect(sendUserReport(userReport())).resolves.toBe("unavailable")
+	})
+
+	it.each([
+		"denied",
+		"unknown",
+	] as const)("returns the %s gate result without loading a destination or saving pending data", async (state) => {
+		const subject = fixture(state)
+		await expect(sendUserReport(userReport())).resolves.toBe(state === "unknown" ? "policy_unknown" : "denied")
+		expect(subject.loadDestination).not.toHaveBeenCalled()
+		await flushReporting()
+		expect(existsSync(subject.pendingDir)).toBe(false)
+	})
+
+	it("returns sent or failed from the one-shot destination", async () => {
+		const subject = fixture()
+		const report = userReport()
+		await expect(sendUserReport(report)).resolves.toBe("sent")
+		expect(subject.feedback).toEqual([report])
+		expect(subject.sendFeedback).toHaveBeenCalledWith(report, 8000)
+		expect(subject.loadDestination).toHaveBeenCalledTimes(1)
+		expect(subject.destination).not.toBeUndefined()
+
+		subject.setFeedbackResult(false)
+		await expect(sendUserReport(report, 123)).resolves.toBe("failed")
+		expect(subject.sendFeedback).toHaveBeenLastCalledWith(report, 123)
+		expect(subject.loadDestination).toHaveBeenCalledTimes(2)
+		expect(existsSync(subject.pendingDir)).toBe(false)
+	})
+
+	it("checks the gate again after loading the destination", async () => {
+		const subject = fixture()
+		let resolveDestination!: (destination: ReportDestination) => void
+		subject.loadDestination.mockImplementationOnce(
+			() =>
+				new Promise<ReportDestination>((resolve) => {
+					resolveDestination = resolve
+				}),
+		)
+		const sending = sendUserReport(userReport())
+		await vi.waitFor(() => expect(subject.loadDestination).toHaveBeenCalledTimes(1))
+		subject.setUserState("denied")
+		resolveDestination(subject.destination)
+		await expect(sending).resolves.toBe("denied")
+		expect(subject.feedback).toEqual([])
+	})
+
+	it("sends a confirmed report for an opted-out user without enabling automatic reports", async () => {
+		const subject = fixture("denied")
+		subject.setUserState("allowed")
+		reportProblem({ sessionId: session(1), site: "model_request", reason: "bad_request", class: "issue" })
+		await flushReporting()
+		expect(subject.sent).toEqual([])
+
+		let resolveDestination!: (destination: ReportDestination) => void
+		subject.loadDestination.mockImplementationOnce(
+			() =>
+				new Promise<ReportDestination>((resolve) => {
+					resolveDestination = resolve
+				}),
+		)
+		const sending = sendUserReport(userReport())
+		await vi.waitFor(() => expect(subject.loadDestination).toHaveBeenCalledTimes(1))
+		reportProblem({ sessionId: session(2), site: "model_request", reason: "provider_5xx", class: "issue" })
+		resolveDestination(subject.destination)
+		await expect(sending).resolves.toBe("sent")
+		reportProblem({ sessionId: session(3), site: "model_request", reason: "provider_error", class: "issue" })
+		await flushReporting()
+		expect(subject.feedback).toHaveLength(1)
+		expect(subject.sent).toEqual([])
+		expect(subject.loadDestination).toHaveBeenCalledTimes(1)
+		expect(existsSync(subject.pendingDir)).toBe(false)
+	})
+})
+
+describe("session report summaries and first issues", () => {
+	it("keeps total counts across endReportingSession and remembers the latest trace", () => {
+		fixture()
+		for (let index = 0; index < 3; index++) {
+			reportProblem({
+				sessionId: session(1),
+				site: "model_request",
+				reason: "bad_request",
+				class: "issue",
+				traceId: index === 2 ? "4bf92f3577b34da6a3ce929d0e0e4736" : undefined,
+			})
+		}
+		endReportingSession(session(1))
+		expect(getSessionReports(session(1))).toEqual([
+			{ site: "model_request", reason: "bad_request", class: "issue", count: 3 },
+		])
+		expect(getLastTraceId(session(1))).toBe("4bf92f3577b34da6a3ce929d0e0e4736")
+		reportProblem({ sessionId: session(1), site: "model_request", reason: "bad_request", class: "issue" })
+		expect(getSessionReports(session(1))[0]?.count).toBe(4)
+	})
+
+	it("notifies once for the first allowed issue pair and ignores throwing listeners", () => {
+		fixture()
+		const listener = vi.fn()
+		const unsubscribe = onFirstIssue(listener)
+		onFirstIssue(() => {
+			throw new Error("listener failed")
+		})
+		expect(() =>
+			reportProblem({
+				sessionId: session(1),
+				site: "model_request",
+				reason: "bad_request",
+				class: "issue",
+				values: { httpStatusCode: 400 },
+			}),
+		).not.toThrow()
+		reportProblem({ sessionId: session(1), site: "model_request", reason: "bad_request", class: "issue" })
+		reportProblem({ sessionId: session(1), site: "model_request", reason: "provider_5xx", class: "handled" })
+		expect(listener).toHaveBeenCalledTimes(1)
+		expect(listener).toHaveBeenCalledWith({
+			sessionId: session(1),
+			site: "model_request",
+			reason: "bad_request",
+			values: { httpStatusCode: 400 },
+		})
+		unsubscribe()
+		reportProblem({ sessionId: session(2), site: "model_request", reason: "bad_request", class: "issue" })
+		expect(listener).toHaveBeenCalledTimes(1)
+	})
+
+	it("does not notify while the automatic-report gate is not allowed", () => {
+		fixture("unknown")
+		const listener = vi.fn()
+		onFirstIssue(listener)
+		reportProblem({ sessionId: session(1), site: "model_request", reason: "bad_request", class: "issue" })
+		expect(listener).not.toHaveBeenCalled()
 	})
 })

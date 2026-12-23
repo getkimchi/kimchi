@@ -1,6 +1,6 @@
 import { rememberedConsoleLines, stopConsoleLineCapture } from "./console-lines.js"
 import { describeError, describeErrorText } from "./error-facts.js"
-import type { ReportingGate } from "./gate.js"
+import type { GateState, ReportingGate } from "./gate.js"
 import { renderConsoleLines } from "./log-texts.js"
 import { appendPending, takePending } from "./pending.js"
 import { type Channel, cleanSessionId, cleanTraceId, type ProblemRecord, type ProcessFacts } from "./record.js"
@@ -24,9 +24,11 @@ import {
 	sanitizeValues,
 	type ValuesOf,
 } from "./sites.js"
+import type { DiagnosticValue, SendResult, UserReport } from "./user-report.js"
 
 export interface ReportDestination {
 	send(record: ProblemRecord, options?: { withoutOrganization?: boolean }): void
+	sendFeedback(report: UserReport, timeoutMs: number): Promise<boolean>
 	sendRunCounts?(buckets: readonly RunBucket[]): Promise<boolean>
 	flush(timeoutMs: number): Promise<boolean>
 }
@@ -67,7 +69,9 @@ export interface ReportProblemOptions {
 interface PairState {
 	site: SiteId
 	reason: string
+	class: ReportClass
 	repeats: number
+	count: number
 	revision: number
 	values: ProblemRecord["values"]
 	session: ProblemRecord["session"]
@@ -76,6 +80,7 @@ interface PairState {
 
 interface SessionState {
 	pairs: Map<string, PairState>
+	lastTraceId?: string
 }
 
 interface HeldReport {
@@ -115,6 +120,14 @@ let sessions = new Map<string, SessionState>()
 let handledTimes: number[] = []
 let lastHandled = new Map<string, number>()
 let unsubscribeGate: (() => void) | undefined
+const firstIssueListeners = new Set<
+	(report: {
+		sessionId?: string
+		site: SiteId
+		reason: string
+		values: Readonly<Record<string, DiagnosticValue>>
+	}) => void
+>()
 const dropped = { undeclaredValues: 0, overCap: 0, rateLimited: 0 }
 
 function clock(options = runtime?.options): number {
@@ -122,6 +135,76 @@ function clock(options = runtime?.options): number {
 		return options?.now?.() ?? Date.now()
 	} catch {
 		return Date.now()
+	}
+}
+
+export function isReportingConfigured(): boolean {
+	return !disabled && runtime !== undefined
+}
+
+export function reportingGateState(): GateState {
+	const active = runtime
+	if (disabled || !active) return "denied"
+	try {
+		return active.options.gate.state()
+	} catch {
+		return "denied"
+	}
+}
+
+export function userReportGateState(): GateState {
+	const active = runtime
+	if (disabled || !active) return "denied"
+	try {
+		return active.options.gate.userReportState()
+	} catch {
+		return "denied"
+	}
+}
+
+export function onFirstIssue(
+	listener: (report: {
+		sessionId?: string
+		site: SiteId
+		reason: string
+		values: Readonly<Record<string, DiagnosticValue>>
+	}) => void,
+): () => void {
+	firstIssueListeners.add(listener)
+	return () => firstIssueListeners.delete(listener)
+}
+
+function deniedUserReportResult(state: GateState): SendResult {
+	return state === "unknown" ? "policy_unknown" : "denied"
+}
+
+export async function sendUserReport(report: UserReport, timeoutMs = 8000): Promise<SendResult> {
+	const active = runtime
+	if (disabled || !active) return "unavailable"
+	try {
+		const initialState = userReportGateState()
+		if (initialState !== "allowed") return deniedUserReportResult(initialState)
+		const revision = active.options.gate.revision()
+		const canSend = () => {
+			try {
+				return (
+					runtime === active &&
+					active.options.gate.userReportState() === "allowed" &&
+					active.options.gate.revision() === revision
+				)
+			} catch {
+				return false
+			}
+		}
+		// This destination is deliberately never shared with automatic reporting or pending storage.
+		const destination = await active.options.loadDestination(canSend)
+		if (!canSend()) {
+			const state = userReportGateState()
+			return state === "allowed" ? "failed" : deniedUserReportResult(state)
+		}
+		return (await destination.sendFeedback(report, timeoutMs)) ? "sent" : "failed"
+	} catch {
+		return "failed"
 	}
 }
 
@@ -397,6 +480,30 @@ function sessionFor(id: string): SessionState {
 	return created
 }
 
+export interface SessionReportSummary {
+	site: SiteId
+	reason: string
+	class: ReportClass
+	count: number
+}
+
+export function getSessionReports(sessionId: string): readonly SessionReportSummary[] {
+	const cleaned = cleanSessionId(sessionId)
+	const session = sessions.get(cleaned ?? SHARED_SESSION)
+	if (!session) return []
+	return [...session.pairs.values()].map((pair) => ({
+		site: pair.site,
+		reason: pair.reason,
+		class: pair.class,
+		count: pair.count,
+	}))
+}
+
+export function getLastTraceId(sessionId: string): string | undefined {
+	const cleaned = cleanSessionId(sessionId)
+	return sessions.get(cleaned ?? SHARED_SESSION)?.lastTraceId
+}
+
 export function reportProblem<S extends SiteId>(problem: Problem<S>, options: ReportProblemOptions = {}): void {
 	try {
 		if (disabled || runtime?.options.gate.state() === "denied") return
@@ -412,6 +519,7 @@ export function reportProblem<S extends SiteId>(problem: Problem<S>, options: Re
 		if (problem.site !== "crash") {
 			const sessionKey = sessionId ?? SHARED_SESSION
 			const session = sessionFor(sessionKey)
+			if (traceId !== undefined) session.lastTraceId = traceId
 			const key = JSON.stringify([problem.site, problem.reason, problem.class, distinct])
 			const existing = session.pairs.get(key)
 			if (existing) {
@@ -419,6 +527,7 @@ export function reportProblem<S extends SiteId>(problem: Problem<S>, options: Re
 				existing.session = snapshot.session
 				if (traceId !== undefined) existing.lastTraceId = traceId
 				existing.repeats++
+				existing.count++
 				return
 			}
 			if (session.pairs.size >= PAIRS_PER_SESSION) {
@@ -428,7 +537,9 @@ export function reportProblem<S extends SiteId>(problem: Problem<S>, options: Re
 			session.pairs.set(key, {
 				site: problem.site,
 				reason: problem.reason,
+				class: problem.class,
 				repeats: 0,
+				count: 1,
 				revision: reportingEpoch(),
 				values: sanitized.values,
 				session: snapshot.session,
@@ -461,6 +572,20 @@ export function reportProblem<S extends SiteId>(problem: Problem<S>, options: Re
 		}
 		route(record, options.persist === true)
 		recordStep(sessionId, "report", { scope: problem.site, errorCode: problem.reason })
+		if (problem.class === "issue" && reportingGateState() === "allowed") {
+			for (const listener of [...firstIssueListeners]) {
+				try {
+					listener({
+						...(sessionId !== undefined ? { sessionId } : {}),
+						site: problem.site,
+						reason: problem.reason,
+						values: sanitized.values,
+					})
+				} catch {
+					// A card listener must never affect the failure it observes.
+				}
+			}
+		}
 	} catch {
 		// Reporting must never change the run it observes.
 	}
@@ -657,6 +782,7 @@ export function droppedReportCounts(): Readonly<{
 export function resetReportingForTests(): void {
 	disableReporting()
 	disabled = false
+	firstIssueListeners.clear()
 	handledTimes = []
 	lastHandled = new Map()
 	dropped.undeclaredValues = 0

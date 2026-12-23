@@ -26,6 +26,10 @@ describe("AVAILABLE_COMMANDS — ACP advertisement", () => {
 		expect(bug?.description).toBe(SLASH_COMMANDS.bug.hint)
 	})
 
+	it("does not advertise the terminal-only /report command", () => {
+		expect(AVAILABLE_COMMANDS.some((command) => command.name === "report")).toBe(false)
+	})
+
 	it("advertises /language with an input hint so IDE users can pin the reply language", () => {
 		const language = AVAILABLE_COMMANDS.find((c) => c.name === "language")
 		expect(language).toBeDefined()

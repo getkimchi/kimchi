@@ -17,17 +17,22 @@ import {
 	type Channel,
 	cleanClientName,
 	cleanCommandName,
+	cleanOrganizationId,
 	cleanSessionId,
 	cleanSystemFacts,
 	cleanTraceId,
 	type ProblemRecord,
+	type RunMode,
 	recordMessage,
 	type SystemFacts,
 } from "./record.js"
 import type { ReportDestination } from "./report.js"
-import { scrubText } from "./scrub.js"
-import { cleanSessionFacts, cleanTrail, type SessionFacts } from "./session-trail.js"
+import { scrubSecrets, scrubText } from "./scrub.js"
+import { cleanSessionFacts, cleanTrail, type SessionFacts, type TrailStep } from "./session-trail.js"
 import { isCatalogId, isEventName, isOwnExtension, isReason, isSite, isUnhandledSite, SITES } from "./sites.js"
+import type { DiagnosticValue, UserReport } from "./user-report.js"
+
+export { cleanOrganizationId } from "./record.js"
 
 export interface SentryDestinationOptions {
 	dsn: string
@@ -37,10 +42,6 @@ export interface SentryDestinationOptions {
 	organizationId?: () => string | undefined
 	/** Writes every request body to this file instead of sending it. Tests and replays only. */
 	sinkPath?: string
-}
-
-export function cleanOrganizationId(value: unknown): string | undefined {
-	return typeof value === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(value) ? value : undefined
 }
 
 function valueKeys(kind: "catalogId" | "ownExtension" | "eventName"): ReadonlySet<string> {
@@ -122,7 +123,11 @@ const KNOWN_ATTRIBUTES = new Set([
 	"organizationId",
 	"errorCode",
 	"sessionId",
+	"previousSessionId",
 	"traceId",
+	"reportSource",
+	"trigger",
+	"sessionLogsIncluded",
 	"runMode",
 	"os",
 	"arch",
@@ -167,53 +172,89 @@ function sentryOsName(os: string): string {
 	return os
 }
 
-function eventContexts(record: ProblemRecord): NonNullable<Event["contexts"]> | undefined {
-	if (record.facts === undefined && record.session === undefined && record.unmatchedLogLines === undefined)
-		return undefined
-	const system = record.facts?.system
-	const contexts: NonNullable<Event["contexts"]> = {}
-	if (record.facts !== undefined) {
-		contexts.os = {
-			name: sentryOsName(record.facts.os),
+function systemContexts(input: {
+	at: string
+	system?: SystemFacts
+	os?: string
+	arch?: string
+	version?: string
+	channel?: Channel
+	runMode?: RunMode
+	clientName?: string
+	command?: string
+}): NonNullable<Event["contexts"]> {
+	const system = input.system
+	const contexts: NonNullable<Event["contexts"]> = {
+		os: {
+			...(input.os !== undefined ? { name: sentryOsName(input.os) } : {}),
 			...(system?.osRelease !== undefined ? { kernel_version: system.osRelease } : {}),
-		}
-		contexts.device = {
-			arch: record.facts.arch,
+		},
+		device: {
+			...(input.arch !== undefined ? { arch: input.arch } : {}),
 			...(system?.cpuCount !== undefined ? { processor_count: system.cpuCount } : {}),
 			...(system?.memoryGb !== undefined ? { memory_size: system.memoryGb * 2 ** 30 } : {}),
-		}
-		if (system?.runtime !== undefined || system?.runtimeVersion !== undefined) {
-			contexts.runtime = {
-				...(system.runtime !== undefined ? { name: system.runtime } : {}),
-				...(system.runtimeVersion !== undefined ? { version: system.runtimeVersion } : {}),
-			}
-		}
-		contexts.app = {
-			app_version: record.facts.version,
+		},
+		app: {
+			...(input.version !== undefined ? { app_version: input.version } : {}),
 			...(system?.rssMb !== undefined ? { app_memory: system.rssMb * 2 ** 20 } : {}),
 			...(system?.uptimeSeconds !== undefined
-				? { app_start_time: new Date(Date.parse(record.at) - system.uptimeSeconds * 1000).toISOString() }
+				? { app_start_time: new Date(Date.parse(input.at) - system.uptimeSeconds * 1000).toISOString() }
 				: {}),
-		}
-		contexts.harness = {
-			channel: record.facts.channel,
-			run_mode: record.facts.runMode,
-			...(record.facts.clientName !== undefined ? { client_name: record.facts.clientName } : {}),
-			...(record.facts.command !== undefined ? { command: record.facts.command } : {}),
+		},
+		harness: {
+			...(input.channel !== undefined ? { channel: input.channel } : {}),
+			...(input.runMode !== undefined ? { run_mode: input.runMode } : {}),
+			...(input.clientName !== undefined ? { client_name: input.clientName } : {}),
+			...(input.command !== undefined ? { command: input.command } : {}),
 			...(system?.uptimeSeconds !== undefined ? { uptime_seconds: system.uptimeSeconds } : {}),
 			...(system?.heapUsedMb !== undefined ? { heap_used_mb: system.heapUsedMb } : {}),
 			...(system?.terminalColumns !== undefined ? { terminal_columns: system.terminalColumns } : {}),
 			...(system?.terminalRows !== undefined ? { terminal_rows: system.terminalRows } : {}),
-			...(record.unmatchedLogLines !== undefined ? { unmatched_log_lines: record.unmatchedLogLines } : {}),
+		},
+	}
+	if (system?.runtime !== undefined || system?.runtimeVersion !== undefined) {
+		contexts.runtime = {
+			...(system.runtime !== undefined ? { name: system.runtime } : {}),
+			...(system.runtimeVersion !== undefined ? { version: system.runtimeVersion } : {}),
 		}
 	}
-	if (record.facts === undefined && record.unmatchedLogLines !== undefined) {
-		contexts.harness = { unmatched_log_lines: record.unmatchedLogLines }
+	return contexts
+}
+
+function eventContexts(record: ProblemRecord): NonNullable<Event["contexts"]> | undefined {
+	if (record.facts === undefined && record.session === undefined && record.unmatchedLogLines === undefined)
+		return undefined
+	const contexts: NonNullable<Event["contexts"]> =
+		record.facts === undefined
+			? {}
+			: systemContexts({
+					at: record.at,
+					system: record.facts.system,
+					os: record.facts.os,
+					arch: record.facts.arch,
+					version: record.facts.version,
+					channel: record.facts.channel,
+					runMode: record.facts.runMode,
+					clientName: record.facts.clientName,
+					command: record.facts.command,
+				})
+	if (record.unmatchedLogLines !== undefined) {
+		contexts.harness = { ...contexts.harness, unmatched_log_lines: record.unmatchedLogLines }
 	}
 	if (record.session !== undefined) {
 		contexts.harness = { ...contexts.harness, ...sessionContext(record.session) }
 	}
 	return contexts
+}
+
+function trailBreadcrumbs(trail: readonly TrailStep[]): NonNullable<Event["breadcrumbs"]> {
+	return trail.map((step) => ({
+		timestamp: Date.parse(step.at) / 1000,
+		category: step.kind,
+		type: "default",
+		level: "info" as const,
+		data: { ...step.values },
+	}))
 }
 
 function sentryLogLevel(level: ConsoleLogLevel): "log" | "info" | "warning" | "error" | "debug" {
@@ -286,6 +327,66 @@ export function toEvent(record: ProblemRecord, extras: { organizationId?: string
 	}
 }
 
+function diagnosticValues(report: UserReport): Record<string, DiagnosticValue> {
+	return Object.fromEntries(report.diagnostics.map((line) => [line.key, line.value]))
+}
+
+export function toFeedback(report: UserReport): Event {
+	const diagnostics = diagnosticValues(report)
+	const tags: Record<string, string> = {
+		reportSource: report.source,
+		sessionLogsIncluded: "false",
+	}
+	const organizationId = cleanOrganizationId(report.organizationId)
+	if (organizationId !== undefined) tags.organizationId = organizationId
+	if (report.sessionId !== undefined) tags.sessionId = report.sessionId
+	if (report.previousSessionId !== undefined) tags.previousSessionId = report.previousSessionId
+	if (report.trigger !== undefined) tags.trigger = report.trigger
+	const facts = {
+		runMode: diagnostics.runMode ?? "tui",
+		os: diagnostics.os,
+		arch: diagnostics.arch,
+		harnessVersion: diagnostics.version,
+	}
+	for (const [key, value] of Object.entries(facts)) {
+		if (value !== undefined) tags[key] = String(value)
+	}
+	const contexts: NonNullable<Event["contexts"]> = {}
+	if (report.system !== undefined) {
+		Object.assign(
+			contexts,
+			systemContexts({
+				at: report.at,
+				system: report.system,
+				...(typeof diagnostics.os === "string" ? { os: diagnostics.os } : {}),
+			}),
+		)
+	}
+	if (report.session !== undefined) {
+		contexts.harness = { ...contexts.harness, ...sessionContext(report.session) }
+	}
+	return {
+		type: "feedback",
+		level: "info",
+		platform: "node",
+		timestamp: Date.parse(report.at) / 1000,
+		contexts: { feedback: { message: report.message, source: "kimchi-report" }, ...contexts },
+		...(organizationId !== undefined ? { user: { id: organizationId } } : {}),
+		...(report.trail !== undefined && report.trail.length > 0 ? { breadcrumbs: trailBreadcrumbs(report.trail) } : {}),
+		tags,
+	}
+}
+
+function diagnosticAttachment(report: UserReport) {
+	return {
+		...diagnosticValues(report),
+		...(report.organizationId !== undefined ? { organizationId: report.organizationId } : {}),
+		...(report.system !== undefined ? { system: report.system } : {}),
+		...(report.session !== undefined ? { session: report.session } : {}),
+		...(report.trail !== undefined ? { trail: report.trail } : {}),
+	}
+}
+
 export function toLog(
 	record: ProblemRecord,
 	extras: { organizationId?: string } = {},
@@ -346,7 +447,7 @@ function cleanTag(name: string, value: unknown): string | undefined {
 		const sessionAttribute = cleanSessionAttribute(name, value)
 		return sessionAttribute === undefined ? undefined : String(sessionAttribute)
 	}
-	if (name === "sessionId") return cleanSessionId(value)
+	if (name === "sessionId" || name === "previousSessionId") return cleanSessionId(value)
 	if (name === "traceId") return cleanTraceId(value)
 	if (name === "release") return typeof value === "string" ? value : undefined
 	if (name === "errorMessage") return isFixedErrorMessage(value) ? value : undefined
@@ -659,6 +760,57 @@ export function scrubEvent(event: Event): Event | null {
 	}
 }
 
+export function scrubFeedback(event: Event): Event | null {
+	try {
+		const message = event.contexts?.feedback?.message
+		if (typeof message !== "string" || scrubSecrets(message) !== message) return null
+		const contexts: NonNullable<Event["contexts"]> = {
+			feedback: { message, source: "kimchi-report" },
+		}
+		const cleaned: Event = {
+			type: "feedback",
+			sdk: { ...SENTRY_SDK, settings: { ...SENTRY_SDK.settings } },
+			contexts,
+		}
+		if (typeof event.event_id === "string") cleaned.event_id = event.event_id
+		if (typeof event.timestamp === "number" && Number.isFinite(event.timestamp)) cleaned.timestamp = event.timestamp
+		if (typeof event.platform === "string") cleaned.platform = event.platform
+		if (event.level !== undefined) cleaned.level = event.level
+		if (typeof event.release === "string") cleaned.release = event.release
+		if (typeof event.environment === "string") cleaned.environment = event.environment
+		const os = cleanAllowedContext(event.contexts?.os, OS_CONTEXT)
+		const device = cleanAllowedContext(event.contexts?.device, DEVICE_CONTEXT)
+		const runtime = cleanAllowedContext(event.contexts?.runtime, RUNTIME_CONTEXT)
+		const app = cleanAllowedContext(event.contexts?.app, APP_CONTEXT)
+		const harness = cleanAllowedContext(event.contexts?.harness, HARNESS_CONTEXT)
+		if (os !== undefined) contexts.os = os
+		if (device !== undefined) contexts.device = device
+		if (runtime !== undefined) contexts.runtime = runtime
+		if (app !== undefined) contexts.app = app
+		if (harness !== undefined) contexts.harness = harness
+		if (event.breadcrumbs !== undefined) {
+			const breadcrumbs = cleanEventBreadcrumbs(event.breadcrumbs)
+			if (breadcrumbs !== undefined) cleaned.breadcrumbs = breadcrumbs
+		}
+		if (event.user !== undefined) {
+			const id = cleanOrganizationId(event.user.id)
+			if (id !== undefined) cleaned.user = { id }
+		}
+		if (event.tags !== undefined) {
+			const tags: NonNullable<Event["tags"]> = {}
+			for (const [name, value] of Object.entries(event.tags)) {
+				if (!KNOWN_ATTRIBUTES.has(name)) continue
+				const tag = cleanTag(name, value)
+				if (tag !== undefined) tags[name] = tag
+			}
+			cleaned.tags = tags
+		}
+		return cleaned
+	} catch {
+		return null
+	}
+}
+
 export function scrubLog(log: Log): Log | null {
 	try {
 		return {
@@ -910,6 +1062,49 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 					// A failed capture is lost without affecting the observed run.
 				}
 			},
+			async sendFeedback(report, timeoutMs) {
+				let removeListener: (() => void) | undefined
+				let timer: NodeJS.Timeout | undefined
+				try {
+					const event = scrubFeedback(toFeedback(report))
+					if (event === null) return false
+					const attachments = [
+						{
+							filename: "diagnostics.json",
+							contentType: "application/json",
+							data: JSON.stringify(diagnosticAttachment(report)),
+						},
+					]
+					return await new Promise<boolean>((resolve) => {
+						let eventId: string | undefined
+						const finish = (sent: boolean) => {
+							removeListener?.()
+							removeListener = undefined
+							if (timer !== undefined) clearTimeout(timer)
+							timer = undefined
+							resolve(sent)
+						}
+						removeListener = client.on("afterSendEvent", (sentEvent, response) => {
+							if (eventId === undefined || sentEvent.event_id !== eventId) return
+							const status = response.statusCode
+							finish(typeof status === "number" && status >= 200 && status < 300)
+						})
+						timer = setTimeout(() => finish(false), Math.max(0, timeoutMs))
+						timer.unref()
+						try {
+							// Feedback skips beforeSend in the SDK, so the explicit scrub above is required.
+							eventId = client.captureEvent(event, { attachments }, scope)
+						} catch {
+							finish(false)
+						}
+					})
+				} catch {
+					return false
+				} finally {
+					removeListener?.()
+					if (timer !== undefined) clearTimeout(timer)
+				}
+			},
 			async flush(timeoutMs) {
 				const budget = Math.max(0, timeoutMs)
 				flushDeadline = Date.now() + budget
@@ -949,6 +1144,6 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 			},
 		}
 	} catch {
-		return { send() {}, flush: async () => false, inFlightRequests: () => 0 }
+		return { send() {}, sendFeedback: async () => false, flush: async () => false, inFlightRequests: () => 0 }
 	}
 }
