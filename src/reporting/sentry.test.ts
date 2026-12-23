@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { gunzipSync } from "node:zlib"
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest"
 import { setFixedErrorMessagesForTests } from "./fixed-messages.js"
 import type { ProblemRecord, ProcessFacts } from "./record.js"
@@ -77,7 +78,11 @@ function record(overrides: Partial<ProblemRecord> = {}): ProblemRecord {
 	}
 }
 
-function userReport(message = "The /model command doesn't switch"): UserReport {
+function userReport(
+	message = "The /model command doesn't switch",
+	conversationText?: string,
+	logText?: string,
+): UserReport {
 	return buildUserReport({
 		at: NOW,
 		sessionId: SESSION_ID,
@@ -85,6 +90,31 @@ function userReport(message = "The /model command doesn't switch"): UserReport {
 		source: "command",
 		trigger: "model_failure",
 		message,
+		...(conversationText !== undefined
+			? {
+					conversation: {
+						text: conversationText,
+						bytes: Buffer.byteLength(conversationText),
+						entries: 1,
+						leftOut: 0,
+						tooOld: 0,
+						redactions: 1,
+						hasSystemPrompt: false,
+						subagentTranscripts: 0,
+					},
+				}
+			: {}),
+		...(logText !== undefined
+			? {
+					log: {
+						text: logText,
+						bytes: Buffer.byteLength(logText),
+						lines: logText.split("\n").length - 1,
+						leftOut: 0,
+						redactions: 0,
+					},
+				}
+			: {}),
 		diagnostics: [
 			{ key: "version", label: "Kimchi version", value: "1.2.3" },
 			{ key: "os", label: "System", value: "darwin" },
@@ -771,7 +801,7 @@ describe("confirmed user feedback", () => {
 	it("adds exactly the four reviewed values to a full diagnostics attachment", async () => {
 		const report = fullUserReport()
 		const subject = fixture()
-		await expect(subject.destination.sendFeedback(report, 1000)).resolves.toBe(true)
+		await expect(subject.destination.sendFeedback(report, 1000)).resolves.toBe("sent")
 		if (!subject.sinkPath) throw new Error("missing sink fixture")
 		expect(itemPayloads(subject.sinkPath, "attachment")).toEqual([
 			{
@@ -792,7 +822,7 @@ describe("confirmed user feedback", () => {
 		)
 		const report = userReport(message)
 		const subject = fixture()
-		await expect(subject.destination.sendFeedback(report, 1000)).resolves.toBe(true)
+		await expect(subject.destination.sendFeedback(report, 1000)).resolves.toBe("sent")
 		if (!subject.sinkPath) throw new Error("missing sink fixture")
 
 		const events = itemPayloads(subject.sinkPath, "feedback")
@@ -837,14 +867,14 @@ describe("confirmed user feedback", () => {
 		})
 		expect(event).toBeNull()
 		const subject = fixture()
-		await expect(subject.destination.sendFeedback(report, 1000)).resolves.toBe(false)
+		await expect(subject.destination.sendFeedback(report, 1000)).resolves.toBe("failed")
 		expect(subject.sinkPath && existsSync(subject.sinkPath)).toBe(false)
 	})
 
 	it.each([
-		[200, true],
-		[500, false],
-	])("resolves %s delivery as %s", async (status, expected) => {
+		[200, "sent"],
+		[500, "failed"],
+	] as const)("resolves %s delivery as %s", async (status, expected) => {
 		vi.stubGlobal(
 			"fetch",
 			vi.fn(async () => new Response(null, { status })),
@@ -861,7 +891,7 @@ describe("confirmed user feedback", () => {
 			}),
 		)
 		const subject = fixture(() => true, false)
-		await expect(subject.destination.sendFeedback(userReport(), 1000)).resolves.toBe(false)
+		await expect(subject.destination.sendFeedback(userReport(), 1000)).resolves.toBe("failed")
 	})
 
 	it("resolves false at the delivery timeout", async () => {
@@ -870,7 +900,136 @@ describe("confirmed user feedback", () => {
 			vi.fn(() => new Promise<Response>(() => {})),
 		)
 		const subject = fixture(() => true, false)
-		await expect(subject.destination.sendFeedback(userReport(), 20)).resolves.toBe(false)
+		await expect(subject.destination.sendFeedback(userReport(), 20)).resolves.toBe("failed")
+	})
+
+	it("attaches exactly the reviewed non-ASCII conversation and tags it as included", async () => {
+		const text =
+			'{"type":"session","version":3,"id":"s","timestamp":"2026-01-08T00:00:00.000Z","cwd":""}\n{"note":"José 世界"}\n'
+		const subject = fixture()
+		await expect(subject.destination.sendFeedback(userReport(undefined, text), 1000)).resolves.toBe("sent")
+		if (!subject.sinkPath) throw new Error("missing sink fixture")
+		expect(sinkLines(subject.sinkPath).filter((item) => item.type === "attachment")).toHaveLength(2)
+		const wrapper = JSON.parse(readFileSync(subject.sinkPath, "utf8").trimEnd()) as { body: string }
+		expect(wrapper.body.endsWith(text)).toBe(true)
+		expect(itemPayloads(subject.sinkPath, "feedback")[0].tags).toMatchObject({ sessionLogsIncluded: "true" })
+	})
+
+	it("attaches the exact reviewed log beside the conversation and tags its inclusion", async () => {
+		const conversation = "{}\n"
+		const log = "first plain log line\nsecond plain log line\n"
+		const subject = fixture()
+		await expect(subject.destination.sendFeedback(userReport(undefined, conversation, log), 1000)).resolves.toBe("sent")
+		if (!subject.sinkPath) throw new Error("missing sink fixture")
+		const wrapper = JSON.parse(readFileSync(subject.sinkPath, "utf8").trimEnd()) as { body: string }
+		const lines = wrapper.body.split("\n")
+		const attachmentHeaders = lines
+			.filter((line) => line.includes('"type":"attachment"'))
+			.map((line) => JSON.parse(line) as { filename: string; content_type: string })
+		expect(attachmentHeaders.map((header) => header.filename)).toEqual([
+			"diagnostics.json",
+			"session.jsonl",
+			"harness.log",
+		])
+		expect(attachmentHeaders[2]?.content_type).toBe("text/plain")
+		const feedbackHeader = lines.findIndex((line) => line.includes('"type":"feedback"'))
+		expect(JSON.parse(lines[feedbackHeader + 1] ?? "{}").tags).toMatchObject({
+			sessionLogsIncluded: "true",
+			harnessLogIncluded: "true",
+		})
+		const logHeader = lines.findIndex(
+			(line) => line.includes('"type":"attachment"') && line.includes('"filename":"harness.log"'),
+		)
+		expect(lines.slice(logHeader + 1).join("\n")).toBe(log)
+	})
+
+	it("omits the log attachment and tags it false when no log was reviewed", async () => {
+		const subject = fixture()
+		await expect(subject.destination.sendFeedback(userReport(undefined, "{}\n"), 1000)).resolves.toBe("sent")
+		if (!subject.sinkPath) throw new Error("missing sink fixture")
+		expect(sinkLines(subject.sinkPath).filter((item) => item.type === "attachment")).toHaveLength(2)
+		expect(readFileSync(subject.sinkPath, "utf8")).not.toContain("harness.log")
+		expect(itemPayloads(subject.sinkPath, "feedback")[0].tags).toMatchObject({
+			sessionLogsIncluded: "true",
+			harnessLogIncluded: "false",
+		})
+	})
+
+	it("uses the conversation timeout only for feedback that actually attaches one", async () => {
+		const timeout = vi.spyOn(AbortSignal, "timeout")
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(null, { status: 200 })),
+		)
+		const withoutConversation = fixture(() => true, false)
+		await expect(
+			withoutConversation.destination.sendFeedback(userReport("The file session.jsonl was mentioned"), 1000),
+		).resolves.toBe("sent")
+		expect(timeout).toHaveBeenLastCalledWith(5000)
+		const withConversation = fixture(() => true, false)
+		await expect(
+			withConversation.destination.sendFeedback(userReport(undefined, "conversation\n"), 1000),
+		).resolves.toBe("sent")
+		expect(timeout).toHaveBeenLastCalledWith(60_000)
+	})
+
+	it("gzip-compresses a large envelope and preserves its exact plain text", async () => {
+		const text = `${"x".repeat(40_000)}\n`
+		const fetchMock = vi.fn<typeof fetch>(async () => new Response(null, { status: 200 }))
+		vi.stubGlobal("fetch", fetchMock)
+		const subject = fixture(() => true, false)
+		await expect(subject.destination.sendFeedback(userReport(undefined, text), 1000)).resolves.toBe("sent")
+		const request = fetchMock.mock.calls[0]?.[1]
+		expect(request?.headers).toMatchObject({ "content-encoding": "gzip" })
+		const plain = gunzipSync(Buffer.from(request?.body as ArrayBuffer)).toString("utf8")
+		expect(plain).toContain('"filename":"session.jsonl"')
+		expect(plain.endsWith(text)).toBe(true)
+	})
+
+	it("does not compress a small envelope", async () => {
+		const fetchMock = vi.fn<typeof fetch>(async () => new Response(null, { status: 200 }))
+		vi.stubGlobal("fetch", fetchMock)
+		const subject = fixture(() => true, false)
+		await expect(subject.destination.sendFeedback(userReport(), 1000)).resolves.toBe("sent")
+		const request = fetchMock.mock.calls[0]?.[1]
+		expect(request?.headers).not.toMatchObject({ "content-encoding": "gzip" })
+		expect(Buffer.from(request?.body as ArrayBuffer).toString("utf8")).toContain('"type":"feedback"')
+	})
+
+	it.each([
+		"60:attachment:organization",
+		"60::organization",
+	])("returns an unsure conversation result when Sentry rate-limits attachments: %s", async (rateLimits) => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(null, { status: 200, headers: { "x-sentry-rate-limits": rateLimits } })),
+		)
+		const subject = fixture(() => true, false)
+		await expect(subject.destination.sendFeedback(userReport(undefined, "conversation\n"), 1000)).resolves.toBe(
+			"sent_conversation_unsure",
+		)
+	})
+
+	it("does not report attachment uncertainty for another category or without a conversation", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				async () => new Response(null, { status: 200, headers: { "x-sentry-rate-limits": "60:error:organization" } }),
+			),
+		)
+		const withConversation = fixture(() => true, false)
+		await expect(
+			withConversation.destination.sendFeedback(userReport(undefined, "conversation\n"), 1000),
+		).resolves.toBe("sent")
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				async () =>
+					new Response(null, { status: 200, headers: { "x-sentry-rate-limits": "60:attachment:organization" } }),
+			),
+		)
+		const withoutConversation = fixture(() => true, false)
+		await expect(withoutConversation.destination.sendFeedback(userReport(), 1000)).resolves.toBe("sent")
 	})
 })
 

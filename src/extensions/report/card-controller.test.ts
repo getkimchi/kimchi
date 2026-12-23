@@ -65,6 +65,17 @@ function make(
 			deps: {
 				prepareNote: async (text: string) => text,
 				collect: () => [],
+				buildConversation: async () => ({
+					text: "",
+					bytes: 0,
+					entries: 0,
+					leftOut: 0,
+					tooOld: 0,
+					redactions: 0,
+					hasSystemPrompt: false,
+					subagentTranscripts: 0,
+				}),
+				buildLog: async () => undefined,
 				context: () => ({}),
 				send: async () => "sent" as const,
 				save: () => "/tmp/report.txt",

@@ -34,7 +34,8 @@ const SENSITIVE_ASSIGNMENT =
 const IPV4 = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g
 const IPV6 = /(?<![\w.])(?:[A-Fa-f0-9]{0,4}:){2,}[A-Fa-f0-9]{0,4}(?![\w.])/g
 const LONG_TOKEN = /[A-Za-z0-9+/_=-]{24,}/g
-const SENSITIVE_KEY = /password|passwd|secret|token|api_key|apikey|api-key|access_key|credential/i
+const SENSITIVE_KEY =
+	/password|passwd|passphrase|secret|token|api_key|apikey|api-key|access_key|private_key|credential/i
 
 function scrubCredentials(value: string): string {
 	// These otherwise scan a long candidate at every offset when their

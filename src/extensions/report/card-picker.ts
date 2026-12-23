@@ -55,7 +55,7 @@ export class ReportCardPickerComponent extends Container {
 				body.push(this.theme.fg("text", row))
 			}
 			body.push("")
-			const explanation = "You see everything before it is sent. The conversation is never included."
+			const explanation = "You see everything before it is sent. The conversation is not included unless you add it."
 			for (const row of wrapTextWithAnsi(explanation, inner)) {
 				body.push(this.theme.fg("muted", row))
 			}

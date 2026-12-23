@@ -1,4 +1,5 @@
 import { appendFileSync } from "node:fs"
+import { gzipSync } from "node:zlib"
 import {
 	type AggregationCounts,
 	createTransport,
@@ -59,6 +60,8 @@ const OWN_EXTENSION_VALUE_KEYS = valueKeys("ownExtension")
 const EVENT_NAME_VALUE_KEYS = valueKeys("eventName")
 // Sentry derives a location from the sender's address unless it is told never to look at it.
 const SENTRY_SDK = { name: "kimchi.harness", version: SDK_VERSION, settings: { infer_ip: "never" as const } }
+const CONVERSATION_FILENAME = "session.jsonl"
+const HARNESS_LOG_FILENAME = "harness.log"
 
 const SYSTEM_ATTRIBUTE_NAMES = [
 	"osRelease",
@@ -128,6 +131,7 @@ const KNOWN_ATTRIBUTES = new Set([
 	"reportSource",
 	"trigger",
 	"sessionLogsIncluded",
+	"harnessLogIncluded",
 	"runMode",
 	"os",
 	"arch",
@@ -335,7 +339,9 @@ export function toFeedback(report: UserReport): Event {
 	const diagnostics = diagnosticValues(report)
 	const tags: Record<string, string> = {
 		reportSource: report.source,
-		sessionLogsIncluded: "false",
+		// Only an explicitly reviewed report can carry ReportConversation.
+		sessionLogsIncluded: report.conversation === undefined ? "false" : "true",
+		harnessLogIncluded: report.log === undefined ? "false" : "true",
 	}
 	const organizationId = cleanOrganizationId(report.organizationId)
 	if (organizationId !== undefined) tags.organizationId = organizationId
@@ -422,7 +428,12 @@ export function toLog(
 	}
 }
 
+function harnessLogIncluded(value: unknown): "true" | "false" | undefined {
+	return value === "true" || value === "false" ? value : undefined
+}
+
 function cleanAttribute(name: string, value: unknown): string | number | boolean | undefined {
+	if (name === "harnessLogIncluded") return harnessLogIncluded(value)
 	if (name === "organizationId") return cleanOrganizationId(value)
 	if (name === "command") return cleanCommandName(value)
 	if (Object.hasOwn(SESSION_ATTRIBUTE_FACTS, name)) return cleanSessionAttribute(name, value)
@@ -441,6 +452,7 @@ function cleanAttribute(name: string, value: unknown): string | number | boolean
 }
 
 function cleanTag(name: string, value: unknown): string | undefined {
+	if (name === "harnessLogIncluded") return harnessLogIncluded(value)
 	if (name === "organizationId") return cleanOrganizationId(value)
 	if (name === "command") return cleanCommandName(value)
 	if (Object.hasOwn(SESSION_ATTRIBUTE_FACTS, name)) {
@@ -826,6 +838,21 @@ export function scrubLog(log: Log): Log | null {
 	}
 }
 
+function attachmentRefused(headers: Record<string, string | null | undefined> | undefined): boolean {
+	const value = headers?.["x-sentry-rate-limits"]
+	if (typeof value !== "string") return false
+	for (const entry of value.split(",")) {
+		const categories = entry.split(":")[1]
+		if (categories === undefined) continue
+		const names = categories
+			.split(";")
+			.map((category) => category.trim())
+			.filter(Boolean)
+		if (names.length === 0 || names.includes("attachment")) return true
+	}
+	return false
+}
+
 export interface SentryDestination extends ReportDestination {
 	/** Test-visible proof that no network request remains after a bounded flush. */
 	inFlightRequests(): number
@@ -851,6 +878,8 @@ interface InFlightRequest {
 }
 
 const REQUEST_TIMEOUT_MS = 30_000
+const FEEDBACK_REQUEST_TIMEOUT_MS = 5_000
+const CONVERSATION_REQUEST_TIMEOUT_MS = 60_000
 
 export function createSentryDestination(options: SentryDestinationOptions): SentryDestination {
 	let outcomes: RequestOutcome[] = []
@@ -866,7 +895,7 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 		request.timer.unref()
 	}
 
-	function beginRequest(runCounts: boolean): InFlightRequest {
+	function beginRequest(runCounts: boolean, timeoutMs: number): InFlightRequest {
 		const controller = new AbortController()
 		let finish!: () => void
 		const done = new Promise<void>((resolve) => {
@@ -874,7 +903,7 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 		})
 		const request: InFlightRequest = {
 			controller,
-			deadline: Date.now() + REQUEST_TIMEOUT_MS,
+			deadline: Date.now() + timeoutMs,
 			runCounts,
 			done,
 			finish,
@@ -899,6 +928,8 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 	}
 
 	try {
+		let activeFeedback = 0
+		let activeConversationFeedback = 0
 		const createClient = (runCounts: boolean) =>
 			new ServerRuntimeClient({
 				dsn: options.dsn,
@@ -933,20 +964,33 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 						if (runCounts) {
 							for (const collector of countOutcomeCollectors) collector.push(outcome)
 						}
-						const active = beginRequest(runCounts)
+						const requestTimeout = runCounts
+							? REQUEST_TIMEOUT_MS
+							: activeConversationFeedback > 0
+								? CONVERSATION_REQUEST_TIMEOUT_MS
+								: activeFeedback > 0
+									? FEEDBACK_REQUEST_TIMEOUT_MS
+									: REQUEST_TIMEOUT_MS
+						const active = beginRequest(runCounts, requestTimeout)
 						try {
 							if (!options.canSend()) return {}
+							const plainBody = Buffer.from(request.body)
 							if (options.sinkPath !== undefined) {
-								const body = typeof request.body === "string" ? request.body : new TextDecoder().decode(request.body)
-								appendFileSync(options.sinkPath, `${JSON.stringify({ body })}\n`, { mode: 0o600 })
+								appendFileSync(options.sinkPath, `${JSON.stringify({ body: plainBody.toString("utf8") })}\n`, {
+									mode: 0o600,
+								})
 								outcome.succeeded = true
 								return { statusCode: 200 }
 							}
+							const compressed = plainBody.length > 32 * 1024
 							const response = await globalThis.fetch(transportOptions.url, {
 								method: "POST",
-								headers: transportOptions.headers,
-								body: typeof request.body === "string" ? request.body : new TextDecoder().decode(request.body),
-								signal: active.controller.signal,
+								headers: {
+									...transportOptions.headers,
+									...(compressed ? { "content-encoding": "gzip" } : {}),
+								},
+								body: compressed ? gzipSync(plainBody) : plainBody,
+								signal: AbortSignal.any([active.controller.signal, AbortSignal.timeout(requestTimeout)]),
 							})
 							outcome.succeeded = response.status >= 200 && response.status < 300
 							return {
@@ -1067,39 +1111,77 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 				let timer: NodeJS.Timeout | undefined
 				try {
 					const event = scrubFeedback(toFeedback(report))
-					if (event === null) return false
+					if (event === null) return "failed"
 					const attachments = [
 						{
 							filename: "diagnostics.json",
 							contentType: "application/json",
 							data: JSON.stringify(diagnosticAttachment(report)),
 						},
+						...(report.conversation === undefined
+							? []
+							: [
+									{
+										filename: CONVERSATION_FILENAME,
+										contentType: "application/x-ndjson",
+										data: report.conversation.text,
+									},
+								]),
+						...(report.log === undefined
+							? []
+							: [
+									{
+										filename: HARNESS_LOG_FILENAME,
+										contentType: "text/plain",
+										data: report.log.text,
+									},
+								]),
 					]
-					return await new Promise<boolean>((resolve) => {
+					return await new Promise<"sent" | "sent_conversation_unsure" | "failed">((resolve) => {
 						let eventId: string | undefined
-						const finish = (sent: boolean) => {
+						let countsAsFeedback = true
+						let countsAsConversation = report.conversation !== undefined
+						const finish = (result: "sent" | "sent_conversation_unsure" | "failed") => {
+							if (countsAsFeedback) {
+								activeFeedback = Math.max(0, activeFeedback - 1)
+								countsAsFeedback = false
+							}
+							if (countsAsConversation) {
+								activeConversationFeedback = Math.max(0, activeConversationFeedback - 1)
+								countsAsConversation = false
+							}
 							removeListener?.()
 							removeListener = undefined
 							if (timer !== undefined) clearTimeout(timer)
 							timer = undefined
-							resolve(sent)
+							resolve(result)
 						}
 						removeListener = client.on("afterSendEvent", (sentEvent, response) => {
 							if (eventId === undefined || sentEvent.event_id !== eventId) return
 							const status = response.statusCode
-							finish(typeof status === "number" && status >= 200 && status < 300)
+							const sent = typeof status === "number" && status >= 200 && status < 300
+							finish(
+								sent
+									? report.conversation !== undefined && attachmentRefused(response.headers)
+										? "sent_conversation_unsure"
+										: "sent"
+									: "failed",
+							)
 						})
-						timer = setTimeout(() => finish(false), Math.max(0, timeoutMs))
+						timer = setTimeout(() => finish("failed"), Math.max(0, timeoutMs))
 						timer.unref()
 						try {
+							// Only the timeout, not envelope content, distinguishes conversation feedback.
+							activeFeedback++
+							if (countsAsConversation) activeConversationFeedback++
 							// Feedback skips beforeSend in the SDK, so the explicit scrub above is required.
 							eventId = client.captureEvent(event, { attachments }, scope)
 						} catch {
-							finish(false)
+							finish("failed")
 						}
 					})
 				} catch {
-					return false
+					return "failed"
 				} finally {
 					removeListener?.()
 					if (timer !== undefined) clearTimeout(timer)
@@ -1144,6 +1226,11 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 			},
 		}
 	} catch {
-		return { send() {}, sendFeedback: async () => false, flush: async () => false, inFlightRequests: () => 0 }
+		return {
+			send() {},
+			sendFeedback: async () => "failed",
+			flush: async () => false,
+			inFlightRequests: () => 0,
+		}
 	}
 }

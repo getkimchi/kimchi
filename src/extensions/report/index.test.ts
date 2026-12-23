@@ -3,6 +3,7 @@ import { buildUserReport } from "../../reporting/user-report.js"
 import { createCommandContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import reportExtension from "./index.js"
+import type { ReportScreenOptions } from "./screen.js"
 
 const state = vi.hoisted(() => ({ configured: true, subagent: false }))
 const screen = vi.hoisted(() => ({
@@ -21,7 +22,33 @@ const drafts = vi.hoisted(() => ({
 	write: vi.fn(),
 }))
 const persistence = vi.hoisted(() => ({ save: vi.fn(() => "/tmp/kimchi-report.txt") }))
+const notes = vi.hoisted(() => ({
+	prepare: vi.fn(async (text: string) => ({ message: text, truncated: false })),
+}))
+const processes = vi.hoisted(() => ({ execFile: vi.fn() }))
+const conversation = vi.hoisted(() => ({
+	build: vi.fn(async () => ({
+		text: "",
+		bytes: 0,
+		entries: 0,
+		leftOut: 0,
+		tooOld: 0,
+		redactions: 0,
+		hasSystemPrompt: false,
+		subagentTranscripts: 0,
+	})),
+	crashes: vi.fn(() => []),
+}))
 
+vi.mock("../../utils/no-terminal-process.js", () => ({ execFileNoTerminal: processes.execFile }))
+vi.mock("../../reporting/user-report.js", async (importOriginal) => ({
+	...(await importOriginal()),
+	prepareNote: notes.prepare,
+}))
+vi.mock("./conversation.js", () => ({
+	buildConversation: conversation.build,
+	readSessionCrashes: conversation.crashes,
+}))
 vi.mock("../../reporting/report.js", () => ({
 	isReportingConfigured: () => state.configured,
 	sendUserReport: vi.fn(),
@@ -58,6 +85,14 @@ beforeEach(() => {
 	drafts.find.mockReset()
 	drafts.remove.mockClear()
 	persistence.save.mockClear()
+	notes.prepare.mockClear()
+	conversation.build.mockClear()
+	conversation.crashes.mockClear()
+	processes.execFile.mockReset()
+	processes.execFile.mockImplementation((...args: unknown[]) => {
+		const callback = args.at(-1) as (error: Error | null, stdout: string, stderr: string) => void
+		callback(null, "Commit Author\n", "")
+	})
 })
 
 describe("reportExtension", () => {
@@ -125,6 +160,39 @@ describe("reportExtension", () => {
 			}),
 		)
 		expect(cards.settle).toHaveBeenCalledExactlyOnceWith("card-draft", "sent")
+	})
+
+	it("reads the git author once per report for both note and conversation preparation", async () => {
+		const harness = createExtensionApi()
+		reportExtension(harness.api)
+		const ctx = createCommandContext({ cwd: "/repo" })
+		const command = harness.getRegisteredCommand("report")
+		await command.handler("first note", ctx)
+		const options = (screen.show.mock.calls as unknown as Array<[unknown, ReportScreenOptions]>)[0]?.[1]
+		if (!options) throw new Error("missing report screen options")
+		await options.deps.prepareNote("first note", ctx)
+		await options.deps.buildConversation(ctx, new AbortController().signal)
+		expect(processes.execFile).toHaveBeenCalledExactlyOnceWith(
+			"git",
+			["config", "user.name"],
+			{ cwd: "/repo", timeout: 1000 },
+			expect.any(Function),
+		)
+		expect(notes.prepare).toHaveBeenCalledWith(
+			"first note",
+			undefined,
+			expect.objectContaining({ gitUserName: "Commit Author" }),
+		)
+		expect(conversation.build).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ gitUserName: "Commit Author" }),
+		)
+
+		await command.handler("second note", ctx)
+		const nextOptions = (screen.show.mock.calls as unknown as Array<[unknown, ReportScreenOptions]>)[1]?.[1]
+		if (!nextOptions) throw new Error("missing next report screen options")
+		await nextOptions.deps.prepareNote("second note", ctx)
+		expect(processes.execFile).toHaveBeenCalledTimes(2)
 	})
 
 	it("passes the note-only flag for an unchecked save", () => {

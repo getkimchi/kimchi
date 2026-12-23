@@ -82,7 +82,7 @@ async function capturedRecord(extensionFailure: ExtensionError): Promise<Problem
 			send(record) {
 				records.push(record)
 			},
-			sendFeedback: async () => true,
+			sendFeedback: async () => "sent" as const,
 			flush: async () => true,
 		}),
 	})

@@ -108,7 +108,7 @@ function fakeGate(initial: GateState = "allowed", initialAccount = "AccountA") {
 function destinationFixture() {
 	const sent: ProblemRecord[] = []
 	const feedback: UserReport[] = []
-	let feedbackResult = true
+	let feedbackResult: "sent" | "sent_conversation_unsure" | "failed" = "sent"
 	const sendOptions: Array<{ withoutOrganization?: boolean } | undefined> = []
 	const sentCounts: RunBucket[][] = []
 	const sendRunCounts = vi.fn((buckets: readonly RunBucket[]) => {
@@ -116,7 +116,7 @@ function destinationFixture() {
 		return Promise.resolve(true)
 	})
 	const flush = vi.fn(async (): Promise<boolean> => true)
-	const sendFeedback = vi.fn(async (report: UserReport): Promise<boolean> => {
+	const sendFeedback = vi.fn(async (report: UserReport): Promise<"sent" | "sent_conversation_unsure" | "failed"> => {
 		feedback.push(report)
 		return feedbackResult
 	})
@@ -138,7 +138,7 @@ function destinationFixture() {
 		sendRunCounts,
 		sendFeedback,
 		flush,
-		setFeedbackResult(result: boolean) {
+		setFeedbackResult(result: "sent" | "sent_conversation_unsure" | "failed") {
 			feedbackResult = result
 		},
 	}
@@ -1403,7 +1403,7 @@ describe("content safety and failure containment", () => {
 		const gate = fakeGate()
 		const destination: ReportDestination = {
 			send() {},
-			sendFeedback: async () => false,
+			sendFeedback: async () => "failed",
 			flush: () => new Promise<boolean>(() => {}),
 		}
 		initReporting({
@@ -1458,11 +1458,17 @@ describe("confirmed user reports", () => {
 		expect(subject.loadDestination).toHaveBeenCalledTimes(1)
 		expect(subject.destination).not.toBeUndefined()
 
-		subject.setFeedbackResult(false)
+		subject.setFeedbackResult("failed")
 		await expect(sendUserReport(report, 123)).resolves.toBe("failed")
 		expect(subject.sendFeedback).toHaveBeenLastCalledWith(report, 123)
 		expect(subject.loadDestination).toHaveBeenCalledTimes(2)
 		expect(existsSync(subject.pendingDir)).toBe(false)
+	})
+
+	it("contains an asynchronously rejected feedback send", async () => {
+		const subject = fixture()
+		subject.sendFeedback.mockRejectedValueOnce(new Error("offline"))
+		await expect(sendUserReport(userReport())).resolves.toBe("failed")
 	})
 
 	it("checks the gate again after loading the destination", async () => {

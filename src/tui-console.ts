@@ -14,6 +14,10 @@ let uninstall: (() => void) | undefined
 const logPaths = new Map<string, string>()
 let writingDiagnostic = false
 
+export function tuiConsoleLogPath(): string {
+	return join(getAgentDir(), "logs", "tui.log")
+}
+
 function writeDiagnostic(chunk: Buffer, fileName: string): void {
 	try {
 		let path = logPaths.get(fileName)

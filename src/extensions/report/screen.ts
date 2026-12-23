@@ -12,6 +12,8 @@ import {
 	type NotePreparation,
 	type OfferKind,
 	preparedNoteText,
+	type ReportConversation,
+	type ReportLog,
 	type ReportSource,
 	type SendResult,
 	type UserReport,
@@ -21,14 +23,32 @@ import { withRawInputCapture } from "../shared-input.js"
 import { withTodoCrowding } from "../todos/widget.js"
 import { withWorkingHidden } from "../ui.js"
 import { barFrame, barInnerWidth } from "./bar-frame.js"
+import { ConversationError, type ConversationFailureReason } from "./conversation.js"
+import { ConversationReader } from "./conversation-reader.js"
 
 const MAX_HEIGHT_PCT = 0.85
+const CONVERSATION_EXPLANATION =
+	"The whole session, as /export writes it: your messages, the model's answers and reasoning, commands, their output and file contents, the system prompt with your project instruction files, memories the model used, and what subagents did. Secrets and personal data are removed, but this can miss some (a password in a sentence, for example), and paths and project names stay. Read it before you send. Images are left out. The log is what Kimchi and its extensions printed during this run. It is cleaned by pattern only, so read it as well."
 const SEND_TIMEOUT_MS = 8_000
+const CONVERSATION_SEND_TIMEOUT_MS = 65_000
 export const UNCHECKED_SAVE_WARNING = "Not checked for secrets. Read it before sharing."
 
+const CONVERSATION_FAILURE_EXPLANATIONS: Record<ConversationFailureReason, string> = {
+	image: "an image could not be removed",
+	home: "a home directory could not be removed",
+	user: "a user name could not be removed",
+	size: "the conversation is too large",
+	time: "checking took too long",
+	cancelled: "checking was cancelled",
+	redaction: "secret checking failed",
+	other: "an unexpected error",
+}
+
 export interface ReportScreenDeps {
-	prepareNote: (text: string) => Promise<NotePreparation>
+	prepareNote: (text: string, ctx: ExtensionContext) => Promise<NotePreparation>
 	collect: (ctx: ExtensionContext) => DiagnosticLine[]
+	buildConversation: (ctx: ExtensionContext, signal: AbortSignal) => Promise<ReportConversation>
+	buildLog: (ctx: ExtensionContext, signal: AbortSignal) => Promise<ReportLog | undefined>
 	context: (ctx: ExtensionContext) => {
 		organizationId?: string
 		system?: SystemFacts
@@ -51,8 +71,9 @@ export interface ReportScreenOptions {
 }
 
 export type ReportScreenResult = "sent" | "saved" | "cancelled"
-type Phase = "write" | "check" | "sending"
-type Choice = "send" | "save" | "edit"
+type Phase = "write" | "include" | "check" | "conversation" | "sending"
+type Choice = "send" | "read" | "readLog" | "save" | "edit"
+type IncludeChoice = "no" | "yes"
 
 export async function showReportScreen(
 	ctx: ExtensionContext,
@@ -96,15 +117,24 @@ export class ReportScreenComponent extends Container {
 	private redactionFailed = false
 	private noteTruncated = false
 	private reviewShownAt = 0
+	private includeConversation = false
+	private includeSelection: IncludeChoice = "no"
+	private preparingConversation = false
+	private preparationController: AbortController | undefined
+	private preparationGeneration = 0
+	private preparedConversation: ReportConversation | undefined
+	private preparedLog: ReportLog | undefined
+	private reader: ConversationReader | undefined
+	private readerKind: "conversation" | "log" = "conversation"
 	private sendFits = true
 	private lastWidth = 80
 
 	/**
 	 * In full-screen mode the page keys scroll the chat unless the focused component claims them.
-	 * The review pages its own content; the other steps leave the keys to the chat.
+	 * The review and the conversation reader page their own content; the other steps leave the keys to the chat.
 	 */
 	get capturesViewportInput(): boolean {
-		return this.phase === "check"
+		return this.phase === "check" || this.phase === "conversation"
 	}
 
 	constructor(
@@ -153,9 +183,17 @@ export class ReportScreenComponent extends Container {
 		}
 	}
 
+	private cancelPreparation(): void {
+		this.preparationGeneration++
+		this.preparationController?.abort()
+		this.preparationController = undefined
+		this.preparingConversation = false
+	}
+
 	private finish(result: ReportScreenResult): void {
 		if (this.completed) return
 		this.completed = true
+		this.cancelPreparation()
 		try {
 			this.done(result)
 		} catch {
@@ -192,7 +230,13 @@ export class ReportScreenComponent extends Container {
 			message,
 			diagnostics,
 			...context,
+			...(this.includeConversation && this.preparedConversation ? { conversation: this.preparedConversation } : {}),
+			...(this.includeConversation && this.preparedLog ? { log: this.preparedLog } : {}),
 		})
+	}
+
+	private rebuildReport(): void {
+		if (this.report) this.report = this.makeReport(this.report.message)
 	}
 
 	private readGate(): GateState {
@@ -204,7 +248,13 @@ export class ReportScreenComponent extends Container {
 	}
 
 	private choices(sendFits = this.sendFits): Choice[] {
-		return [...(this.gate === "allowed" && sendFits ? (["send"] as const) : []), "save", "edit"]
+		return [
+			...(this.gate === "allowed" && sendFits ? (["send"] as const) : []),
+			...(this.report?.conversation ? (["read"] as const) : []),
+			...(this.report?.log ? (["readLog"] as const) : []),
+			"save",
+			"edit",
+		]
 	}
 
 	private currentChoice(choices = this.choices()): Choice {
@@ -220,7 +270,14 @@ export class ReportScreenComponent extends Container {
 		try {
 			const path = this.options.deps.save(report, unchecked)
 			this.finish("saved")
-			this.notify(`Report saved to ${path}`, "info")
+			this.notify(
+				report.conversation && report.log
+					? `Report saved to ${path}, conversation and log beside it as .jsonl and .log`
+					: report.conversation
+						? `Report saved to ${path}, conversation beside it as .jsonl`
+						: `Report saved to ${path}`,
+				"info",
+			)
 		} catch {
 			this.error = "The report could not be saved to a file."
 			this.requestRender()
@@ -230,6 +287,67 @@ export class ReportScreenComponent extends Container {
 	private showReview(): void {
 		this.phase = "check"
 		this.reviewShownAt = this.options.deps.now()
+	}
+
+	private startConversationPreparation(): void {
+		if (!this.report || this.completed) return
+		this.cancelPreparation()
+		this.includeConversation = true
+		this.preparedConversation = undefined
+		this.preparedLog = undefined
+		this.rebuildReport()
+		this.error = undefined
+		this.preparingConversation = true
+		const generation = this.preparationGeneration
+		const controller = new AbortController()
+		this.preparationController = controller
+		void this.options.deps
+			.buildConversation(this.ctx, controller.signal)
+			.then(async (conversation) => {
+				if (
+					this.completed ||
+					generation !== this.preparationGeneration ||
+					!this.includeConversation ||
+					this.phase !== "include"
+				)
+					return
+				this.preparedConversation = conversation
+				try {
+					this.preparedLog = await this.options.deps.buildLog(this.ctx, controller.signal)
+				} catch (error) {
+					if (this.completed || generation !== this.preparationGeneration || !this.includeConversation) return
+					this.preparedLog = undefined
+					const reason = error instanceof ConversationError ? error.reason : "other"
+					this.error = `Kimchi could not check the log for secrets, so it is left out (${CONVERSATION_FAILURE_EXPLANATIONS[reason]}). The conversation is included.`
+				}
+				if (
+					this.completed ||
+					generation !== this.preparationGeneration ||
+					!this.includeConversation ||
+					this.phase !== "include"
+				)
+					return
+				this.preparingConversation = false
+				this.preparationController = undefined
+				this.rebuildReport()
+				this.selectChoice(this.gate === "allowed" ? "send" : "save")
+				this.showReview()
+			})
+			.catch((error: unknown) => {
+				if (this.completed || generation !== this.preparationGeneration || !this.includeConversation) return
+				this.preparingConversation = false
+				this.preparationController = undefined
+				this.includeConversation = false
+				this.preparedConversation = undefined
+				this.preparedLog = undefined
+				this.includeSelection = "no"
+				this.rebuildReport()
+				const reason = error instanceof ConversationError ? error.reason : "other"
+				this.error = `Kimchi could not check the conversation for secrets, so it can't be included (${CONVERSATION_FAILURE_EXPLANATIONS[reason]}).`
+			})
+			.finally(() => {
+				if (generation === this.preparationGeneration && !this.completed) this.requestRender()
+			})
 	}
 
 	private continueToReview(): void {
@@ -245,15 +363,15 @@ export class ReportScreenComponent extends Container {
 		this.redactionFailed = false
 		this.noteTruncated = false
 		void this.options.deps
-			.prepareNote(typed)
+			.prepareNote(typed, this.ctx)
 			.then((prepared) => {
 				if (this.completed) return
 				this.noteTruncated = typeof prepared === "string" ? false : prepared.truncated
 				this.report = this.makeReport(preparedNoteText(prepared))
 				this.gate = this.readGate()
 				this.scrollOffset = 0
-				this.selectChoice(this.gate === "allowed" ? "send" : "save")
-				this.showReview()
+				this.phase = "include"
+				this.includeSelection = this.includeConversation ? "yes" : "no"
 			})
 			.catch(() => {
 				if (this.completed) return
@@ -268,7 +386,22 @@ export class ReportScreenComponent extends Container {
 
 	private saveUnchecked(): void {
 		if (!this.redactionFailed || this.busy) return
-		this.saveReport(this.makeReport(this.editor.getExpandedText()), true)
+		// The unchecked Ctrl+S path deliberately ignores any prepared conversation.
+		const report = buildUserReport({
+			sessionId: this.sessionId(),
+			previousSessionId: this.options.previousSessionId,
+			source: this.options.source,
+			trigger: this.options.trigger,
+			message: this.editor.getExpandedText(),
+			diagnostics: (() => {
+				try {
+					return this.options.deps.collect(this.ctx)
+				} catch {
+					return []
+				}
+			})(),
+		})
+		this.saveReport(report, true)
 	}
 
 	private updateGate(gate: GateState): void {
@@ -279,7 +412,10 @@ export class ReportScreenComponent extends Container {
 	private sendWithTimeout(report: UserReport): Promise<SendResult> {
 		let timer: NodeJS.Timeout | undefined
 		const timeout = new Promise<SendResult>((resolve) => {
-			timer = setTimeout(() => resolve("failed"), SEND_TIMEOUT_MS)
+			timer = setTimeout(
+				() => resolve("failed"),
+				report.conversation === undefined ? SEND_TIMEOUT_MS : CONVERSATION_SEND_TIMEOUT_MS,
+			)
 			timer.unref()
 		})
 		return Promise.race([Promise.resolve().then(() => this.options.deps.send(report)), timeout]).finally(() => {
@@ -293,6 +429,21 @@ export class ReportScreenComponent extends Container {
 		if (choice === "edit") {
 			this.phase = "write"
 			this.error = undefined
+			this.requestRender()
+			return
+		}
+		if (this.preparingConversation) return
+		if (choice === "read" && this.report.conversation) {
+			this.reader = new ConversationReader(this.report.conversation.text)
+			this.readerKind = "conversation"
+			this.phase = "conversation"
+			this.requestRender()
+			return
+		}
+		if (choice === "readLog" && this.report.log) {
+			this.reader = new ConversationReader(this.report.log.text, { plain: true })
+			this.readerKind = "log"
+			this.phase = "conversation"
 			this.requestRender()
 			return
 		}
@@ -314,9 +465,14 @@ export class ReportScreenComponent extends Container {
 		const report = this.report
 		void this.sendWithTimeout(report)
 			.then((result) => {
-				if (result === "sent") {
+				if (result === "sent" || result === "sent_conversation_unsure") {
 					this.finish("sent")
-					this.notify(`Report sent. Reference: ${report.sessionId ?? "not available"}`, "info")
+					if (result === "sent_conversation_unsure") {
+						this.notify(
+							`Report sent, but Sentry may not have kept the conversation. Reference: ${report.sessionId ?? "not available"}`,
+							"warning",
+						)
+					} else this.notify(`Report sent. Reference: ${report.sessionId ?? "not available"}`, "info")
 					return
 				}
 				if (result === "denied" || result === "policy_unknown") {
@@ -360,10 +516,14 @@ export class ReportScreenComponent extends Container {
 
 	private reviewLines(contentWidth: number, sendFits: boolean): { footer: string[]; viewport: number } {
 		const maxRows = Math.max(1, Math.floor(this.tui.terminal.rows * MAX_HEIGHT_PCT))
+		const conversationTooSmall = this.includeConversation && this.conversationViewport() === 0
 		const buildFooter = (reportTooSmall: boolean): string[] => {
 			const footer: string[] = []
-			if (reportTooSmall) {
-				for (const row of wrapTextWithAnsi("Make the terminal larger to check the report.", contentWidth)) {
+			if (conversationTooSmall || reportTooSmall) {
+				const warning = conversationTooSmall
+					? "Make the terminal larger to read the conversation."
+					: "Make the terminal larger to check the report."
+				for (const row of wrapTextWithAnsi(warning, contentWidth)) {
 					footer.push(this.theme.fg("warning", row))
 				}
 			}
@@ -387,11 +547,12 @@ export class ReportScreenComponent extends Container {
 			const selectedChoice = this.currentChoice(choices)
 			const labels: Record<Choice, string> = {
 				send: "Send",
+				read: "Read the conversation",
+				readLog: "Read the log",
 				save: "Save to a file",
 				edit: "Edit the report",
 			}
 			for (const choice of choices) footer.push(this.choiceRow(choice === selectedChoice, labels[choice]))
-			footer.push(this.theme.fg("dim", "  Include the conversation (not available yet)"))
 			footer.push("")
 			for (const row of wrapTextWithAnsi(
 				"↑↓ navigate · Enter select · PgUp/PgDn scroll · ← back · Esc cancel",
@@ -403,9 +564,9 @@ export class ReportScreenComponent extends Container {
 		}
 		// Three frame rows, a heading, two reserved scroll marks, and a separating empty row.
 		const fixedOutsideFooter = 7
-		let footer = buildFooter(false)
+		let footer = buildFooter(conversationTooSmall)
 		let viewport = Math.max(0, maxRows - fixedOutsideFooter - footer.length)
-		if (viewport === 0) {
+		if (viewport === 0 && !conversationTooSmall) {
 			footer = buildFooter(true)
 			viewport = Math.max(0, maxRows - fixedOutsideFooter - footer.length)
 		}
@@ -413,7 +574,7 @@ export class ReportScreenComponent extends Container {
 	}
 
 	private reviewLayout(contentWidth: number) {
-		let sendFits = this.gate === "allowed"
+		let sendFits = this.gate === "allowed" && (!this.includeConversation || this.conversationViewport() > 0)
 		let layout = this.reviewLines(contentWidth, sendFits)
 		if (layout.viewport === 0 && sendFits) {
 			sendFits = false
@@ -426,7 +587,10 @@ export class ReportScreenComponent extends Container {
 	private renderWrite(): string[] {
 		const inner = barInnerWidth(this.lastWidth)
 		const body: string[] = [this.theme.fg("text", "What went wrong?"), ...this.editor.render(inner), ""]
-		for (const row of wrapTextWithAnsi("Next you see exactly what will be sent.", inner)) {
+		for (const row of wrapTextWithAnsi(
+			"Next you choose whether to add the conversation, and then you see exactly what will be sent.",
+			inner,
+		)) {
 			body.push(this.theme.fg("muted", row))
 		}
 		if (this.error) {
@@ -449,6 +613,57 @@ export class ReportScreenComponent extends Container {
 		return barFrame(this.theme, this.lastWidth, "Report a problem", body)
 	}
 
+	private confirmInclude(): void {
+		if (this.preparingConversation) return
+		if (this.includeSelection === "no") {
+			this.cancelPreparation()
+			this.includeConversation = false
+			this.preparedConversation = undefined
+			this.preparedLog = undefined
+			this.error = undefined
+			this.rebuildReport()
+			this.selectChoice(this.gate === "allowed" ? "send" : "save")
+			this.showReview()
+			return
+		}
+		if (this.preparedConversation) {
+			this.includeConversation = true
+			this.error = undefined
+			this.rebuildReport()
+			this.selectChoice(this.gate === "allowed" ? "send" : "save")
+			this.showReview()
+			return
+		}
+		this.startConversationPreparation()
+	}
+
+	private renderInclude(): string[] {
+		const inner = barInnerWidth(this.lastWidth)
+		const body: string[] = [
+			this.theme.fg("text", "Include the conversation and the log?"),
+			"",
+			this.choiceRow(this.includeSelection === "no", "No, only my note and the diagnostics"),
+			this.choiceRow(this.includeSelection === "yes", "Yes, include the conversation and the log"),
+			"",
+		]
+		for (const row of wrapTextWithAnsi(CONVERSATION_EXPLANATION, inner)) {
+			body.push(this.theme.fg("muted", row))
+		}
+		if (this.preparingConversation) {
+			for (const row of wrapTextWithAnsi("Checking the conversation and the log for secrets…", inner)) {
+				body.push(this.theme.fg("muted", row))
+			}
+		}
+		if (this.error) {
+			for (const row of wrapTextWithAnsi(this.error, inner)) body.push(this.theme.fg("error", row))
+		}
+		body.push("")
+		for (const row of wrapTextWithAnsi("↑↓ navigate · Enter confirm · ← back · Esc cancel", inner)) {
+			body.push(this.theme.fg("dim", row))
+		}
+		return barFrame(this.theme, this.lastWidth, "Report a problem", body)
+	}
+
 	private renderCheck(): string[] {
 		const inner = barInnerWidth(this.lastWidth)
 		const { footer, viewport } = this.reviewLayout(inner)
@@ -467,11 +682,54 @@ export class ReportScreenComponent extends Container {
 		return barFrame(this.theme, this.lastWidth, "Report a problem", body)
 	}
 
+	private conversationViewport(): number {
+		return Math.max(0, Math.max(1, Math.floor(this.tui.terminal.rows * MAX_HEIGHT_PCT)) - 9)
+	}
+
+	private renderConversation(): string[] {
+		const inner = barInnerWidth(this.lastWidth)
+		const heading = this.theme.fg(
+			"text",
+			this.readerKind === "log" ? "The log that will be sent" : "The conversation that will be sent",
+		)
+		if (!this.reader) return barFrame(this.theme, this.lastWidth, "Report a problem", [heading])
+		this.reader.setWidth(inner)
+		const viewport = this.conversationViewport()
+		if (viewport === 0) {
+			const body: string[] = [heading]
+			for (const row of wrapTextWithAnsi("Make the terminal larger to read the conversation.", inner)) {
+				body.push(this.theme.fg("warning", row))
+			}
+			body.push("", this.theme.fg("dim", "Esc back"))
+			return barFrame(this.theme, this.lastWidth, "Report a problem", body)
+		}
+		const visible = this.reader.visibleRows(viewport)
+		const body: string[] = [heading]
+		if (visible.before) body.push(this.theme.fg("dim", "↑ more"))
+		for (const row of visible.rows) body.push(row === "" ? "" : this.theme.fg("text", row))
+		if (visible.after) body.push(this.theme.fg("dim", "↓ more"))
+		body.push(
+			"",
+			this.theme.fg(
+				"muted",
+				this.readerKind === "log"
+					? `Line ${this.reader.entry + 1} of ${this.reader.entryCount}`
+					: this.reader.entry === 0
+						? "Header"
+						: `Entry ${this.reader.entry} of ${Math.max(0, this.reader.entryCount - 1)}`,
+			),
+			this.theme.fg("dim", "↑↓ line · PgUp/PgDn page · Home/End · Esc back"),
+		)
+		return barFrame(this.theme, this.lastWidth, "Report a problem", body)
+	}
+
 	override render(width: number): string[] {
 		try {
 			this.lastWidth = Math.max(1, width)
 			this.editor.focused = this.phase === "write"
 			if (this.phase === "write") return this.renderWrite()
+			if (this.phase === "include") return this.renderInclude()
+			if (this.phase === "conversation") return this.renderConversation()
 			if (this.phase === "sending") {
 				return barFrame(this.theme, this.lastWidth, "Report a problem", [
 					this.theme.fg("text", "Sending… this can take a few seconds."),
@@ -484,10 +742,30 @@ export class ReportScreenComponent extends Container {
 		}
 	}
 
+	private handleConversationInput(data: string): void {
+		if (!this.reader) return
+		const viewport = this.conversationViewport()
+		if (matchesKey(data, Key.escape) || matchesKey(data, Key.enter)) {
+			this.reader = undefined
+			this.selectChoice(this.gate === "allowed" ? "send" : "save")
+			this.showReview()
+			this.requestRender()
+		} else if (matchesKey(data, Key.up)) this.reader.moveLines(-1)
+		else if (matchesKey(data, Key.down)) this.reader.moveLines(1)
+		else if (matchesKey(data, Key.pageUp)) this.reader.movePages(-viewport)
+		else if (matchesKey(data, Key.pageDown)) this.reader.movePages(viewport)
+		else if (matchesKey(data, Key.home)) this.reader.home()
+		else if (matchesKey(data, Key.end)) this.reader.end()
+	}
+
 	handleInput(data: string): void {
 		try {
 			if (isKeyRelease(data) || isKeyRepeat(data)) return
 			if (this.phase === "sending") return
+			if (this.phase === "conversation") {
+				this.handleConversationInput(data)
+				return
+			}
 			if (this.phase === "write") {
 				if (matchesKey(data, Key.escape)) {
 					this.finish("cancelled")
@@ -504,6 +782,32 @@ export class ReportScreenComponent extends Container {
 				if (!this.busy) this.editor.handleInput(data)
 				return
 			}
+			if (this.phase === "include") {
+				if (matchesKey(data, Key.escape)) {
+					this.finish("cancelled")
+					return
+				}
+				if (matchesKey(data, Key.left)) {
+					if (this.preparingConversation) {
+						this.cancelPreparation()
+						this.includeConversation = false
+						this.preparedConversation = undefined
+						this.preparedLog = undefined
+					}
+					this.phase = "write"
+					this.error = undefined
+					this.requestRender()
+					return
+				}
+				if (matchesKey(data, Key.up) || matchesKey(data, Key.down)) {
+					if (!this.preparingConversation) {
+						this.includeSelection = matchesKey(data, Key.up) ? "no" : "yes"
+					}
+					return
+				}
+				if (matchesKey(data, Key.enter)) this.confirmInclude()
+				return
+			}
 
 			const choiceBeforeGate = this.selectedChoice
 			this.updateGate(this.readGate())
@@ -513,9 +817,9 @@ export class ReportScreenComponent extends Container {
 				return
 			}
 			if (matchesKey(data, Key.left)) {
-				this.phase = "write"
+				this.phase = "include"
+				this.includeSelection = this.includeConversation ? "yes" : "no"
 				this.error = undefined
-				this.requestRender()
 				return
 			}
 			if (data === " ") return

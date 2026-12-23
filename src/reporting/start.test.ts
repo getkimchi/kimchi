@@ -40,7 +40,7 @@ beforeEach(() => {
 	})
 	createSentryDestinationMock.mockReturnValue({
 		send() {},
-		sendFeedback: async () => true,
+		sendFeedback: async () => "sent" as const,
 		flush: async () => true,
 		inFlightRequests: () => 0,
 	})

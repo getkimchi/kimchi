@@ -224,7 +224,7 @@ describe("process crash reporting", () => {
 			runCountsDir,
 			release: "1.2.3",
 			channel: "release",
-			loadDestination: async () => ({ send() {}, sendFeedback: async () => true, flush: async () => true }),
+			loadDestination: async () => ({ send() {}, sendFeedback: async () => "sent" as const, flush: async () => true }),
 		})
 		const crashProcess = new FakeProcess()
 		installCrashHooks({ process: crashProcess, reject: () => {} })
