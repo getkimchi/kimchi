@@ -1,6 +1,7 @@
+import { readFileSync, writeFileSync } from "node:fs"
 import { expect, test } from "@microsoft/tui-test"
 import { INPUT_TIMEOUT_MS, waitForText } from "./support/assertions.js"
-import { PROMPT_READY, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+import { harnessSettingsPath, PROMPT_READY, runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 
 test.use(TUI_TEST_CONFIG)
 
@@ -65,6 +66,44 @@ test("theme selector escape cancels and restores prompt", async ({ terminal }) =
 
 			// Ensure no error overlay leaked into the view.
 			expect(terminal.getByText("Error")).not.toBeVisible()
+		},
+	)
+})
+
+test("theme selector can select and save the bundled red theme", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "theme-selector-red",
+			responses: [],
+			seedHome(homeDir) {
+				const path = harnessSettingsPath(homeDir)
+				const settings = JSON.parse(readFileSync(path, "utf-8")) as Record<string, unknown>
+				writeFileSync(path, JSON.stringify({ ...settings, theme: "system" }), "utf-8")
+			},
+		},
+		async ({ homeDir }, trace) => {
+			terminal.write("/theme")
+			await waitForText(terminal, "/theme", { timeoutMs: INPUT_TIMEOUT_MS })
+			trace.step("typed /theme")
+			terminal.submit("")
+			await waitForText(terminal, "→ system", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+
+			const redIsHighlighted = () => terminal.getViewableBuffer().some((row) => row.join("").trim() === "→ red")
+			for (let attempts = 0; attempts < 30 && !redIsHighlighted(); attempts++) {
+				terminal.keyDown()
+				await new Promise((resolve) => setTimeout(resolve, 50))
+			}
+			await waitForText(terminal, "→ red", { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+			trace.step("highlighted red")
+
+			terminal.submit("")
+			await waitForText(terminal, PROMPT_READY, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+			trace.step("enter confirmed — prompt restored")
+
+			expect(terminal.getByText("Error")).not.toBeVisible()
+			const settings = JSON.parse(readFileSync(harnessSettingsPath(homeDir), "utf-8")) as Record<string, unknown>
+			expect(settings.theme).toBe("red")
 		},
 	)
 })
