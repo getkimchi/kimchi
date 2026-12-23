@@ -34,6 +34,8 @@ export interface LogoHeaderOptions {
 	getBranch?(): string | undefined
 	getRightColumnNotice?(): string | undefined
 	getPromo?(theme: Theme): HeaderPromo | undefined
+	/** Clock for the Christmas animation frame (tests inject a fake one). */
+	now?(): number
 }
 
 // ── Christmas snowfall ─────────────────────────────────────────────────────────
@@ -126,9 +128,8 @@ export interface HeaderLayout {
 	rightColWidth: number
 }
 
-/** Header snow/twinkle animation cadence (ms). Same family as the todo
- *  strip spinner (200ms) — each tick force-re-renders the TUI, so stay well
- *  above tool/status spinner cadence to keep e2e jobs inside budget. */
+/** Animation cadence (ms): frame = `floor(now / this)`, sampled on invalidate.
+ *  The repaint timer lives in christmas/header-snow.ts. */
 export const LOGO_SNOW_INTERVAL_MS = 200
 
 /**
@@ -159,18 +160,22 @@ export class LogoHeader implements Component {
 	private readonly getBranch?: () => string | undefined
 	private readonly getRightColumnNotice?: () => string | undefined
 	private readonly getPromo?: (theme: Theme) => HeaderPromo | undefined
+	private readonly now: () => number
 	private logoLines!: string[]
 	private compactLogoLines!: string[]
 	/** Christmas effects (Santa hat + snowfall) are on for this header. */
 	private christmas = false
-	/** Animation frame advanced by tick(); drives the pompom twinkle and snowfall. */
-	private frame = 0
+	/** Animation frame the cached art was built for. */
+	private artFrame = -1
+	/** Line count of the last render() — the header's on-screen footprint. */
+	private renderedRows = 0
 
 	constructor(theme: Theme, opts?: LogoHeaderOptions) {
 		this.theme = theme
 		this.getBranch = opts?.getBranch
 		this.getRightColumnNotice = opts?.getRightColumnNotice
 		this.getPromo = opts?.getPromo
+		this.now = opts?.now ?? Date.now
 		this.rebuildArt()
 	}
 
@@ -178,26 +183,22 @@ export class LogoHeader implements Component {
 		this.rebuildArt()
 	}
 
-	/** Advance the Christmas animation one frame (pompom twinkle, snowfall).
-	 *  The caller owns the timer and follows up with a TUI re-render.
-	 *  Returns whether Christmas effects are still active, so a timer owner
-	 *  can stop once the season has observably ended. */
-	tick(): boolean {
-		this.frame++
-		this.rebuildArt()
-		return this.christmas
-	}
-
-	/** Whether Christmas effects are active for this header. */
-	isChristmas(): boolean {
-		return this.christmas
+	/** The animation frame for the current wall-clock time. */
+	private frameAtNow(): number {
+		return Math.floor(this.now() / LOGO_SNOW_INTERVAL_MS)
 	}
 
 	private rebuildArt(): void {
+		this.artFrame = this.frameAtNow()
 		this.christmas = isChristmasActive()
-		const opts: LogoArtOptions = { christmas: this.christmas, frame: this.frame }
+		const opts: LogoArtOptions = { christmas: this.christmas, frame: this.artFrame }
 		this.logoLines = buildLogoLines(this.theme, opts)
 		this.compactLogoLines = buildCompactLogoLines(this.theme, opts)
+	}
+
+	/** Line count of the most recent render(), or 0 before the first one. */
+	renderedHeight(): number {
+		return this.renderedRows
 	}
 
 	render(width: number): string[] {
@@ -297,6 +298,7 @@ export class LogoHeader implements Component {
 		// pi-tui treats an over-wide line as a fatal crash, so hard-truncate
 		// every row here.
 		const fitted = result.map((line) => (visibleWidth(line) > width ? truncateToWidth(line, width) : line))
+		this.renderedRows = fitted.length
 
 		// Christmas snowfall: drawn only into blank cells of the finished
 		// header, never over borders, the logo, or tip text. Lines containing
@@ -304,7 +306,7 @@ export class LogoHeader implements Component {
 		// overlay walker counts code points, which would drift from the
 		// visible-column keys on such lines.
 		if (!this.christmas) return fitted
-		const cells = snowCells(this.frame, width, fitted.length)
+		const cells = snowCells(this.artFrame, width, fitted.length)
 		return fitted.map((line, row) => {
 			// biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape sequences are required for matching real terminal output
 			const plainLength = [...line.replace(/\x1b\[[\d;]*m/g, "")].length

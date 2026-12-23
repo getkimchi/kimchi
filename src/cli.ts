@@ -229,6 +229,8 @@ import toolRenderingExtension from "./extensions/tool-rendering.js"
 import traceIdExtension from "./extensions/trace-id.js"
 import uiExtension from "./extensions/ui.js"
 import undecodableImageSanitizerExtension from "./extensions/undecodable-image-sanitizer.js"
+import usageCommandExtension from "./extensions/usage-breakdown/command.js"
+import usageBreakdownExtension from "./extensions/usage-breakdown/index.js"
 import { installKimchiHostPorts } from "./extensions/work-attribution/host-ports.js"
 import { installNativeUsageCapture } from "./extensions/work-attribution/native-usage.js"
 import {
@@ -1080,6 +1082,7 @@ async function cliMain(): Promise<void> {
 				reviewCommandExtension,
 				statsExtension,
 				statusExtension,
+				usageCommandExtension,
 				budgetCommandExtension,
 				branchCommandExtension,
 				...terminalUiExtensionFactories,
@@ -1259,6 +1262,7 @@ async function cliMain(): Promise<void> {
 				contextAssemblyExtension,
 				cacheSummaryExtension,
 				prReportingPolicyStartupExtension,
+				usageBreakdownExtension,
 				...policyManagedExtensionFactories([
 					{ id: COST_PER_PR_RESOURCE_ID, name: "work-attribution", factory: createWorkAttributionExtension() },
 					{ id: COST_PER_PR_RESOURCE_ID, name: "pull-request-status", factory: pullRequestStatusExtension },

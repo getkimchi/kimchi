@@ -35,7 +35,11 @@ LEDGER_GENERATION = "ledger-heavy-v2"
 # Fixed-work ledger view: the same retained outbox history and a smaller record/
 # journal profile whose reconcile passes fit the product's 3 s pass budget on
 # the slower CI CPU. Its own generation so its budgets stay separate.
-LEDGER_WORK_GENERATION = "ledger-work-v1"
+# v2: the batch sampler now flushes before each batch boundary, so the
+# completed pass lands inside its batch instead of leaking into the next one;
+# per-batch instruction counts rose accordingly and the v1 budgets no longer
+# describe this measurement.
+LEDGER_WORK_GENERATION = "ledger-work-v2"
 
 LEDGER_SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);

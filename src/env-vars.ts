@@ -66,7 +66,7 @@ export const ENV_VARS: EnvVarDef[] = [
 	{
 		name: "KIMCHI_XMAS",
 		description:
-			"Override Christmas mode: on | off | auto (auto activates December 1-26; also settable via settings.json `christmas`)",
+			"Override Christmas mode: on | off | auto (auto activates December 1-31; also settable via settings.json `christmas`)",
 	},
 	{
 		name: "KIMCHI_CODING_AGENT_DIR",

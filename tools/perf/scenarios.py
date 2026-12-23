@@ -134,6 +134,7 @@ def child_env(home, base_url, tmpdir, binary=None):
         "TERM": "xterm-256color", "COLORTERM": "truecolor", "TMPDIR": tmpdir,
         "KIMCHI_PERMISSIONS": "yolo", "KIMCHI_NO_UPDATE_CHECK": "1", "KIMCHI_REMOTE_RUN": "0",
         "KIMCHI_REMOTE_ENDPOINT": base_url, "KIMCHI_PARENT_SESSION_ID": "", "KIMCHI_PERF_TELEMETRY": "0",
+        "KIMCHI_XMAS": "off",  # seasonal decoration must not change gate measurements
     }
     for key in ("KIMCHI_PERF_SOURCE_SHA", "KIMCHI_PERF_HARNESS_SHA", "KIMCHI_PERF_RECONCILE_MODE",
                 "KIMCHI_TEST_HARNESS", "KIMCHI_E2E_RECONCILE_INLINE"):
