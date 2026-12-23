@@ -707,6 +707,13 @@ class OrchestrationDriver {
 	private activeReviewers = 0
 	private ingestTail: Promise<void> = Promise.resolve()
 	private lensWorkersStarted = false
+	// The cutoff owns the lens brief from the moment it starts. Its setup
+	// write only lands later, so setupState.cutoffFired cannot decide who
+	// owns the brief: a late start_lenses write must not reach the lenses
+	// the cutoff launched. They review without a brief while the late brief
+	// stays in the orchestration state for follow-ups and reconciliation.
+	private cutoffStarted = false
+	private lensChangeBrief: string | undefined
 	private reserveStarted = false
 	private reservePromise?: Promise<void>
 	private reserveTimer?: ReturnType<typeof setTimeout>
@@ -1062,9 +1069,13 @@ class OrchestrationDriver {
 		})
 	}
 
-	private startLensWorkers(): void {
+	private startLensWorkers(changeBrief: string): void {
 		if (this.lensWorkersStarted) return
 		this.lensWorkersStarted = true
+		// The cutoff fired before the orchestrator reported any brief, so the
+		// lenses review without one. A late brief stays in the orchestration
+		// state for follow-ups and reconciliation.
+		this.lensChangeBrief = this.cutoffStarted ? degradedChangeBrief(this.options.target.scope) : changeBrief
 		for (const lens of this.options.store.state.lenses) {
 			this.prepareLensWorktree(lens.writer)
 			this.slotQueue.push({ kind: "lens", id: lens.id, writer: lens.writer })
@@ -1135,7 +1146,7 @@ class OrchestrationDriver {
 						setupNote,
 						this.options.orchestration.orchestrationState.shared,
 						this.options.orchestration.setupState.setup,
-						this.options.orchestration.orchestrationState.changeBrief ?? degradedChangeBrief(this.options.target.scope),
+						this.lensChangeBrief ?? degradedChangeBrief(this.options.target.scope),
 					),
 					agent: {
 						...childAgentOptions(this.options.agent, lens.writer, this.options.usage, (activity) => {
@@ -1310,12 +1321,16 @@ class OrchestrationDriver {
 		})
 		this.options.setPhase("reviewing")
 		this.reportOrchestration("reviewing")
-		this.startLensWorkers()
+		this.startLensWorkers(changeBrief)
 		return { started: true, cutoff_fired: this.options.orchestration.setupState.cutoffFired }
 	}
 
 	private async atSetupCutoff(): Promise<void> {
 		if (this.options.orchestration.orchestrationState.lensesStarted || this.reserveStarted) return
+		// Claim the lens brief before the first await. The setup write below
+		// only lands later, and a late start_lenses write that wins the race
+		// must not hand its brief to the lenses this cutoff launches.
+		this.cutoffStarted = true
 		try {
 			await this.options.orchestration.updateSetup((state) => {
 				state.cutoffFired = true
@@ -1334,7 +1349,7 @@ class OrchestrationDriver {
 			})
 			this.options.setPhase("reviewing")
 			this.reportOrchestration("reviewing")
-			this.startLensWorkers()
+			this.startLensWorkers(degradedChangeBrief(this.options.target.scope))
 		} catch (error) {
 			await this.options.orchestration.updateOrchestration((state) => {
 				state.phase = "failed"

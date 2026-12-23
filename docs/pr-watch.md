@@ -60,9 +60,20 @@ pushes under the session's normal permissions, then ends its turn. Repair reques
 forbid force-pushing, merging, disabling CI, weakening tests, replying to reviewers and
 resolving threads. Kimchi then confirms the new commit and watches its CI.
 
-A cancelled repair, a repair without a new pushed commit, or three repairs in one grant
-pause fixes for that PR until you grant them again. A merged or closed PR stops being
-watched.
+A cancelled repair, a repair without a new pushed commit, or three attempts on the same
+failure pause fixes for that PR until you grant them again. The budget follows the
+failure, not the PR: fully passing checks end a failure episode, so a later recurrence of
+the same check starts fresh, while a different failure always does. A merged or closed PR
+stops being watched.
+
+When a repair lands green, the watcher itself — not the agent — answers the review
+threads it fixed: it replies naming the pushed commit and resolves each thread. Threads
+wait until the PR's checks are green, a cancelled check is never green, and a thread the
+watcher could not settle is left open for you. The replies post through the provider CLI
+with the same signed-in account the watcher already reads with — no separate login. Set
+`"replies": false` in `pr-watch.json`
+in the Kimchi agent directory to keep answering threads to yourself; `ci` mode never
+answers threads.
 
 `ci` mode ignores review feedback and leaves its text out of repair requests. Trusted
 feedback comes from GitHub owners, members, collaborators and bot accounts, or GitLab
