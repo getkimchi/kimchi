@@ -215,6 +215,9 @@ export const IGNORED_ENV_VARS: string[] = [
 	"KIMCHI_DISABLE_GUARD_LOOP",
 	"KIMCHI_DISABLE_GUARD_BASH_TOOL",
 	"KIMCHI_DISABLE_GUARD_EXPLORATION",
+	// reply-language kill switches (src/extensions/prompt-construction), read ad-hoc
+	"KIMCHI_DISABLE_LANGUAGE_SUBAGENT_RULE",
+	"KIMCHI_DISABLE_LANGUAGE_TOOL_OUTPUT_RULE",
 	// internal harness-child process opt-out (no memory read/capture/tools in that process)
 	"KIMCHI_MEMORY",
 	// memory pipeline tuning (src/extensions/memory)

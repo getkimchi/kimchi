@@ -46,7 +46,8 @@ import { ModelRegistry } from "../../orchestration/model-registry/index.js"
 import type { ModelRole } from "../../orchestration/model-registry/types.js"
 import type { PermissionModeState, WorkerWorkspaceRoots } from "../../permissions/types.js"
 import { loadProjectContextFiles } from "../../prompt-construction/context-files.js"
-import { pinnedLanguageSection } from "../../prompt-construction/system-prompt.js"
+import { hasUserLoop } from "../../prompt-construction/session-user-loop.js"
+import { subagentLanguageSection } from "../../prompt-construction/system-prompt.js"
 import requestTimingExtension from "../../request-timing.js"
 import { createResponseRecoveryExtension } from "../../response-recovery.js"
 import type { SkillTriggerHit } from "../../skills-manager/skill-triggers.js"
@@ -565,9 +566,11 @@ async function runAgentInner(
 			agentConfig?.includeContextFiles && !options.isolated && !options.noContextFiles
 				? loadProjectContextFiles(effectiveCwd)
 				: undefined,
-		// "replace"-mode agents do not inherit the parent prompt, so the pinned
-		// language rule has to be carried explicitly; "append" mode inherits it.
-		languageBlock: pinnedLanguage === undefined ? undefined : pinnedLanguageSection(pinnedLanguage),
+		// "replace"-mode agents do not inherit the parent prompt, so the language
+		// rule has to be carried explicitly: the pinned section when a language
+		// is pinned, otherwise the adaptive one in sessions with a user present.
+		// "append" mode inherits the parent's section.
+		languageBlock: subagentLanguageSection(pinnedLanguage, hasUserLoop()),
 	}
 
 	let toolNames = [...(options.toolNames ?? getToolNamesForType(type)), ...(options.additionalToolNames ?? [])].filter(
