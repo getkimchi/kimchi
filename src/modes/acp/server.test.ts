@@ -16463,6 +16463,89 @@ describe("KimchiAcpAgent loadSession", () => {
 		})
 	})
 
+	// A load owns the registration until it publishes, so a close arriving
+	// mid-load used to find nothing in `sessions`, answer {}, and leave the
+	// load to publish a live session the client had already closed (#2199).
+	it("closes the session an in-flight load publishes when session/close arrives mid-load", async () => {
+		const loaded = new FakeAgentSession("closed-mid-load")
+		let releaseLoader!: () => void
+		const loaderReleased = new Promise<void>((resolve) => {
+			releaseLoader = resolve
+		})
+		const agent = makeAgent(async () => {
+			await loaderReleased
+			return asSession(loaded)
+		})
+
+		const load = agent.loadSession({ sessionId: "closed-mid-load", cwd: "/tmp", mcpServers: [] })
+		await delay(0)
+		let closeSettled = false
+		const close = agent.unstable_closeSession({ sessionId: "closed-mid-load" }).finally(() => {
+			closeSettled = true
+		})
+		await delay(0)
+		// No success response for a session that is about to go live.
+		expect(closeSettled).toBe(false)
+
+		releaseLoader()
+		await expect(load).resolves.toMatchObject({ configOptions: expect.any(Array) })
+		await expect(close).resolves.toEqual({})
+
+		expect(loaded.disposed).toBe(true)
+		await expect(
+			agent.prompt({ sessionId: "closed-mid-load", prompt: [{ type: "text", text: "hello" }] }),
+		).rejects.toThrow("unknown sessionId closed-mid-load")
+	})
+
+	// The identical load would otherwise coalesce with the load the close
+	// undoes and report success for a closed session; the resume never coalesces.
+	it.each(["load", "resume"] as const)("keeps a %s requested after a mid-load session/close open", async (later) => {
+		const sessions: FakeAgentSession[] = []
+		let releaseLoader!: () => void
+		const loaderReleased = new Promise<void>((resolve) => {
+			releaseLoader = resolve
+		})
+		const agent = makeAgent(async () => {
+			const fake = new FakeAgentSession("reopened-mid-load")
+			sessions.push(fake)
+			await loaderReleased
+			return asSession(fake)
+		})
+		const params = { sessionId: "reopened-mid-load", cwd: "/tmp", mcpServers: [] }
+		const load = agent.loadSession(params)
+		await delay(0)
+		const close = agent.unstable_closeSession({ sessionId: "reopened-mid-load" })
+		await delay(0)
+		const reopened = later === "resume" ? agent.resumeSession(params) : agent.loadSession(params)
+		await delay(0)
+		releaseLoader()
+		await load
+		await expect(close).resolves.toEqual({})
+		await reopened
+
+		expect(sessions.map((session) => session.disposed)).toEqual([true, false])
+		await expect(
+			agent.prompt({ sessionId: "reopened-mid-load", prompt: [{ type: "text", text: "hello" }] }),
+		).resolves.toEqual({ stopReason: "end_turn" })
+	})
+
+	it("still answers session/close when the in-flight load fails", async () => {
+		let failLoader!: (reason: Error) => void
+		const loaderFailed = new Promise<AgentSession>((_resolve, reject) => {
+			failLoader = reject
+		})
+		const agent = makeAgent(() => loaderFailed)
+
+		const load = agent.loadSession({ sessionId: "failed-mid-load", cwd: "/tmp", mcpServers: [] })
+		await delay(0)
+		const close = agent.unstable_closeSession({ sessionId: "failed-mid-load" })
+		await delay(0)
+		failLoader(new Error("session file is unreadable"))
+
+		await expect(load).rejects.toThrow("session file is unreadable")
+		await expect(close).resolves.toEqual({})
+	})
+
 	describe("resumeSession", () => {
 		it("attaches to an already loaded session without replaying history", async () => {
 			// session/resume differs from session/load precisely in the replay:
