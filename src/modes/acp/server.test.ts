@@ -4620,6 +4620,53 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 			expect(await outcomeOf(first)).toBe("end_turn")
 			expect(fake.promptCalls.map((c) => c.prompt)).toEqual(["waiting"])
 		})
+
+		it("rejects model selection while an earlier prompt is parked before turn assignment, then succeeds sequentially", async () => {
+			fake.model = { provider: "provider-a", id: "model-a" }
+			fake.modelRegistry = {
+				...fake.modelRegistry,
+				getAvailable: () => [
+					{ provider: "provider-a", id: "model-a", name: "Model A" },
+					{ provider: "provider-b", id: "model-b", name: "Model B" },
+				],
+			}
+
+			let releaseIdle!: () => void
+			fake.waitForIdleImpl = () =>
+				new Promise<void>((resolve) => {
+					releaseIdle = resolve
+				})
+			fake.emit({ type: "agent_start" })
+
+			const first = agent.prompt({ sessionId, prompt: [{ type: "text", text: "waiting" }] })
+			await delay(0)
+
+			await expect(
+				agent.setSessionConfigOption({ sessionId, configId: "model", value: "provider-b/model-b" }),
+			).rejects.toMatchObject({
+				code: -32600,
+				message: expect.stringContaining("a prompt is already in progress for this session"),
+			})
+			await expect(agent.unstable_setSessionModel({ sessionId, modelId: "provider-b/model-b" })).rejects.toMatchObject({
+				code: -32600,
+				message: expect.stringContaining("a prompt is already in progress for this session"),
+			})
+			expect(fake.model).toMatchObject({ provider: "provider-a", id: "model-a" })
+
+			fake.emit({ type: "agent_settled" } as AgentSessionEvent)
+			releaseIdle()
+
+			expect(await outcomeOf(first)).toBe("end_turn")
+
+			// Once the pending prompt settles, sequential model selection succeeds.
+			await expect(
+				agent.setSessionConfigOption({ sessionId, configId: "model", value: "provider-b/model-b" }),
+			).resolves.toMatchObject({ configOptions: expect.any(Array) })
+			expect(fake.model).toMatchObject({ provider: "provider-b", id: "model-b" })
+
+			await expect(agent.unstable_setSessionModel({ sessionId, modelId: "provider-a/model-a" })).resolves.toEqual({})
+			expect(fake.model).toMatchObject({ provider: "provider-a", id: "model-a" })
+		})
 	})
 
 	// Regression (PR #1616 review): close and shutdown only serviced prompts
