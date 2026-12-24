@@ -179,16 +179,6 @@ export function createStatsClient(config: ApiClientConfig): CastAiStatsApi {
 }
 
 /**
- * Get default time range for stats queries (last 30 days)
- */
-export function getDefaultTimeRange(): { startTime: Date; endTime: Date } {
-	const endTime = new Date()
-	const startTime = new Date()
-	startTime.setDate(startTime.getDate() - 30)
-	return { startTime, endTime }
-}
-
-/**
  * Get time range for stats queries (last N days)
  */
 export function getTimeRange(days: number): { startTime: Date; endTime: Date } {
