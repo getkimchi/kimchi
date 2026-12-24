@@ -603,10 +603,12 @@ export class KimchiAcpAgent {
 	// Track non-text prompt block types we've already warned about so a
 	// misbehaving client that sends 1000 image blocks doesn't flood stderr.
 	private warnedBlockTypes = new Set<string>()
-	// In-flight loadSession calls, keyed by session id. Without this, two
-	// concurrent loads both pass the `sessions.has()` guard, open the JSONL
-	// twice, and the later registration overwrites (and leaks) the earlier record.
-	private loadingSessions = new Map<string, Promise<LoadSessionResponse>>()
+	// In-flight loadSession calls, by session id and then by request shape.
+	// Without this, two concurrent loads both pass the `sessions.has()` guard,
+	// open the JSONL twice, and the later registration overwrites (and leaks)
+	// the earlier record. closeSession drops a session's entry so a later load
+	// cannot join one that close is about to undo.
+	private loadingSessions = new Map<string, Map<string, Promise<LoadSessionResponse>>>()
 	private readonly parentSessionLoads = new Map<string, Promise<void>>()
 	private shutdownPromise: Promise<void> | undefined
 	/**
@@ -1752,20 +1754,23 @@ export class KimchiAcpAgent {
 		this.rejectSubagentMutation(sessionId)
 		const attached = this.sessions.has(sessionId)
 		const setup = readAcpSessionSetup(params)
-		const coalesceKey = JSON.stringify([sessionId, replayHistory, setup])
+		const coalesceKey = JSON.stringify([replayHistory, setup])
 		if (!attached) {
-			const loading = this.loadingSessions.get(coalesceKey)
+			const loading = this.loadingSessions.get(sessionId)?.get(coalesceKey)
 			if (loading) return loading
 		}
 		const operation = this.serializeParentSessionLoad(sessionId, () =>
 			this.policyAdmission.open(() => this.loadSessionOnce(params, replayHistory, perfLoad)),
 		)
 		if (attached) return operation
-		this.loadingSessions.set(coalesceKey, operation)
+		const loads = this.loadingSessions.get(sessionId) ?? new Map<string, Promise<LoadSessionResponse>>()
+		this.loadingSessions.set(sessionId, loads)
+		loads.set(coalesceKey, operation)
 		try {
 			return await operation
 		} finally {
-			if (this.loadingSessions.get(coalesceKey) === operation) this.loadingSessions.delete(coalesceKey)
+			if (loads.get(coalesceKey) === operation) loads.delete(coalesceKey)
+			if (loads.size === 0 && this.loadingSessions.get(sessionId) === loads) this.loadingSessions.delete(sessionId)
 		}
 	}
 
@@ -2021,6 +2026,19 @@ export class KimchiAcpAgent {
 
 	async closeSession(params: CloseSessionRequest): Promise<CloseSessionResponse> {
 		this.rejectSubagentMutation(params.sessionId)
+		// A load owns the runtime registration until publication completes, so
+		// a close arriving mid-load finds nothing in `sessions` yet. Answering
+		// {} then would let the load publish a live session the client already
+		// closed. Wait for the loads requested before this close (the tracked
+		// completion absorbs loader failures), then close what they published.
+		// Read once, never in a loop: a load requested after this close is
+		// serialized behind it and stays open, which also means it must not
+		// coalesce with a load this close undoes.
+		const loading = this.parentSessionLoads.get(params.sessionId)
+		if (loading) {
+			this.loadingSessions.delete(params.sessionId)
+			await loading
+		}
 		await this.closeSessionRecord(params.sessionId)
 		return {}
 	}
