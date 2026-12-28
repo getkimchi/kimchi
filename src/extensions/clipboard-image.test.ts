@@ -78,13 +78,10 @@ import type {
 	ExtensionAPI,
 	ExtensionContext,
 	InputEvent,
-	KeybindingsManager,
 	SessionShutdownEvent,
 	SessionStartEvent,
-	Theme,
 } from "@earendil-works/pi-coding-agent"
-import type { EditorTheme, TUI } from "@earendil-works/pi-tui"
-import { PromptEditor } from "../components/editor.js"
+import { makeBackspaceKeybindings, makeEditor } from "../components/__mocks__/editor.js"
 import { PNG_SIGNATURE, RIFF_SIGNATURE, WEBP_SIGNATURE } from "../utils/image-utils.js"
 import { createContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
@@ -2067,13 +2064,7 @@ describe("clipboard-image extension", () => {
 			writeFileSync(p, PNG_BYTES)
 			expect(drop(p)).toBe(true) // [Image #1]
 
-			const tui = { requestRender: vi.fn(), terminal: { rows: 40, cols: 80 } } as unknown as TUI
-			const editorTheme = { borderColor: (s: string) => s, selectList: {} } as unknown as EditorTheme
-			const keybindings = {
-				matches: (data: string, action: string) => action === "tui.editor.deleteCharBackward" && data === "\x7f",
-			} as unknown as KeybindingsManager
-			const theme = { getFgAnsi: () => "" } as unknown as Theme
-			const editor = new PromptEditor(tui, editorTheme, keybindings, theme)
+			const { editor } = makeEditor(makeBackspaceKeybindings())
 			editor.onImageMarkersEdited = markersEdited
 			editor.setText("fix [Image #1]")
 			mockInsertTextAtPromptCursor.mockClear()
