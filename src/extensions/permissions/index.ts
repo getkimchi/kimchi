@@ -819,6 +819,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 		input: Record<string, unknown>,
 		subtitle: string,
 		riskScore?: RiskScore,
+		classifier?: ConfirmOptions["classifier"],
 		classifierFailureCode?: ConfirmOptions["classifierFailureCode"],
 		signal?: AbortSignal,
 	): Promise<{ result: PromptOutcome } | undefined> {
@@ -846,6 +847,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 				subtitle,
 				signal,
 				riskScore,
+				classifier,
 				classifierFailureCode,
 				session,
 				activeAborts: activeAbortControllers,
@@ -2695,6 +2697,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 								input,
 								CLASSIFIER_UNAVAILABLE_SUBAGENT_PROMPT_SUBTITLE,
 								undefined,
+								undefined,
 								verdict.failureCode,
 							)
 							if (escalated) {
@@ -2752,6 +2755,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 							input,
 							verdict.reason,
 							verdict.riskScore,
+							classifierDecisionFacts(verdict),
 						)
 						if (escalated) {
 							const settledOutcome = settleWorkerAbort(escalated.result)
@@ -2775,6 +2779,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 						pi,
 						subtitle: verdict.reason,
 						riskScore: verdict.riskScore,
+						classifier: classifierDecisionFacts(verdict),
 						session,
 						activeAborts: activeAbortControllers,
 						promptToolCalls: activePromptToolCalls,
@@ -2888,6 +2893,10 @@ interface ConfirmOptions {
 	subtitle?: string
 	/** Risk score from the classifier LLM, for display in the prompt. */
 	riskScore?: RiskScore
+	/** What a successful classification answered, when its verdict prompted this
+	 *  call. Optional per-call provenance, never set alongside
+	 *  classifierFailureCode and never inferred from prompt text. */
+	classifier?: PermissionToolDecisionPayload["classifier"]
 	/** A failed classifier prompted this specific call. Optional per-call
 	 * provenance, never shared globally or inferred from visible prompt text. */
 	classifierFailureCode?: PermissionToolDecisionPayload["classifierFailureCode"]
@@ -3018,6 +3027,7 @@ async function decideElsewhere(
 	if (decision.kind === "aborted") {
 		emitOutcomeDecision(opts.pi, event, opts.permissionMode, "aborted", {
 			classifierFailureCode: opts.classifierFailureCode,
+			classifier: opts.classifier,
 		})
 		return "aborted"
 	}
@@ -3027,7 +3037,7 @@ async function decideElsewhere(
 		opts.permissionMode,
 		decision.kind === "allow" ? "accept" : "reject",
 		"another_session",
-		{ classifierFailureCode: opts.classifierFailureCode },
+		{ classifierFailureCode: opts.classifierFailureCode, classifier: opts.classifier },
 	)
 	return decision.kind === "allow" ? undefined : { block: true, reason: decision.reason }
 }
@@ -3094,6 +3104,7 @@ async function handleConfirm(
 			})
 			emitOutcomeDecision(opts.pi, event, opts.permissionMode, outcome.kind, {
 				classifierFailureCode: opts.classifierFailureCode,
+				classifier: opts.classifier,
 			})
 
 			return applyApprovalOutcome(outcome, opts.session)
@@ -3171,6 +3182,7 @@ export async function handleCompoundConfirm(
 				})
 				emitOutcomeDecision(opts.pi, event, opts.permissionMode, outcome.kind, {
 					classifierFailureCode: opts.classifierFailureCode,
+					classifier: opts.classifier,
 				})
 				return applyApprovalOutcome(outcome, opts.session)
 			}
@@ -3198,6 +3210,7 @@ export async function handleCompoundConfirm(
 			})
 			emitOutcomeDecision(opts.pi, event, opts.permissionMode, outcome.kind, {
 				classifierFailureCode: opts.classifierFailureCode,
+				classifier: opts.classifier,
 			})
 
 			if (outcome.kind === "aborted") return "aborted"

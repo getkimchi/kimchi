@@ -8985,6 +8985,187 @@ describe("permissions:tool_decision emissions", () => {
 		])
 	})
 
+	describe("classifier facts survive the prompt a requires-confirmation verdict opened", () => {
+		const mediumHigh = ["medium", "high"] as const
+
+		function classifyOnce(riskScore: (typeof mediumHigh)[number]): void {
+			vi.mocked(classifyToolCall).mockResolvedValueOnce({
+				verdict: "requires-confirmation",
+				riskScore,
+				reason: "could mutate state",
+				ok: true,
+				usedModelId: "deepseek-v4-flash-0731",
+			})
+		}
+
+		it.each(mediumHigh)("keeps the facts when the user allows the %s-risk prompt", async (riskScore) => {
+			const harness = createPermissionsHarness(["bash"], { auto: true })
+			const decisions = collectDecisions(harness)
+			const ctx = {
+				...createClassifierContext(),
+				hasUI: true,
+				ui: { ...createMockContext([]).ui, select: vi.fn(async () => "Yes — just this call") },
+			} as unknown as ExtensionContext
+			await harness.fire("session_start", {}, ctx)
+
+			classifyOnce(riskScore)
+			expect(await harness.fire("tool_call", tcall("bash", { command: "make build" }, "tc-allow"), ctx)).toBeUndefined()
+
+			expect(decisions).toEqual([
+				expect.objectContaining({
+					toolCallId: "tc-allow",
+					decision: "accept",
+					sourceDetail: "allow_once",
+					permissionMode: "auto",
+					classifier: { verdict: "requires-confirmation", riskScore },
+				}),
+			])
+		})
+
+		it.each(mediumHigh)("keeps the facts when the user denies the %s-risk prompt", async (riskScore) => {
+			const harness = createPermissionsHarness(["bash"], { auto: true })
+			const decisions = collectDecisions(harness)
+			const ctx = {
+				...createClassifierContext(),
+				hasUI: true,
+				ui: {
+					...createMockContext([]).ui,
+					select: vi.fn(async () => "No — tell the assistant what to do differently"),
+				},
+			} as unknown as ExtensionContext
+			await harness.fire("session_start", {}, ctx)
+
+			classifyOnce(riskScore)
+			const blocked = await harness.fire("tool_call", tcall("bash", { command: "make deploy" }, "tc-deny"), ctx)
+			expect(blocked).toMatchObject({ block: true })
+
+			expect(decisions).toEqual([
+				expect.objectContaining({
+					toolCallId: "tc-deny",
+					decision: "reject",
+					sourceDetail: "deny",
+					permissionMode: "auto",
+					classifier: { verdict: "requires-confirmation", riskScore },
+				}),
+			])
+		})
+
+		it.each(mediumHigh)("keeps the facts when the %s-risk prompt is aborted", async (riskScore) => {
+			// The prompter withdraws its own prompt with a mode change, the
+			// designed abort path: the abort decision keeps the facts, and the
+			// re-evaluation under plan settles the call.
+			registerAcpPrompter(TEST_SESSION_ID, {
+				request: vi.fn(async () => {
+					setPermissionMode(TEST_SESSION_ID, { mode: "plan", source: "runtime", initiatedBy: "user" })
+					return { kind: "aborted" as const }
+				}),
+			})
+			try {
+				const harness = createPermissionsHarness(["bash"], { auto: true })
+				const decisions = collectDecisions(harness)
+				const ctx = { ...createClassifierContext(), mode: "rpc" } as ExtensionContext
+				await harness.fire("session_start", {}, ctx)
+
+				classifyOnce(riskScore)
+				await harness.fire("tool_call", tcall("bash", { command: "make deploy" }, "tc-abort"), ctx)
+
+				expect(decisions).toEqual([
+					expect.objectContaining({
+						toolCallId: "tc-abort",
+						decision: "reject",
+						sourceDetail: "abort",
+						permissionMode: "auto",
+						classifier: { verdict: "requires-confirmation", riskScore },
+					}),
+					expect.objectContaining({
+						toolCallId: "tc-abort",
+						decision: "reject",
+						sourceDetail: "plan_gate",
+						permissionMode: "plan",
+					}),
+				])
+			} finally {
+				unregisterAcpPrompter(TEST_SESSION_ID)
+			}
+		})
+
+		it("keeps the facts when another session settles the medium-risk prompt", async () => {
+			vi.mocked(isIdeConnected).mockReturnValue(false)
+			const harness = createPermissionsHarness(["bash"], { auto: true })
+			const decisions = collectDecisions(harness)
+			const ctx = { ...createClassifierContext(), hasUI: true } as unknown as ExtensionContext
+			await harness.fire("session_start", {}, ctx)
+			const release = registerRequesterHooks(TEST_SESSION_ID, {
+				routeQuestionnaire: () => ({ forAnotherSession: false }),
+				takeQuestionnaireRoute: () => undefined,
+				routeApproval: async () => ({ kind: "allow" }),
+			})
+			try {
+				classifyOnce("medium")
+				expect(
+					await harness.fire("tool_call", tcall("bash", { command: "make deploy" }, "tc-routed"), ctx),
+				).toBeUndefined()
+				expect((ctx.ui.select as ReturnType<typeof vi.fn>).mock.calls).toEqual([])
+				expect(decisions).toEqual([
+					expect.objectContaining({
+						toolCallId: "tc-routed",
+						decision: "accept",
+						sourceDetail: "another_session",
+						classifier: { verdict: "requires-confirmation", riskScore: "medium" },
+					}),
+				])
+			} finally {
+				release()
+			}
+		})
+
+		it("keeps a failed-classifier prompt on classifierFailureCode alone, without classifier facts", async () => {
+			const harness = createPermissionsHarness(["bash"], { auto: true })
+			const decisions = collectDecisions(harness)
+			const ctx = {
+				...createClassifierContext(),
+				hasUI: true,
+				ui: { ...createMockContext([]).ui, select: vi.fn(async () => "Yes — just this call") },
+			} as unknown as ExtensionContext
+			await harness.fire("session_start", {}, ctx)
+
+			vi.mocked(classifyToolCall).mockResolvedValueOnce({
+				verdict: "requires-confirmation",
+				ok: false,
+				reason: "classifier unavailable",
+				failureCode: "timeout",
+			})
+			expect(
+				await harness.fire("tool_call", tcall("bash", { command: "make build" }, "tc-failure"), ctx),
+			).toBeUndefined()
+
+			expect(decisions).toEqual([
+				expect.objectContaining({
+					toolCallId: "tc-failure",
+					decision: "accept",
+					sourceDetail: "allow_once",
+					classifierFailureCode: "timeout",
+				}),
+			])
+			expect((decisions[0] as { classifier?: unknown }).classifier).toBeUndefined()
+		})
+
+		it("does not add classifier facts to a prompt the classifier did not open", async () => {
+			const harness = createPermissionsHarness(["bash"])
+			const decisions = collectDecisions(harness)
+			const ctx = createMockContext(["Yes — just this call"])
+			await harness.fire("session_start", {}, ctx)
+			setPermissionMode(TEST_SESSION_ID, { mode: "default", source: "runtime", initiatedBy: "user" })
+
+			expect(await harness.fire("tool_call", tcall("bash", { command: "make build" }, "tc-plain"), ctx)).toBeUndefined()
+
+			expect(decisions).toEqual([
+				expect.objectContaining({ toolCallId: "tc-plain", decision: "accept", sourceDetail: "allow_once" }),
+			])
+			expect((decisions[0] as { classifier?: unknown }).classifier).toBeUndefined()
+		})
+	})
+
 	it("auto mode: a low-risk requires-confirmation answer runs when nobody can be asked", async () => {
 		const riskScore = "low" as const
 		const harness = createPermissionsHarness(["bash"], { auto: true })

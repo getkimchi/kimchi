@@ -46,10 +46,18 @@ bounded code only records why the classifier was unavailable (including any
 full-ladder or breaker outcome). No prompt text, command, file path, tool
 input, model reason, missing catalog refs, or provider error text is exported.
 
-A decision the classifier made without a prompt (`source_detail` `classifier`,
-`user_approval` or `classifier_no_ui`) carries `classifier_verdict` and
-`classifier_risk_score` on `claude_code.tool_decision`. An `accept` whose
-`classifier_verdict` is `requires-confirmation` ran because its score was low.
+A decision that follows a successful classification carries `classifier_verdict` on
+`claude_code.tool_decision`, plus `classifier_risk_score` when the classifier
+supplied a valid score: both the decisions the
+classifier made without a prompt (`source_detail` `classifier`, `user_approval` or
+`classifier_no_ui`) and the interactive prompt outcomes a `requires-confirmation`
+verdict opened (`allow_once`, `allow_remember`, `allow_remember_wildcard`, `deny`,
+`deny_with_feedback`, `denied_by_client`, `abort`, `another_session`) — so a
+medium-risk prompt the user allowed or rejected stays analyzable. An unprompted
+`accept` whose `classifier_verdict` is `requires-confirmation` ran because its
+score was low; a user-accepted prompt outcome may carry `medium` or `high`.
+Classifier-failure prompts never gain these attributes: they keep only
+`classifier_failure_code`, and facts are never inferred from prompt text.
 
 ## What happens on a failure
 
