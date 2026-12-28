@@ -76,6 +76,12 @@ import { openSideChatLog, persistableThread, type SideChatLog, type SideThread }
 /** Side panel width chosen by dragging the divider; kept for the process lifetime. */
 let sideWidth: number | undefined
 
+interface PendingSideSubmission {
+	text: string
+	/** Editor revision captured when this submission was restored for display. */
+	editorChangeId: number
+}
+
 interface ActiveSideChat {
 	record: SideChatRecord
 	panel: SideChatPanel
@@ -90,6 +96,10 @@ interface ActiveSideChat {
 	recorded: boolean
 	/** The in-flight `/wrap` draft, if any. */
 	wrapUp?: WrapUpRun
+	/** Queued submissions in user-message acknowledgment order. */
+	pendingSubmissions: PendingSideSubmission[]
+	/** Increments on every editor mutation; distinguishes submission-owned text from later edits. */
+	editorChangeId: number
 	/** User questions submitted into this side chat so far (incl. ones carried over by a reopen). */
 	userMessageCount: number
 	dispose: () => void
@@ -234,11 +244,16 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 	async function prompt(chat: ActiveSideChat, text: string): Promise<void> {
 		const side = await chat.ready
 		if (!side || active !== chat) return
-		if (side.session.isStreaming) {
+		const followUp = side.session.isStreaming
+		let submission: PendingSideSubmission | undefined
+		if (followUp) {
 			// Editor.submitValue clears before this callback, while a follow-up's
 			// user-message event arrives only after the active turn settles.
-			// Restore the submitted text until that event acknowledges it.
+			// Restore the submitted text and give that exact editor revision an
+			// identity; subsequent edits or submissions must not be cleared by it.
 			chat.panel.editor.setText(text)
+			submission = { text, editorChangeId: chat.editorChangeId }
+			chat.pendingSubmissions.push(submission)
 		} else if (chat.panel.editor.getText() === text) {
 			chat.panel.editor.setText("")
 		}
@@ -256,7 +271,7 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 			await side.session.prompt(text, {
 				expandPromptTemplates: false,
 				source: "extension",
-				...(side.session.isStreaming ? { streamingBehavior: "followUp" as const } : {}),
+				...(followUp ? { streamingBehavior: "followUp" as const } : {}),
 			})
 		} catch (error) {
 			// The failure happened after the fact was published, so the record
@@ -266,6 +281,10 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 			// journal) would then restart below an already-emitted index and a
 			// later submit would re-emit it.
 			chat.userMessageCount -= 1
+			if (submission) {
+				const index = chat.pendingSubmissions.indexOf(submission)
+				if (index >= 0) chat.pendingSubmissions.splice(index, 1)
+			}
 			chat.panel.addInfo(`Side chat error: ${error instanceof Error ? error.message : String(error)}`)
 		}
 	}
@@ -346,6 +365,15 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 			return
 		}
 		if (side?.session.isStreaming) {
+			const { steering, followUp } = side.session.clearQueue()
+			const editorShowsSubmission = chat.pendingSubmissions.some(
+				(submission) => submission.editorChangeId === chat.editorChangeId,
+			)
+			const currentText = panel.editor.getText()
+			const restored = [...steering, ...followUp]
+			if (!editorShowsSubmission && currentText.trim()) restored.push(currentText)
+			chat.pendingSubmissions = []
+			panel.editor.setText(restored.join("\n\n"))
 			void side.session.abort()
 			return
 		}
@@ -443,6 +471,9 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 			},
 			onPickHistory: (id) => chat && void pickHistory(chat, id),
 		})
+		panel.editor.onChange = () => {
+			if (chat) chat.editorChangeId += 1
+		}
 		const restoreBorder = applyFocusChrome(host.mainEditor(), theme, { label: "main" })
 		const removePaint = addCompositor((screen, frame, width) => panel.paint(screen, frame, width))
 		const removeWheel = addWheelInterceptor((x, y, delta) => panel.scrollAt(host.frame(), x, y, delta))
@@ -480,10 +511,16 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 				}
 				unsubscribe = side.session.subscribe((event) => {
 					panel.handleEvent(event)
-					if (event.type === "message_start" && event.message.role === "user") {
-						// Clear an acknowledged follow-up, but never a newer draft
-						// typed while it was waiting for the active turn to settle.
-						if (panel.editor.getText() === contentText(event.message.content)) panel.editor.setText("")
+					if (event.type === "message_start" && event.message.role === "user" && chat) {
+						const acknowledged = chat.pendingSubmissions[0]
+						if (acknowledged?.text === contentText(event.message.content)) {
+							chat.pendingSubmissions.shift()
+							if (acknowledged.editorChangeId === chat.editorChangeId) {
+								const latest = chat.pendingSubmissions.at(-1)
+								panel.editor.setText(latest?.text ?? "")
+								if (latest) latest.editorChangeId = chat.editorChangeId
+							}
+						}
 					}
 					if (event.type !== "agent_end") return
 					panel.setNotice("")
@@ -505,6 +542,8 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 			log: openSideChatLog(ctx.sessionManager, record.id),
 			persistedCount: owned ? thread.length : 0,
 			recorded: owned,
+			pendingSubmissions: [],
+			editorChangeId: 0,
 			// Seed the per-chat counter from the durable sources — the record's
 			// persisted question count and the saved thread; either can be
 			// ahead of the other after a crash (a submit that never reached the

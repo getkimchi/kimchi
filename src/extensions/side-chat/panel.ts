@@ -42,7 +42,8 @@ import { sideChatFocusHint } from "./shortcuts.js"
 export type SidePanelMode = "chat" | "wrapping" | "review"
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
-// Match TuiAltScreen's paging overlap so both panes move by the same amount.
+// Mirror PAGE_SCROLL_OVERLAP in pi-tui/dist/tui-alt-screen.js so both panes move by the same amount.
+// The co-located upstream-canary test fails when this value drifts on a pi-tui upgrade.
 const PAGE_SCROLL_OVERLAP = 4
 
 /** One themed line recomputed on every render. */
@@ -320,7 +321,7 @@ export class SideChatPanel {
 	handleKeyboard(data: string): boolean {
 		const pageUp = this.host.keybindings.matches(data, "tui.altScreen.pageUp")
 		const pageDown = this.host.keybindings.matches(data, "tui.altScreen.pageDown")
-		if ((!pageUp && !pageDown) || !this.isFocused) return false
+		if ((!pageUp && !pageDown) || !this.isFocused || this.editor.isShowingAutocomplete()) return false
 		if (!isKeyRelease(data)) {
 			const direction = pageUp ? -1 : 1
 			const page = direction * Math.max(1, this.scroll.viewportHeight - PAGE_SCROLL_OVERLAP)
