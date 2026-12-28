@@ -338,6 +338,7 @@ export const TEST_SUITE_ENV_VARS: string[] = [
 	"KIMCHI_E2E_TEST_SEAM",
 	// consumed by dependencies, referenced only from our tests
 	"PI_CODEMODE_MAX_WORKERS",
+	"PI_IMAGE_PROTOCOL",
 	"PI_MCP_ADAPTER_TEST_AUTH_STORE",
 	"PI_OFFLINE",
 	// oauth-rotation e2e unit-suite debug toggles (tests keep the events log /
