@@ -26,7 +26,7 @@
  },
  "session": {
   "instr": {
-   "limit": 23703077095,
+   "limit": 21273737175,
    "budget_note": "whole-session work; catches per-turn blowups"
   },
   "disk_w_mb": {
@@ -80,7 +80,7 @@
  },
  "ledger_work": {
   "instr": {
-   "limit": 6112464050,
+   "limit": 5094614304,
    "budget_note": "work to reconcile one batch of appended ledger receipts (per-pass re-reads)"
   },
   "read_mb": {
@@ -94,7 +94,7 @@
  },
  "idle": {
   "instr": {
-   "limit": 26167603808,
+   "limit": 22699877914,
    "budget_note": "idle background work over the window (v1.10 class)"
   },
   "read_mb": {
@@ -102,7 +102,7 @@
    "budget_note": "whole-tree per-pass re-reads of accumulated data"
   },
   "stuck_instr": {
-   "limit": 12437596300,
+   "limit": 10418465958,
    "budget_note": "background work with a stuck queue and no due retries (sleep-schedule class)"
   },
   "stuck_read_mb": {
