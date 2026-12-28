@@ -20,6 +20,8 @@ const unconfirmedWrite = "The factory server did not confirm the request. Refres
 
 const REQUEST_TIMEOUT_MS = 15_000
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+// A refusal is a short JSON status; a longer error body is not read to classify it.
+const MAX_REFUSAL_BYTES = 16 * 1024
 // A hundred summaries fill several screens in one small response. The API allows up to 1,000.
 const LIST_PAGE_LIMIT = 100
 export const apiKeyNotice = "API keys are read-only. Sign in with SSO to act on runs."
@@ -127,6 +129,29 @@ export interface Run {
 	ticket_attention?: AttentionInfo
 	pull_request?: PullRequestSummary
 	requests?: CoordinationRequest[]
+}
+
+/** Which runs the list shows: only the caller's own, or the whole organization. */
+export type Scope = "mine" | "everyone"
+
+/** The scope that is not shown. */
+export function otherScope(scope: Scope): Scope {
+	return scope === "mine" ? "everyone" : "mine"
+}
+
+/** One read of the run list: the runs, the cursor of older runs, and the scope's run count when the server sent it. */
+export interface RunPage {
+	runs: Run[]
+	nextCursor: string
+	total?: number
+}
+
+/** The server refuses a personal scope for a caller that is not a person. */
+export class NotAPersonError extends Error {
+	constructor() {
+		super("Sign in as a person to list your own work.")
+		this.name = "NotAPersonError"
+	}
 }
 
 interface Stop {
@@ -1009,6 +1034,29 @@ function extractFactorySources(definition: Record<string, unknown> | undefined):
 	return [...sources]
 }
 
+// The server answers a refused request with the gRPC code in the body.
+const invalidArgumentCode = 3
+
+/**
+ * Whether the server refused a personal (`mine=true`) request because the caller is not a person.
+ * The body is read here and nowhere else, so the caller cannot see the wording.
+ */
+async function refusedAsNotAPerson(response: Response, signal: AbortSignal): Promise<boolean> {
+	if (response.status !== 400) return false
+	let parsed: unknown
+	try {
+		const bounded = await boundedResponse(response, MAX_REFUSAL_BYTES, signal, "The refusal was too large to read.")
+		const raw = await bounded.text()
+		parsed = raw ? JSON.parse(raw) : undefined
+	} catch {
+		// A body that cannot be read is not a refusal; the caller sees the status.
+		void response.body?.cancel().catch(() => {})
+		return false
+	}
+	if (!parsed || typeof parsed !== "object") return false
+	return (parsed as { code?: unknown }).code === invalidArgumentCode
+}
+
 export function factoryClient(ctx: ExtensionContext) {
 	const orgCache = new Map<string, Promise<string>>()
 	const pipelineCache = new Map<string, string[]>()
@@ -1051,7 +1099,15 @@ export function factoryClient(ctx: ExtensionContext) {
 		return { baseUrl, orgId, apiKey, headers: gatewayAuthHeaders({ token, organizationId: stored.organizationId }) }
 	}
 
-	async function requestJson<T>(path: string, body?: Record<string, unknown>): Promise<{ data: T; readOnly: boolean }> {
+	/**
+	 * `personal` marks a first read of the caller's own runs: only such a request is refused
+	 * because the caller is not a person. `readRuns` is the one caller that sets it.
+	 */
+	async function requestJson<T>(
+		path: string,
+		body?: Record<string, unknown>,
+		personal = false,
+	): Promise<{ data: T; readOnly: boolean }> {
 		const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
 		const signal = ctx.signal ? AbortSignal.any([timeout, ctx.signal]) : timeout
 		const auth = await resolveAuth(signal, Boolean(body)).catch((error: unknown) => {
@@ -1079,6 +1135,8 @@ export function factoryClient(ctx: ExtensionContext) {
 			)
 		}
 		if (!response.ok) {
+			if (personal && (await refusedAsNotAPerson(response, signal))) throw new NotAPersonError()
+			// The body was not read, so it is released here.
 			void response.body?.cancel().catch(() => {})
 			throw new FactoryHttpError(response.status, httpErrorMessage(response.status, Boolean(body)))
 		}
@@ -1128,14 +1186,24 @@ export function factoryClient(ctx: ExtensionContext) {
 		}
 	}
 
-	async function listPage(sort: "status" | "update_time", cursor?: string) {
+	/**
+	 * Read the run list of a scope. An invalid-argument refusal of a Mine read without a cursor
+	 * says the caller is not a person; with a cursor it is the cursor that was refused.
+	 */
+	function readRuns<T>(params: URLSearchParams, scope: Scope) {
+		if (scope === "mine") params.set("mine", "true")
+		const personal = scope === "mine" && !params.has("page.cursor")
+		return requestJson<T>(`/factory-runs?${params}`, undefined, personal)
+	}
+
+	async function listPage(sort: "status" | "update_time", cursor: string | undefined, scope: Scope): Promise<RunPage> {
 		const params = new URLSearchParams({
 			"page.limit": String(LIST_PAGE_LIMIT),
 			"sort.field": sort,
 			"sort.order": sort === "status" ? "ASC" : "DESC",
 		})
 		if (cursor) params.set("page.cursor", cursor)
-		const { data } = await requestJson<{ items?: RawRun[]; nextPageCursor?: unknown }>(`/factory-runs?${params}`)
+		const { data } = await readRuns<{ items?: RawRun[]; nextPageCursor?: unknown; totalCount?: unknown }>(params, scope)
 		if (!data || typeof data !== "object") throw new Error("The factory server returned an unreadable result.")
 		const nextCursor = typeof data.nextPageCursor === "string" ? data.nextPageCursor : ""
 		if (nextCursor && nextCursor === cursor)
@@ -1150,7 +1218,8 @@ export function factoryClient(ctx: ExtensionContext) {
 							run?.ticketAttention?.action === "FACTORY_ATTENTION_ACTION_ANSWER",
 					)
 				: items
-		return { runs: rows.map(mapRun), nextCursor }
+		const total = optionalInt(data.totalCount)
+		return { runs: rows.map(mapRun), nextCursor, total }
 	}
 
 	async function optionalGet<T>(path: string): Promise<T | undefined> {
@@ -1164,10 +1233,10 @@ export function factoryClient(ctx: ExtensionContext) {
 	}
 
 	return {
-		list: async (previous?: { runs: Run[]; nextCursor: string }) => {
+		list: async (previous: RunPage | undefined, scope: Scope): Promise<RunPage> => {
 			const [retained, recent] = await Promise.all([
-				previous ?? listPage("status"),
-				listPage("update_time", previous?.nextCursor),
+				previous ?? listPage("status", undefined, scope),
+				listPage("update_time", previous?.nextCursor, scope),
 			])
 			const runs = new Map([...retained.runs, ...recent.runs].map((run) => [run.id, run]))
 			// Removing the UTC suffix keeps variable-length fractional seconds in chronological order.
@@ -1175,7 +1244,19 @@ export function factoryClient(ctx: ExtensionContext) {
 			const sorted = [...runs.values()].sort(
 				(a, b) => listPriority(a) - listPriority(b) || updated(b).localeCompare(updated(a)) || b.id.localeCompare(a.id),
 			)
-			return { runs: sorted, nextCursor: recent.nextCursor }
+			// The recent page counts every run of the scope; the waiting page counts only its own.
+			const total = recent.total ?? retained.total
+			return { runs: sorted, nextCursor: recent.nextCursor, total }
+		},
+
+		/** The number of runs in a scope. One row is enough to learn the total. */
+		count: async (scope: Scope): Promise<number | undefined> => {
+			const { data } = await readRuns<{ totalCount?: unknown } | null>(
+				new URLSearchParams({ "page.limit": "1" }),
+				scope,
+			)
+			// A JSON null body carries no count.
+			return data ? optionalInt(data.totalCount) : undefined
 		},
 
 		get: async (id: string): Promise<Detail> => {
