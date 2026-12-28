@@ -16,7 +16,7 @@ A gallery draws at most three images at once. Additional visible images are summ
 ## Mouse actions
 
 - **Click an image marker** to change its preview size as described above. Sent-image preview cells are clickable too. If the draft has no pending image or previews cannot display, a plain marker click falls through to normal editor behavior, including caret placement.
-- **Command-click** (`Cmd`-click where Command is the native modifier) opens the image in the default viewer instead of resizing its preview. For **draft markers**, this works even when previews are disabled or the terminal cannot display them. **Sent markers** have click areas only while their environment supports preview rendering. An unavailable image or a viewer-launch failure produces a warning notification.
+- **Command-click**, or **Ctrl-click** where Command is unavailable (for example on Linux), opens the image in the default viewer instead of resizing its preview. For **draft markers**, this works even when previews are disabled or the terminal cannot display them. **Sent markers** have click areas only while their environment supports preview rendering. An unavailable image or a viewer-launch failure produces a warning notification.
 
 ## Terminal support and the pi-tui patch
 

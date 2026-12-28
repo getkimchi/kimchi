@@ -21,7 +21,6 @@ const {
 	mockExecFile,
 	mockReadClipboardImage,
 	mockResolveImageContentById,
-	mockGetImageCacheDir,
 	mockGetImagesByIds,
 	mockRemoveSessionScope,
 	mockRestoreSessionImages,
@@ -42,7 +41,6 @@ const {
 	mockExecFile: vi.fn(),
 	mockReadClipboardImage: vi.fn(),
 	mockResolveImageContentById: vi.fn(),
-	mockGetImageCacheDir: vi.fn(),
 	mockGetImagesByIds: vi.fn(() => []),
 	mockRemoveSessionScope: vi.fn(),
 	mockRestoreSessionImages: vi.fn(() => 0),
@@ -81,7 +79,7 @@ vi.mock("../utils/image-open.js", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("../utils/image-open.js")>()
 	return {
 		...actual,
-		draftImagePath: (_cacheDir: string, id: number) => `/cache/draft-${id}.png`,
+		draftImagePath: (id: number) => `/tmp/kimchi-preview-test/draft-${id}.png`,
 		openImageInDefaultViewer: mockOpenImageInDefaultViewer,
 	}
 })
@@ -104,7 +102,6 @@ vi.mock("../utils/image-registry.js", () => ({
 	// scoping itself is covered by the registry's own unit tests.
 	addImage: (_sessionId: string, id: number, image: ImageContent) => mockAddImage(id, image),
 	clearSessionImages: mockClearSessionImages,
-	getImageCacheDir: mockGetImageCacheDir,
 	getImagesByIds: mockGetImagesByIds,
 	setImageCacheDir: (_sessionId: string, dir: string | null) => mockSetImageCacheDir(dir),
 	resolveImageContentById: mockResolveImageContentById,
@@ -270,7 +267,6 @@ describe("clipboard-image extension", () => {
 		mockPreviewTuiMode.value = "fullscreen"
 		mockReadUserImagePreviewMode.mockReset().mockReturnValue("on-click")
 		mockOpenImageInDefaultViewer.mockReset().mockResolvedValue(undefined)
-		mockGetImageCacheDir.mockReset().mockReturnValue("/cache")
 		// session_start clears clipboardHasImage before the indicator paint. A Darwin
 		// start/shutdown drops a stale proactive hint without reading the clipboard.
 		Object.defineProperty(process, "platform", { value: "darwin" })
@@ -1117,7 +1113,9 @@ describe("clipboard-image extension", () => {
 				expect(widget.render(80).find((line: string) => line.includes("\x1b_G"))).toContain("c=60")
 
 				markerClickHandler?.(1, true)
-				await vi.waitFor(() => expect(mockOpenImageInDefaultViewer).toHaveBeenCalledWith("/cache/draft-1.png"))
+				await vi.waitFor(() => {
+					expect(mockOpenImageInDefaultViewer).toHaveBeenCalledWith("/tmp/kimchi-preview-test/draft-1.png")
+				})
 			} finally {
 				setCapabilities(capabilities)
 			}
@@ -1154,7 +1152,9 @@ describe("clipboard-image extension", () => {
 
 				expect(markerClickHandler?.(1, false)).toBe(false)
 				expect(markerClickHandler?.(1, true)).toBe(true)
-				await vi.waitFor(() => expect(mockOpenImageInDefaultViewer).toHaveBeenLastCalledWith("/cache/draft-1.png"))
+				await vi.waitFor(() => {
+					expect(mockOpenImageInDefaultViewer).toHaveBeenLastCalledWith("/tmp/kimchi-preview-test/draft-1.png")
+				})
 			} finally {
 				setCapabilities(capabilities)
 			}

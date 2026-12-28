@@ -15,7 +15,7 @@ describe("draftImagePath", () => {
 		rmSync(cacheDir, { recursive: true, force: true })
 	})
 
-	it("replaces an existing file when the same draft id contains a different image", () => {
+	it("writes distinct draft copies to private OS temp directories outside the session cache", () => {
 		const first = { type: "image", data: Buffer.from("first image").toString("base64"), mimeType: "image/png" } as const
 		const second = {
 			type: "image",
@@ -23,10 +23,15 @@ describe("draftImagePath", () => {
 			mimeType: "image/png",
 		} as const
 
-		const firstPath = draftImagePath(cacheDir, 7, first)
-		const secondPath = draftImagePath(cacheDir, 7, second)
+		const firstPath = draftImagePath(7, first)
+		const secondPath = draftImagePath(7, second)
 
-		expect(secondPath).toBe(firstPath)
+		expect(firstPath).not.toBe(secondPath)
+		expect(firstPath.startsWith(cacheDir)).toBe(false)
+		expect(secondPath.startsWith(cacheDir)).toBe(false)
+		expect(firstPath.startsWith(tmpdir())).toBe(true)
+		expect(secondPath.startsWith(tmpdir())).toBe(true)
+		expect(readFileSync(firstPath, "utf8")).toBe("first image")
 		expect(readFileSync(secondPath, "utf8")).toBe("second image")
 	})
 })

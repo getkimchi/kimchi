@@ -1,6 +1,9 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { createContext } from "./__mocks__/context.js"
+import { createExtensionApi } from "./__mocks__/extension-api.js"
+import toolRenderingExtension from "./tool-rendering.js"
 import { __resetUserImagePreviewSettingsForTest, readUserImagePreviewMode } from "./user-image-preview-settings.js"
 import { maybeInjectUserImagePreviewSetting } from "./user-image-preview-settings-ui.js"
 
@@ -56,20 +59,23 @@ describe("user image preview settings row", () => {
 		expect(onChange).toHaveBeenCalledWith("collapse-work", "off")
 	})
 
-	it("does not overwrite malformed settings and restores the row to the value in effect", () => {
+	it("does not overwrite malformed settings and warns through the active TUI session", async () => {
 		const contents = "{ invalid json"
 		writeFileSync(join(agentDir, "settings.json"), contents)
+		const harness = createExtensionApi()
+		toolRenderingExtension(harness.api)
+		const ctx = createContext({ sessionManager: { getSessionId: () => "preview-settings-warning" } })
+		await harness.emit("session_start", { reason: "start" }, ctx)
 		const list = { items: [] as Array<{ currentValue?: string }>, onChange: vi.fn() }
 		maybeInjectUserImagePreviewSetting(list)
-		const error = vi.spyOn(console, "error").mockImplementation(() => {})
 		try {
 			list.onChange("user-image-previews", "on-click")
 
 			expect(list.items[0]?.currentValue).toBe("always")
 			expect(readFileSync(join(agentDir, "settings.json"), "utf8")).toBe(contents)
-			expect(error).toHaveBeenCalledOnce()
+			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Could not save preview mode"), "warning")
 		} finally {
-			error.mockRestore()
+			await harness.emit("session_shutdown", {}, ctx)
 		}
 	})
 })

@@ -2,7 +2,6 @@ import type { KeybindingsManager } from "@earendil-works/pi-coding-agent"
 import { CustomEditor, type Theme } from "@earendil-works/pi-coding-agent"
 import type { EditorTheme, TUI, TuiMouseEvent } from "@earendil-works/pi-tui"
 import { isKittyProtocolActive, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui"
-import { isNativeModifierPressed } from "@earendil-works/pi-tui/dist/native-modifiers.js"
 import { RST_FG } from "../ansi.js"
 import {
 	collectImageMarkerRegions,
@@ -11,6 +10,7 @@ import {
 	parseImageMarkers,
 	trailingImageMarker,
 } from "../utils/image-marker.js"
+import { shouldOpenImageInDefaultViewer } from "../utils/image-open.js"
 
 /** What the editor saw before it handled an Esc. */
 export interface AfterEscape {
@@ -155,7 +155,7 @@ export class PromptEditor extends CustomEditor {
 	override handleMouse(event: TuiMouseEvent) {
 		if (event.type === "click" && event.button === "left" && this.onImageMarkerClick) {
 			const region = imagePreviewRegionAt(collectImageMarkerRegions(this.render(event.width)), event.x, event.y)
-			if (region && this.onImageMarkerClick(region.id, isNativeModifierPressed("command"))) {
+			if (region && this.onImageMarkerClick(region.id, shouldOpenImageInDefaultViewer(event.ctrl))) {
 				return { handled: true }
 			}
 		}

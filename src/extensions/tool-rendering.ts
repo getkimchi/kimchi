@@ -43,7 +43,6 @@ import {
 	visibleWidth,
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui"
-import { isNativeModifierPressed } from "@earendil-works/pi-tui/dist/native-modifiers.js"
 import * as Diff from "diff"
 import type { BundledLanguage, BundledTheme } from "shiki"
 import type { TSchema } from "typebox"
@@ -52,7 +51,12 @@ import { formatDuration, formatWorkedDuration } from "../extensions/format.js"
 import { isDefaultToolEnabled, onThemeChange } from "../settings-watcher.js"
 import { lookupMcpCallLabel } from "../shared/mcp-call-lookup.js"
 import { collectImageMarkerRegions, type ImagePreviewHitRegion, imagePreviewRegionAt } from "../utils/image-marker.js"
-import { imageOpenFailureMessage, imageOpenUnavailableMessage, openImageInDefaultViewer } from "../utils/image-open.js"
+import {
+	imageOpenFailureMessage,
+	imageOpenUnavailableMessage,
+	openImageInDefaultViewer,
+	shouldOpenImageInDefaultViewer,
+} from "../utils/image-open.js"
 import { getImagesByIds, parseImageReferences, resolveImageContentById } from "../utils/image-registry.js"
 import { sanitizeTerminalDisplayText } from "../utils/terminal-text.js"
 import { readCodemodeContextReduction } from "./codemode/outcome.js"
@@ -73,6 +77,11 @@ import {
 	vaultForSession,
 } from "./pii-redaction/vault.js"
 import { getSideChatHost } from "./side-chat/harness.js"
+import {
+	clearUserImagePreviewNotifier,
+	notifyUserImagePreviewWarning,
+	setUserImagePreviewNotifier,
+} from "./user-image-preview-notifier.js"
 import {
 	cycleUserImagePreviewVisibility,
 	renderUserImagePreviewGallery,
@@ -649,7 +658,6 @@ const OSC133_MARKER_RE = /^(?:\x1b\]133;[ABC]\x07)+/
 
 /* Only the TUI owns these prototype components; ACP never renders them. */
 let userImagePreviewSessionId: string | undefined
-let userImagePreviewNotify: ((message: string) => void) | undefined
 
 function getUserImagePreviewRenderState() {
 	const settings = readUserImagePreviewDisplaySettings(renderSessionPi)
@@ -837,15 +845,15 @@ export function patchUserMessageRender(): void {
 			const state = userImagePreviewComponentState(this)
 			const region = imagePreviewRegionAt(state.regions, event.x, event.y)
 			if (region) {
-				if (isNativeModifierPressed("command")) {
+				if (shouldOpenImageInDefaultViewer(event.ctrl)) {
 					const entry = userImagePreviewSessionId
 						? getImagesByIds(userImagePreviewSessionId, [region.id])[0]
 						: undefined
 					if (!entry) {
-						userImagePreviewNotify?.(imageOpenUnavailableMessage(region.id))
+						notifyUserImagePreviewWarning(imageOpenUnavailableMessage(region.id))
 					} else {
 						void openImageInDefaultViewer(entry.path).catch((error) => {
-							userImagePreviewNotify?.(imageOpenFailureMessage(region.id, error))
+							notifyUserImagePreviewWarning(imageOpenFailureMessage(region.id, error))
 						})
 					}
 					return { handled: true }
@@ -5442,7 +5450,7 @@ export default function (pi: ExtensionAPI) {
 		claimRenderSession(pi, ctx.hasUI)
 		if (ctx.mode === "tui") {
 			userImagePreviewSessionId = ctx.sessionManager.getSessionId()
-			userImagePreviewNotify = (message) => ctx.ui.notify(message, "warning")
+			setUserImagePreviewNotifier((message) => ctx.ui.notify(message, "warning"))
 		}
 		registerOpenAiToolOverrides()
 		registerMcpToolOverrides()
@@ -5451,7 +5459,7 @@ export default function (pi: ExtensionAPI) {
 		releaseRenderSession(pi)
 		if (ctx.mode === "tui" && userImagePreviewSessionId === ctx.sessionManager.getSessionId()) {
 			userImagePreviewSessionId = undefined
-			userImagePreviewNotify = undefined
+			clearUserImagePreviewNotifier()
 		}
 	})
 	pi.on("before_agent_start", async () => {

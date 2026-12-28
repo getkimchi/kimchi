@@ -45,7 +45,10 @@ describe("PromptEditor", () => {
 			expect(editor.getCursor()).toEqual(baseline.getCursor())
 		})
 
-		it("distinguishes a native command click from ordinary preview toggles", () => {
+		it.each([
+			{ name: "native Command", nativeCommand: true, ctrl: false },
+			{ name: "Ctrl", nativeCommand: false, ctrl: true },
+		])("opens the default viewer on $name click rather than resizing", ({ nativeCommand, ctrl }) => {
 			const { editor } = makeEditor()
 			editor.handleInput("[Image #3]")
 			const calls: Array<{ id: number; openViewer: boolean }> = []
@@ -56,7 +59,7 @@ describe("PromptEditor", () => {
 			const lines = editor.render(80)
 			const y = lines.findIndex((line) => line.includes("[Image #3]"))
 			const x = stripAnsi(lines[y] ?? "").indexOf("[Image #3]")
-			mockNativeCommandPressed.mockReturnValue(true)
+			mockNativeCommandPressed.mockReturnValue(nativeCommand)
 
 			const result = editor.handleMouse({
 				type: "click",
@@ -69,7 +72,7 @@ describe("PromptEditor", () => {
 				height: lines.length,
 				shift: false,
 				alt: false,
-				ctrl: false,
+				ctrl,
 			})
 
 			expect(result).toMatchObject({ handled: true })

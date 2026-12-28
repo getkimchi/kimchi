@@ -19,7 +19,6 @@ import {
 import {
 	addImage,
 	clearSessionImages,
-	getImageCacheDir,
 	getImagesByIds,
 	removeSessionScope,
 	resolveImageContentById,
@@ -439,8 +438,7 @@ function openDraftImageInDefaultViewer(id: number): void {
 		try {
 			const pending = pendingImages.find((entry) => entry.inlineId === id)
 			const registeredPath = pending ? undefined : getImagesByIds(sessionIdOf(ctx), [id])[0]?.path
-			const cacheDir = getImageCacheDir(sessionIdOf(ctx))
-			const path = registeredPath ?? (pending && cacheDir ? draftImagePath(cacheDir, id, pending.image) : undefined)
+			const path = registeredPath ?? (pending ? draftImagePath(id, pending.image) : undefined)
 			if (!path) {
 				ctx?.ui.notify(imageOpenUnavailableMessage(id), "warning")
 				return

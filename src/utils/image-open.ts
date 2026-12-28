@@ -1,6 +1,8 @@
-import { writeFileSync } from "node:fs"
+import { mkdtempSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ImageContent } from "@earendil-works/pi-ai"
+import { isNativeModifierPressed } from "@earendil-works/pi-tui/dist/native-modifiers.js"
 import { openUrlInBrowser } from "./open-url-in-browser.js"
 
 const EXTENSIONS: Record<string, string> = {
@@ -11,8 +13,13 @@ const EXTENSIONS: Record<string, string> = {
 	"image/avif": ".avif",
 }
 
-export function draftImagePath(cacheDir: string, id: number, image: ImageContent): string {
-	const path = join(cacheDir, `draft-${id}${EXTENSIONS[image.mimeType] ?? ".bin"}`)
+export function shouldOpenImageInDefaultViewer(ctrlPressed: boolean): boolean {
+	return ctrlPressed || isNativeModifierPressed("command")
+}
+
+export function draftImagePath(id: number, image: ImageContent): string {
+	const directory = mkdtempSync(join(tmpdir(), "kimchi-image-preview-"))
+	const path = join(directory, `draft-${id}${EXTENSIONS[image.mimeType] ?? ".bin"}`)
 	writeFileSync(path, Buffer.from(image.data, "base64"))
 	return path
 }

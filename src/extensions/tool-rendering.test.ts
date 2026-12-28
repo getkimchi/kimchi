@@ -280,7 +280,7 @@ describe("user image previews", () => {
 		vi.unstubAllEnvs()
 	})
 
-	function clickAt(component: UserMessageComponent, x: number, y: number, width = 80) {
+	function clickAt(component: UserMessageComponent, x: number, y: number, width = 80, ctrl = false) {
 		const height = component.render(width).length
 		return component.handleMouse({
 			type: "click",
@@ -293,18 +293,18 @@ describe("user image previews", () => {
 			height,
 			shift: false,
 			alt: false,
-			ctrl: false,
+			ctrl,
 		})
 	}
 
-	function clickMarker(component: UserMessageComponent, marker = "[Image #1]", width = 80) {
+	function clickMarker(component: UserMessageComponent, marker = "[Image #1]", width = 80, ctrl = false) {
 		const lines = component.render(width)
 		const y = lines.findIndex((line) => line.includes(marker))
 		const plain = stripSgr(lines[y] ?? "")
 			.replaceAll(OSC133_A, "")
 			.replaceAll(OSC133_B, "")
 			.replaceAll(OSC133_C, "")
-		return clickAt(component, plain.indexOf(marker), y, width)
+		return clickAt(component, plain.indexOf(marker), y, width, ctrl)
 	}
 
 	it("shows sent previews only in fullscreen across live mode switches", () => {
@@ -405,12 +405,15 @@ describe("user image previews", () => {
 		}
 	})
 
-	it("opens a sent image with the default viewer on Cmd+Click without changing visibility", async () => {
+	it.each([
+		{ name: "native Command", nativeCommand: true, ctrl: false },
+		{ name: "Ctrl", nativeCommand: false, ctrl: true },
+	])("opens a sent image with the default viewer on $name click", async ({ nativeCommand, ctrl }) => {
 		const entry = addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
 		const component = new UserMessageComponent("[Image #1] inspect this")
-		mockCommandModifierPressed.mockReturnValue(true)
+		mockCommandModifierPressed.mockReturnValue(nativeCommand)
 
-		expect(clickMarker(component)).toMatchObject({ handled: true })
+		expect(clickMarker(component, "[Image #1]", 80, ctrl)).toMatchObject({ handled: true })
 		await vi.waitFor(() => expect(mockOpenImageInDefaultViewer).toHaveBeenCalledWith(entry.path))
 		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(false)
 

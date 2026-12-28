@@ -1,5 +1,6 @@
 import { SettingsSelectorComponent } from "@earendil-works/pi-coding-agent"
 import { type Component, Container } from "@earendil-works/pi-tui"
+import { notifyUserImagePreviewWarning } from "./user-image-preview-notifier.js"
 import {
 	isUserImagePreviewMode,
 	readUserImagePreviewMode,
@@ -46,7 +47,7 @@ export function maybeInjectUserImagePreviewSetting(list: unknown): boolean {
 		const item = items.find((entry) => entry.id === ITEM_ID)
 		if (!result.ok) {
 			if (item) item.currentValue = readUserImagePreviewMode()
-			console.error(`[image-preview] Could not save preview mode: ${result.error}`)
+			notifyUserImagePreviewWarning(`Could not save preview mode: ${result.error}`)
 			return
 		}
 		if (item) item.currentValue = newValue
