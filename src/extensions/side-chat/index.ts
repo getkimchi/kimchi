@@ -337,7 +337,7 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 		const { steering, followUp } = side.session.clearQueue()
 		const allQueued = [...steering, ...followUp]
 		if (allQueued.length > 0) {
-			const currentText = panel.editor.getExpandedText() ?? panel.editor.getText()
+			const currentText = panel.editor.getExpandedText()
 			const combined = [allQueued.join("\n\n"), currentText].filter((text) => text.trim()).join("\n\n")
 			panel.editor.setText(combined)
 		}

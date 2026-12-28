@@ -112,15 +112,12 @@ export class SideChatPanel {
 			label: "side chat",
 			focusedColor: () => (this.mode === "review" ? "success" : undefined),
 		})
-		this.editor.onSubmit = (text) => {
-			this.editor.setText("")
-			options.onSubmit(text, "steer")
-		}
+		this.editor.onSubmit = (text) => options.onSubmit(text, "steer")
 		this.editor.onEscape = () => options.onEscape()
 		this.editor.onExtensionShortcut = (data) => options.onShortcut(data)
 		this.editor.onAction("app.clear", () => this.editor.setText(""))
 		this.editor.onAction("app.message.followUp", () => {
-			const text = (this.editor.getExpandedText() ?? this.editor.getText()).trim()
+			const text = this.editor.getExpandedText().trim()
 			if (!text) return
 			this.editor.setText("")
 			options.onSubmit(text, "followUp")
@@ -411,15 +408,15 @@ export class SideChatPanel {
 	}
 
 	private renderStatus(): string {
-		if (this.notice) return ` ${this.theme.fg("muted", this.notice)}`
 		if (this.busy) {
 			const what = this.mode === "wrapping" ? "Drafting steering prompt…" : "Working…"
-			return ` ${this.theme.fg("accent", SPINNER[this.spinnerFrame] ?? "")} ${this.theme.fg("muted", what)}`
+			const notice = this.notice ? ` ${this.theme.fg("dim", this.notice)}` : ""
+			return ` ${this.theme.fg("accent", SPINNER[this.spinnerFrame] ?? "")} ${this.theme.fg("muted", what)}${notice}`
 		}
 		if (this.mode === "review") {
 			return ` ${this.theme.fg("success", "⤴ Steering prompt for main session")} ${this.theme.fg("dim", "— edit below")}`
 		}
-		return ""
+		return this.notice ? ` ${this.theme.fg("muted", this.notice)}` : ""
 	}
 
 	private renderHints(): string {

@@ -109,7 +109,7 @@ describe("SideChatPanel editor actions", () => {
 	it("clears typed submits and distinguishes Enter steering from Alt+Enter follow-up", () => {
 		const { host, panel, onSubmit } = setup()
 		panel.editor.setText("enter question")
-		panel.editor.onSubmit?.("enter question")
+		panel.editor.handleInput("\r")
 		expect(onSubmit).toHaveBeenLastCalledWith("enter question", "steer")
 		expect(panel.editor.getText()).toBe("")
 
@@ -153,7 +153,7 @@ describe("SideChatPanel queued messages", () => {
 		expect(render()).not.toEqual(expect.arrayContaining([expect.stringContaining("queued messages")]))
 	})
 
-	it("shows an empty-queue notice even while the side session is busy", () => {
+	it("keeps the working indicator and shows an empty-queue notice while busy", () => {
 		const { panel } = setup()
 		vi.spyOn(panel.editor, "render").mockReturnValue([])
 		panel.setWorking(true)
@@ -161,7 +161,7 @@ describe("SideChatPanel queued messages", () => {
 		panel.dispose()
 
 		const rendered = panel.root.render(60).map((line) => stripTerminalSequences(line).trim())
-		expect(rendered).toContain("No queued messages to restore")
+		expect(rendered.some((line) => /Working….*No queued messages to restore/.test(line))).toBe(true)
 	})
 })
 

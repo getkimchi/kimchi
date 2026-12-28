@@ -100,6 +100,8 @@ vi.mock("./panel.js", () => {
 		}
 		/** Drive the panel the way its editor actions would. */
 		submit(text: string, streamingBehavior: "steer" | "followUp" = "steer"): void {
+			this.editorText = ""
+			this.editorExpandedText = undefined
 			this.submitted.push(text)
 			this.options.onSubmit(text, streamingBehavior)
 		}

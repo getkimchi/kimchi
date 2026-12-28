@@ -107,6 +107,48 @@ test("side chat lists steering and follow-up queues above an empty editor", asyn
 	)
 })
 
+test("queued side inputs are delivered, answered, and removed from the pending display", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "side-chat-queue-delivery",
+			extraArgs: ["--plan=false"],
+			sessionTuiMode: "fullscreen",
+			responses: [
+				{
+					match: isSideRequest,
+					rawDeltas: [{ delta: { content: "Partial reply…" } }, { delta: { content: " finished" }, delayMs: 3_000 }],
+				},
+				{ match: isSideRequest, stream: ["Steering answer."] },
+				{ match: isSideRequest, stream: ["Follow-up answer."] },
+			],
+		},
+		async (fixture, trace) => {
+			terminal.submit("/btw First question")
+			await waitForText(terminal, "Partial reply…", { full: false })
+			terminal.submit("Deliver steering")
+			await waitForText(terminal, "Steering: Deliver steering", { full: false })
+			terminal.write("Deliver follow-up")
+			terminal.keyPress(Key.Enter, { alt: true })
+			await waitForText(terminal, "Follow-up: Deliver follow-up", { full: false })
+
+			await waitForText(terminal, "Steering answer.", { full: false })
+			await waitForText(terminal, "Follow-up answer.", { full: false })
+			await waitForTurnToSettle(fixture.fake.requests)
+			const wireText = JSON.stringify(fixture.fake.requests.filter(isSideRequest).map((request) => request.body))
+			expect(wireText).toContain("Deliver steering")
+			expect(wireText).toContain("Deliver follow-up")
+			const rendered = viewText(terminal)
+			expect(rendered).toContain("Steering answer.")
+			expect(rendered).toContain("Follow-up answer.")
+			expect(rendered).not.toContain("Steering:")
+			expect(rendered).not.toContain("Follow-up:")
+			expect(rendered).not.toContain("edit all queued messages")
+			trace.step("both queue types reached the side session and were answered, and their pending lines cleared")
+		},
+	)
+})
+
 test("Alt+Up restores every queued side message into the editor", async ({ terminal }) => {
 	await runKimchiSession(
 		terminal,
