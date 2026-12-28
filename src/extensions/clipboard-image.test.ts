@@ -81,6 +81,7 @@ import type {
 	SessionShutdownEvent,
 	SessionStartEvent,
 } from "@earendil-works/pi-coding-agent"
+import { makeBackspaceKeybindings, makeEditor } from "../components/__mocks__/editor.js"
 import { PNG_SIGNATURE, RIFF_SIGNATURE, WEBP_SIGNATURE } from "../utils/image-utils.js"
 import { createContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
@@ -202,16 +203,16 @@ describe("clipboard-image extension", () => {
 	// beforeAll and assert it in a dedicated test so failures are attributed.
 	let pasteHandler: (() => void) | undefined
 	let dropHandler: ((text: string, cwd: string) => boolean) | undefined
-	let markersEditedHandler: ((present: Set<number>, cause?: "atomic-marker-delete") => void) | undefined
-	function markersEdited(present: Set<number>, cause?: "atomic-marker-delete"): void {
+	let markersEditedHandler: ((present: Set<number>) => void) | undefined
+	function markersEdited(present: Set<number>): void {
 		if (!markersEditedHandler) throw new Error("markers-edited handler not registered")
-		markersEditedHandler(present, cause)
+		markersEditedHandler(present)
 	}
 	beforeAll(() => {
 		pasteHandler = mockSetPasteImageHandler.mock.calls[0]?.[0] as (() => void) | undefined
 		dropHandler = mockSetImageDropHandler.mock.calls[0]?.[0] as ((text: string, cwd: string) => boolean) | undefined
 		markersEditedHandler = mockSetImageMarkersEditedHandler.mock.calls[0]?.[0] as
-			| ((present: Set<number>, cause?: "atomic-marker-delete") => void)
+			| ((present: Set<number>) => void)
 			| undefined
 	})
 
@@ -2054,7 +2055,7 @@ describe("clipboard-image extension", () => {
 			expect(mockRemoveSessionScope).toHaveBeenCalledWith("test-session")
 		})
 
-		it("an atomic marker deletion restores the dropped path and suppresses its re-attach", async () => {
+		it("a real editor backspace detaches without restoring the dropped path", async () => {
 			const pi = makeMockPi()
 			clipboardImageExtension(pi)
 			const ctx = makeMockCtx()
@@ -2062,21 +2063,27 @@ describe("clipboard-image extension", () => {
 			const p = join(tmpDir, "cat.png")
 			writeFileSync(p, PNG_BYTES)
 			expect(drop(p)).toBe(true) // [Image #1]
+
+			const { editor } = makeEditor(makeBackspaceKeybindings())
+			editor.onImageMarkersEdited = markersEdited
+			editor.setText("fix [Image #1]")
 			mockInsertTextAtPromptCursor.mockClear()
+			mockInsertTextAtPromptCursor.mockImplementation((text: string) => editor.insertTextAtCursor(text))
 
-			// Deleting the marker gives the consumed path text back (undo still
-			// restores the marker itself via the editor's undo stack).
-			markersEdited(new Set(), "atomic-marker-delete")
-			expect(mockInsertTextAtPromptCursor).toHaveBeenCalledWith(p)
+			try {
+				editor.handleInput("\x7f")
+				expect(editor.getText()).toBe("fix ")
+				expect(mockInsertTextAtPromptCursor).not.toHaveBeenCalled()
+			} finally {
+				mockInsertTextAtPromptCursor.mockReset()
+			}
 
-			// The restored path must not re-attach via the typed-path extractor —
-			// the user deleted the image; the text is all they asked for.
 			await expect(
-				callInput(pi, ctx, { text: `why won't ${p} load?`, images: [], source: "interactive" }),
+				callInput(pi, ctx, { text: "no image now", images: [], source: "interactive" }),
 			).resolves.toBeUndefined()
 			expect(mockAddImage).not.toHaveBeenCalled()
 
-			// One-shot: referencing the same path in a later draft attaches normally.
+			// A path typed in a later draft is an explicit new attachment request.
 			const second = (await callInput(pi, ctx, {
 				text: `show ${p}`,
 				images: [],
@@ -2086,7 +2093,7 @@ describe("clipboard-image extension", () => {
 			expect(second.images).toHaveLength(1)
 		})
 
-		it("a non-atomic detach (bulk delete) does not restore path text", () => {
+		it("bulk marker detaches share the no-insertion reconcile path", () => {
 			const pi = makeMockPi()
 			clipboardImageExtension(pi)
 			startSession(pi, makeMockCtx())
@@ -2095,6 +2102,9 @@ describe("clipboard-image extension", () => {
 			expect(drop(p)).toBe(true)
 			mockInsertTextAtPromptCursor.mockClear()
 
+			// This guards against an unconditional restore. The real-editor
+			// backspace test above is the regression test for the removed
+			// atomic-only path insertion.
 			markersEdited(new Set())
 			expect(mockInsertTextAtPromptCursor).not.toHaveBeenCalled()
 		})
@@ -2168,23 +2178,23 @@ describe("clipboard-image extension", () => {
 			expect(result.text).toBe("[Image #3] hi")
 		})
 
-		it("a cancelled vision gate keeps the detach suppression armed for the retry", async () => {
+		it("a cancelled vision gate retries only the surviving marker", async () => {
 			const harness = startGateSession() // text-only model
 			const p1 = join(tmpDir, "a.png")
 			const p2 = join(tmpDir, "b.png")
 			writeFileSync(p1, PNG_BYTES)
 			writeFileSync(p2, PNG_BYTES)
 			drop(p1) // [Image #1]
-			markersEdited(new Set(), "atomic-marker-delete") // detach → path restored + suppressed
+			markersEdited(new Set()) // detach without restoring its path
 			drop(p2) // [Image #2], still pending
 
-			const text = `why won't ${p1} load? [Image #2]`
+			const text = "[Image #2]"
 			const first = callInput(harness.pi, harness.ctx, { text, images: [], source: "interactive" })
 			harness.resolveDialog(0, { kind: "cancel" })
 			await expect(first).resolves.toEqual({ action: "handled" })
 
-			// Retry the same draft: the suppression survived the cancel, so p1
-			// is still filtered out and only the live marker attaches.
+			// The detached drop stays parked across cancellation; only the live
+			// marker's image attaches when the unchanged draft is retried.
 			const retry = callInput(harness.pi, harness.ctx, { text, images: [], source: "interactive" })
 			harness.resolveDialog(1, { kind: "switch", model: SWITCH_TARGET })
 			const result = (await retry) as { action: string; images: ImageContent[] }

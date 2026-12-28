@@ -56,7 +56,7 @@ export class PromptEditor extends CustomEditor {
 	 * a vanished marker detaches its image (indicator updates immediately),
 	 * a fully restored marker (e.g. undo) re-arms it.
 	 */
-	onImageMarkersEdited?: (presentIds: Set<number>, cause?: "atomic-marker-delete") => void
+	onImageMarkersEdited?: (presentIds: Set<number>) => void
 	/**
 	 * Buffer for a bracketed paste whose opener arrived without its closer in
 	 * the same input chunk. We cannot defer this to upstream: upstream completes
@@ -64,8 +64,6 @@ export class PromptEditor extends CustomEditor {
 	 * onImagePathDrop — the dropped image's raw path would land in the draft.
 	 */
 	private pendingBracketedPaste: string | null = null
-	/** Set when the current dispatchInput consumed a marker atomically. */
-	private atomicMarkerDeleteRan = false
 
 	constructor(tui: TUI, editorTheme: EditorTheme, keybindings: KeybindingsManager, appTheme: Theme) {
 		super(tui, editorTheme, keybindings)
@@ -155,11 +153,10 @@ export class PromptEditor extends CustomEditor {
 		// Upstream's Esc may clear the text (leaving bash mode), so read it first.
 		const editorWasEmpty = isInterrupt && this.getText().trim() === ""
 		const markersBefore = this.imageMarkersPresent()
-		this.atomicMarkerDeleteRan = false
 		this.dispatchInput(data)
 		const markersAfter = this.imageMarkersPresent()
 		if (!setsEqual(markersBefore, markersAfter)) {
-			this.onImageMarkersEdited?.(markersAfter, this.atomicMarkerDeleteRan ? "atomic-marker-delete" : undefined)
+			this.onImageMarkersEdited?.(markersAfter)
 		}
 		// Upstream's own Esc handling has run first and unchanged.
 		if (isInterrupt) this.afterEscapeHandler?.({ editorWasEmpty })
@@ -269,7 +266,7 @@ export class PromptEditor extends CustomEditor {
 	 * cannot stop mid-marker; if the user's keybindings moved the char-delete
 	 * action off that sequence the interception bails out and upstream's plain
 	 * word-wise delete applies. Detaching the pending image flows through
-	 * onImageMarkersEdited with the "atomic-marker-delete" cause.
+	 * onImageMarkersEdited.
 	 */
 	private deleteImageMarker(deleteData: string, isWord: boolean, forward: boolean): boolean {
 		const { line, col } = this.getCursor()
@@ -281,7 +278,6 @@ export class PromptEditor extends CustomEditor {
 		const action = forward ? "tui.editor.deleteCharForward" : "tui.editor.deleteCharBackward"
 		const replay = isWord ? (this.kb.matches(charSeq, action) ? charSeq : null) : deleteData
 		if (replay === null) return false
-		this.atomicMarkerDeleteRan = true
 		this.withSingleUndoSnapshot(() => {
 			for (let i = 0; i < marker.length; i++) {
 				super.handleInput(replay)
