@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, test } from "@microsoft/tui-test"
-import { waitForText } from "./support/assertions.js"
+import { INPUT_TIMEOUT_MS, waitForText } from "./support/assertions.js"
 import type { FakeModel } from "./support/fake-openai-server.js"
 import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 
@@ -84,13 +84,19 @@ test("backspace after a dropped-image marker deletes it atomically and detaches 
 			},
 		},
 		async (fixture, trace) => {
-			terminal.write(`\x1b[200~${join(fixture.workDir, "cat.png")}\x1b[201~`)
+			const imagePath = join(fixture.workDir, "cat.png")
+			terminal.write(`\x1b[200~${imagePath}\x1b[201~`)
 			await waitForText(terminal, "[Image #1]")
 			trace.step("drop marker visible")
 
 			// One backspace removes the whole marker (and with it the attachment),
-			// not just the closing bracket.
+			// not just the closing bracket. It must not unwrap the consumed path.
 			terminal.write("\x7f")
+			await waitForText(terminal, (text) => !text.includes("[Image") && !text.includes("cat.png"), {
+				timeoutMs: INPUT_TIMEOUT_MS,
+				full: false,
+			})
+			trace.step("marker removed without restoring its path")
 			terminal.write("no image now")
 			terminal.submit("")
 			trace.step("backspaced the marker and submitted")
@@ -101,6 +107,7 @@ test("backspace after a dropped-image marker deletes it atomically and detaches 
 				.map((request) => JSON.stringify(request.body))
 			expect(chatBodies.some((body) => body.includes('"image_url"'))).toBe(false)
 			expect(chatBodies.some((body) => body.includes("[Image #1]"))).toBe(false)
+			expect(chatBodies.some((body) => body.includes(imagePath))).toBe(false)
 			expect(chatBodies.some((body) => body.includes("no image now"))).toBe(true)
 		},
 	)
@@ -124,11 +131,17 @@ test("alt+backspace after a dropped-image marker deletes it atomically and detac
 			},
 		},
 		async (fixture, trace) => {
-			terminal.write(`\x1b[200~${join(fixture.workDir, "cat.png")}\x1b[201~`)
+			const imagePath = join(fixture.workDir, "cat.png")
+			terminal.write(`\x1b[200~${imagePath}\x1b[201~`)
 			await waitForText(terminal, "[Image #1]")
 			trace.step("drop marker visible")
 
 			terminal.write("\x1b\x7f") // alt+backspace
+			await waitForText(terminal, (text) => !text.includes("[Image") && !text.includes("cat.png"), {
+				timeoutMs: INPUT_TIMEOUT_MS,
+				full: false,
+			})
+			trace.step("marker removed without restoring its path")
 			terminal.write("no image now")
 			terminal.submit("")
 			trace.step("alt+backspaced the marker and submitted")
@@ -139,6 +152,7 @@ test("alt+backspace after a dropped-image marker deletes it atomically and detac
 				.map((request) => JSON.stringify(request.body))
 			expect(chatBodies.some((body) => body.includes('"image_url"'))).toBe(false)
 			expect(chatBodies.some((body) => body.includes("[Image #1]"))).toBe(false)
+			expect(chatBodies.some((body) => body.includes(imagePath))).toBe(false)
 		},
 	)
 })

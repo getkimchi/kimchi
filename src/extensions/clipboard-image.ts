@@ -58,12 +58,6 @@ let sessionSeen = false
 // late insert would drop an `[Image #N]` marker into a cleared editor and
 // silently attach the image to the NEXT message.
 let pasteEpoch = 0
-// Paths restored into the draft by an atomic marker deletion. The typed-path
-// extractor must not re-attach them at the next submit — the user deleted
-// the marker; the restored path text is what they got back, not a new
-// attachment request. One-shot: consumed by the first submit that sees the
-// path; typing the same path again later attaches normally.
-let detachedPathSuppression = new Set<string>()
 
 /**
  * Registry scope for this context's session (ids are per-session). Falls
@@ -86,7 +80,6 @@ export function __resetClipboardImageForTest(): void {
 	sessionSeen = false
 	pendingImages = []
 	removedDrops = new Map()
-	detachedPathSuppression = new Set()
 	imageCounters.clear()
 	inlineIdHighWater = 0
 	currentCtx = null
@@ -229,28 +222,25 @@ function renumberCollidingPendingDrops(ctx: ExtensionContext, sessionId: string)
  * into `removedDrops` (the indicator follows the draft); a parked drop whose
  * marker is complete again re-arms into pending — unless a live pending drop
  * already owns that id (a re-typed marker is not an owner transfer).
- * Returns the entries detached by this call.
  */
-function reconcileInlineMarkers(present: Set<number>): PendingImage[] {
-	const detached: PendingImage[] = []
+function reconcileInlineMarkers(present: Set<number>): void {
+	let changed = false
 	for (let i = pendingImages.length - 1; i >= 0; i--) {
 		const p = pendingImages[i]
 		if (p && p.inlineId !== null && !present.has(p.inlineId)) {
 			pendingImages.splice(i, 1)
 			parkRemovedDrop(p as PendingImage & { inlineId: number })
-			detached.push(p)
+			changed = true
 		}
 	}
-	let rearmed = false
 	for (const [id, entry] of [...removedDrops]) {
 		if (present.has(id) && !pendingImages.some((p) => p.inlineId === id)) {
 			pendingImages.push(entry)
 			removedDrops.delete(id)
-			rearmed = true
+			changed = true
 		}
 	}
-	if (detached.length > 0 || rearmed) updateIndicator()
-	return detached
+	if (changed) updateIndicator()
 }
 
 setPasteImageHandler(() => {
@@ -276,7 +266,6 @@ setImageDropHandler((pastedText, cwd) => {
 	pendingImages.push({
 		image: { type: "image", data: base64, mimeType: match.image.mimeType },
 		inlineId: n,
-		sourcePath: match.resolvedPath,
 	})
 	updateIndicator()
 	insertTextAtPromptCursor(buildImageMarker(n))
@@ -287,22 +276,9 @@ setImageDropHandler((pastedText, cwd) => {
  * Marker-set sync: every edit that changes which `[Image #N]` markers are in
  * the draft (backspace, bulk delete, undo, kill-ring yank, plain typing) is
  * reported by the editor and reconciled live — see reconcileInlineMarkers.
- *
- * When the detach came from an atomic marker deletion, restore the drop's
- * original path text at the cursor: a dropped path is consumed into a
- * marker, and deleting the marker must not make that text unrecoverable
- * (undo still restores the marker itself). Bulk deletes (ctrl+u and friends)
- * do NOT restore — the user asked to clear the draft wholesale.
  */
-setImageMarkersEditedHandler((present, cause) => {
-	const detached = reconcileInlineMarkers(present)
-	if (cause !== "atomic-marker-delete") return
-	for (const entry of detached) {
-		if (entry.sourcePath) {
-			detachedPathSuppression.add(entry.sourcePath)
-			insertTextAtPromptCursor(entry.sourcePath)
-		}
-	}
+setImageMarkersEditedHandler((present) => {
+	reconcileInlineMarkers(present)
 })
 
 async function handlePaste(): Promise<void> {
@@ -433,7 +409,6 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 			if (sessionSeen && event.reason !== "reload" && event.reason !== "resume") {
 				pendingImages = []
 				removedDrops = new Map()
-				detachedPathSuppression = new Set()
 				imageCounters.delete(sessionId)
 				inlineIdHighWater = 0
 				pasteEpoch++
@@ -457,7 +432,6 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 				// wipes (see commit 36e7eb5e).
 				pendingImages = []
 				removedDrops = new Map()
-				detachedPathSuppression = new Set()
 				pasteEpoch++
 				clipboardHasImage = false
 				resetVisionGateState()
@@ -544,23 +518,7 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 		// Path images are appended after pasted/attached ones so existing
 		// marker numbering is unchanged.
 		const extractPaths = isInteractiveTui || modelSupportsImages(ctx.model)
-		let freshMatches = extractPaths ? extractTypedImagePaths(event.text, ctx.cwd) : []
-		// Filter out atomically-detached paths restored into the draft — but do
-		// NOT consume the suppression yet: only a TERMINAL outcome (accepted or
-		// gate-remove submit) consumes it, mirroring the gate's own
-		// getPathSuppression/consumePathSuppression arming discipline. A
-		// cancelled gate retry must find it still armed.
-		const restoreSuppressed = new Set<string>()
-		if (isInteractiveTui && detachedPathSuppression.size > 0) {
-			freshMatches = freshMatches.filter((m) => {
-				if (!detachedPathSuppression.has(m.resolvedPath)) return true
-				restoreSuppressed.add(m.resolvedPath)
-				return false
-			})
-		}
-		const consumeRestoreSuppression = (): void => {
-			for (const path of restoreSuppressed) detachedPathSuppression.delete(path)
-		}
+		const freshMatches = extractPaths ? extractTypedImagePaths(event.text, ctx.cwd) : []
 		const pathMatches: PathAttachment[] = (
 			suppressedPaths ? freshMatches.filter((m) => !suppressedPaths.has(m.resolvedPath)) : freshMatches
 		).map((match) => ({
@@ -658,7 +616,6 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 				removedDrops = new Map()
 			}
 			if (suppressedPaths) consumePathSuppression(event.text, gateGeneration)
-			consumeRestoreSuppression()
 			return
 		}
 
@@ -667,7 +624,6 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 			if (outcome.kind === "handled") return { action: "handled" as const }
 			if (outcome.kind === "remove") {
 				if (suppressedPaths) consumePathSuppression(event.text, gateGeneration)
-				consumeRestoreSuppression()
 				// Original trimmed text, no images, no registry or counter mutation.
 				// Inline `[Image #N]` markers for the removed PENDING images are
 				// stripped — they reference attachments that are gone. Markers
@@ -681,7 +637,6 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 			// proceed: checked switch succeeded — submit on the new model below.
 		}
 		if (suppressedPaths) consumePathSuppression(event.text, gateGeneration)
-		consumeRestoreSuppression()
 
 		// Accepted submission: commit markers/registry/counter from the merged
 		// record, transferring retained attachments into the transform exactly

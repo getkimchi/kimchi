@@ -274,19 +274,6 @@ describe("PromptEditor", () => {
 			expect(edits).toEqual([new Set()])
 		})
 
-		it("reports atomic-marker-delete as the cause when a marker is deleted, and no cause otherwise", () => {
-			const { editor } = makeEditor(makeBackspaceKeybindings())
-			const causes: (string | undefined)[] = []
-			editor.onImageMarkersEdited = (_ids, cause) => causes.push(cause)
-			editor.setText("fix [Image #1]")
-			editor.handleInput("\x7f") // atomic marker delete
-			editor.setText("fix ")
-			editor.handleInput("\x1b") // harmless non-edit (no marker change expected)
-			editor.setText("fix [Image #2]") // marker appears via setText — not an atomic delete
-			editor.handleInput("x") // plain typing changes nothing marker-wise
-			expect(causes).toEqual(["atomic-marker-delete"])
-		})
-
 		it("ordinary backspace is unaffected when there is no trailing marker", () => {
 			const { editor } = makeEditor(makeBackspaceKeybindings())
 			const edits = watchEdits(editor)
