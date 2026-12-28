@@ -30,6 +30,7 @@ export const BUNDLED_SKILL_NAMES: ReadonlySet<string> = new Set([
 	"create-skill",
 	"dap-debugging",
 	"docx",
+	"factories",
 	"improve",
 	"kimchi-tmux",
 	"open-pr",
