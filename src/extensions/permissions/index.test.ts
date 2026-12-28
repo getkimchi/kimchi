@@ -74,7 +74,9 @@ import { createWorkAttributionExtension, getWorkId, setWorkId } from "../work-at
 import { classifyToolCall } from "./classifier.js"
 import { resetClassifierBreakerForTests } from "./classifier-breaker.js"
 import {
-	CLASSIFIER_NOT_CONFIGURED_BLOCK_REASON,
+	CLASSIFIER_NO_MODEL_BLOCK_REASON,
+	CLASSIFIER_NO_MODEL_PROMPT_SUBTITLE,
+	CLASSIFIER_NO_MODEL_SUBAGENT_PROMPT_SUBTITLE,
 	CLASSIFIER_UNAVAILABLE_BLOCK_REASON,
 	CLASSIFIER_UNAVAILABLE_PROMPT_SUBTITLE,
 	CLASSIFIER_UNAVAILABLE_SUBAGENT_PROMPT_SUBTITLE,
@@ -1071,7 +1073,7 @@ describe("classifier health reporting", () => {
 		expect(result).toMatchObject({ block: true })
 		expect(result).toHaveProperty(
 			"reason",
-			CLASSIFIER_NOT_CONFIGURED_BLOCK_REASON + classifierBlockReasonCodeTail("no_candidates"),
+			CLASSIFIER_NO_MODEL_BLOCK_REASON + classifierBlockReasonCodeTail("no_candidates"),
 		)
 		expect(emissions).toHaveBeenCalledTimes(1)
 		expect(ctx.ui.notify).not.toHaveBeenCalled()
@@ -1088,7 +1090,7 @@ describe("classifier health reporting", () => {
 		errorSpy.mockRestore()
 	})
 
-	it("asks with fixed outage copy when the classifier failed and a prompt exists", async () => {
+	it("asks with fixed copy when the classifier failed and a prompt exists", async () => {
 		const subtitles: Array<string | undefined> = []
 		registerAcpPrompter(TEST_SESSION_ID, {
 			request: async (req) => {
@@ -1103,7 +1105,7 @@ describe("classifier health reporting", () => {
 		await harness.fire("session_start", {}, ctx)
 		vi.mocked(classifyToolCall).mockResolvedValueOnce(unavailable)
 		expect(await harness.fire("tool_call", event, ctx)).toBeUndefined()
-		expect(subtitles).toEqual([CLASSIFIER_UNAVAILABLE_PROMPT_SUBTITLE])
+		expect(subtitles).toEqual([CLASSIFIER_NO_MODEL_PROMPT_SUBTITLE])
 		expect(decisions).toHaveBeenCalledWith(
 			expect.objectContaining({ sourceDetail: "allow_once", classifierFailureCode: "no_candidates" }),
 		)
@@ -1142,6 +1144,76 @@ describe("classifier health reporting", () => {
 		await harness.fire("tool_call", event, ctx)
 
 		expect(ctx.ui.notify).not.toHaveBeenCalled()
+	})
+
+	it("shows one notice and the no-model line in each TUI prompt over two calls", async () => {
+		const harness = createPermissionsHarness(["bash"], { auto: true })
+		const ctx = { ...createClassifierContext(), mode: "tui", hasUI: true } as unknown as ExtensionContext
+		await harness.fire("session_start", {}, ctx)
+		vi.mocked(ctx.ui.notify).mockClear()
+		for (let i = 0; i < 2; i++) {
+			vi.mocked(classifyToolCall).mockResolvedValueOnce(unavailable)
+			await harness.fire("tool_call", event, ctx)
+		}
+
+		expect(ctx.ui.notify).toHaveBeenCalledExactlyOnceWith(
+			expect.stringContaining("Auto mode cannot check tool calls."),
+			"warning",
+		)
+		const titles = vi.mocked(ctx.ui.select).mock.calls.map((call) => call[0])
+		expect(titles).toHaveLength(2)
+		for (const title of titles) expect(title).toContain(CLASSIFIER_NO_MODEL_PROMPT_SUBTITLE)
+	})
+
+	it("keeps the outage line in the prompt after a timeout", async () => {
+		const harness = createPermissionsHarness(["bash"], { auto: true })
+		const ctx = { ...createClassifierContext(), mode: "tui", hasUI: true } as unknown as ExtensionContext
+		await harness.fire("session_start", {}, ctx)
+		vi.mocked(classifyToolCall).mockResolvedValueOnce({ ...unavailable, failureCode: "timeout" })
+		await harness.fire("tool_call", event, ctx)
+
+		const title = vi.mocked(ctx.ui.select).mock.calls[0]?.[0]
+		expect(title).toContain(CLASSIFIER_UNAVAILABLE_PROMPT_SUBTITLE)
+		expect(title).not.toContain(CLASSIFIER_NO_MODEL_PROMPT_SUBTITLE)
+	})
+
+	it("still shows the no-model notice after an outage warning in the same ACP session", async () => {
+		registerAcpPrompter(TEST_SESSION_ID, { request: async () => ({ kind: "allow-once" }) })
+		const harness = createPermissionsHarness(["bash"], { auto: true })
+		const ctx = { ...createClassifierContext(), mode: "rpc", hasUI: true } as unknown as ExtensionContext
+		await harness.fire("session_start", {}, ctx)
+		vi.mocked(ctx.ui.notify).mockClear()
+		// Not a timeout: that would open the breaker and hide the second failure.
+		for (const failureCode of ["invalid_output", "no_candidates"] as const) {
+			vi.mocked(classifyToolCall).mockResolvedValueOnce({ ...unavailable, failureCode })
+			await harness.fire("tool_call", event, ctx)
+		}
+
+		const messages = vi.mocked(ctx.ui.notify).mock.calls.map((call) => call[0])
+		expect(messages).toEqual([
+			expect.stringContaining("Permissions classifier unavailable."),
+			expect.stringContaining("Auto mode cannot check tool calls."),
+		])
+	})
+
+	it("blocks a headless call with the no-model notice and reason", async () => {
+		const harness = createPermissionsHarness(["bash"], { auto: true })
+		const ctx = createClassifierContext()
+		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+		try {
+			await harness.fire("session_start", {}, ctx)
+			vi.mocked(classifyToolCall).mockResolvedValueOnce(unavailable)
+			const result = await harness.fire("tool_call", event, ctx)
+
+			expect(result).toEqual({ block: true, reason: `${CLASSIFIER_NO_MODEL_BLOCK_REASON} (code=no_candidates)` })
+			const notices = errorSpy.mock.calls.filter((call) =>
+				String(call[0]).includes("bash was blocked. Auto mode has no model to check it."),
+			)
+			expect(notices).toHaveLength(1)
+			expect(JSON.stringify([result, errorSpy.mock.calls])).not.toContain("SENTINEL_SECRET")
+		} finally {
+			errorSpy.mockRestore()
+		}
 	})
 
 	it("points a blocked subagent's model at the main agent", async () => {
@@ -1484,7 +1556,7 @@ describe("classifier outage escalation to the parent session", () => {
 			const result = await runAsAgentWorker(() => worker.fire("tool_call", event, workerCtx))
 			expect(result).toBeUndefined()
 			expect(seen).toHaveLength(1)
-			expect(seen[0]?.subtitle).toBe(CLASSIFIER_UNAVAILABLE_SUBAGENT_PROMPT_SUBTITLE)
+			expect(seen[0]?.subtitle).toBe(CLASSIFIER_NO_MODEL_SUBAGENT_PROMPT_SUBTITLE)
 			expect(seen[0]?.choices[0]?.kind).toBe("allow-once")
 			expect(seen[0]?.choices.at(-1)?.kind).toBe("deny")
 			expect(seen[0]?.origin).toEqual({
@@ -1502,6 +1574,27 @@ describe("classifier outage escalation to the parent session", () => {
 			expect(
 				vi.mocked(parentCtx.ui.notify).mock.calls.filter((call) => String(call[0]).includes("was blocked")),
 			).toHaveLength(0)
+		} finally {
+			unregisterAcpPrompter(TEST_SESSION_ID)
+		}
+	})
+
+	it.each([
+		["the no-model line for a subagent's call", "no_candidates", CLASSIFIER_NO_MODEL_SUBAGENT_PROMPT_SUBTITLE],
+		["the outage line when a subagent's check times out", "timeout", CLASSIFIER_UNAVAILABLE_SUBAGENT_PROMPT_SUBTITLE],
+	] as const)("asks the main session with %s", async (_name, failureCode, line) => {
+		const { worker, workerCtx } = await setupEscalation()
+		const subtitles: Array<string | undefined> = []
+		registerAcpPrompter(TEST_SESSION_ID, {
+			request: async (req) => {
+				subtitles.push(req.subtitle)
+				return { kind: "allow-once" }
+			},
+		})
+		try {
+			vi.mocked(classifyToolCall).mockResolvedValueOnce({ ...failed, failureCode })
+			expect(await runAsAgentWorker(() => worker.fire("tool_call", event, workerCtx))).toBeUndefined()
+			expect(subtitles).toEqual([line])
 		} finally {
 			unregisterAcpPrompter(TEST_SESSION_ID)
 		}
@@ -1593,10 +1686,7 @@ describe("classifier outage escalation to the parent session", () => {
 			const parentResult = await parentHarness.fire("tool_call", event, parentCtx)
 			expect(parentResult).toBeUndefined()
 			expect(vi.mocked(classifyToolCall)).toHaveBeenCalledTimes(2)
-			expect(subtitles).toEqual([
-				CLASSIFIER_UNAVAILABLE_SUBAGENT_PROMPT_SUBTITLE,
-				CLASSIFIER_UNAVAILABLE_PROMPT_SUBTITLE,
-			])
+			expect(subtitles).toEqual([CLASSIFIER_NO_MODEL_SUBAGENT_PROMPT_SUBTITLE, CLASSIFIER_NO_MODEL_PROMPT_SUBTITLE])
 		} finally {
 			unregisterAcpPrompter(TEST_SESSION_ID)
 		}

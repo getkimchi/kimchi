@@ -17,6 +17,7 @@ import { SAFETY_LIMIT_REASON, USER_STOP_REASON } from "../../bash-background/pro
 import { throwIfTerminal } from "../../bash-background/terminal-status.js"
 import {
 	CLASSIFIER_INVALID_OUTPUT_BLOCK_REASON,
+	CLASSIFIER_NO_MODEL_BLOCK_REASON,
 	CLASSIFIER_NOT_CONFIGURED_BLOCK_REASON,
 	CLASSIFIER_SUBAGENT_GUIDANCE,
 	CLASSIFIER_UNAVAILABLE_BLOCK_REASON,
@@ -438,6 +439,18 @@ describe("classifyToolError — classifier outage fixed reasons", () => {
 		)
 		expect(invalid.kind).toBe("blocked")
 		expect(invalid.attrs?.failure_code).toBe("invalid_output")
+	})
+
+	it.each([
+		"",
+		CLASSIFIER_SUBAGENT_GUIDANCE,
+	])("keeps a missing-model block in the blocked bucket (guidance: %j)", (guidance) => {
+		const c = classifyToolError(
+			"bash",
+			CLASSIFIER_NO_MODEL_BLOCK_REASON + guidance + classifierBlockReasonCodeTail("no_candidates"),
+		)
+		expect(c.kind).toBe("blocked")
+		expect(c.attrs?.failure_code).toBe("no_candidates")
 	})
 
 	it("does not absorb unknown text appended to a known base", () => {

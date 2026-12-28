@@ -16,6 +16,9 @@
  *   - Both the main model and the classifier hit the same fake server; the
  *     main queue order is turn 1 (with the write tool call) → classifier
  *     errors (matched) → turn 2 follow-up.
+ *
+ * The last two tests cover a catalog without a hosted classifier model: one
+ * with a customer-hosted model, and one with no supported model at all.
  */
 
 import { expect, test } from "@microsoft/tui-test"
@@ -41,6 +44,8 @@ const CLASSIFIER_MODEL = {
 
 const ALLOW_PROMPT = "Allow the assistant to run this?"
 const OUTAGE_SUBTITLE = "your confirmation is needed for this call"
+const NO_MODEL_NOTICE = "Auto mode cannot check tool calls."
+const NO_MODEL_SUBTITLE = "Auto mode has no model to check this call"
 const CLASSIFIER_ERROR = "upstream unavailable"
 
 /** Only the classifier's requests carry this system prompt opening. */
@@ -108,6 +113,74 @@ test("classifier outage shows a labelled confirmation prompt without provider di
 			trace.step(`classifier made ${classifierRequests.length} failing request(s)`)
 
 			// Approving lets the call through and the session continues.
+			terminal.submit("")
+			await waitForText(terminal, "File written successfully.", { timeoutMs: STREAM_TIMEOUT_MS })
+			trace.step("follow-up stream after approval")
+		},
+	)
+})
+
+test("auto mode runs a safe write without a prompt when only custom/ergo-1.0 exists", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "permission-classifier-custom-model",
+			providerId: "kimchi-dev",
+			extraArgs: ["--auto"],
+			// Startup turns the "custom" row into the kimchi-dev/custom provider.
+			models: [MAIN_MODEL, { ...CLASSIFIER_MODEL, slug: "ergo-1.0", displayName: "Ergo 1.0", provider: "custom" }],
+			responses: [
+				{ stream: ["I'll create the file."], toolCalls: [{ function: { name: "write", arguments: WRITE_ARGS } }] },
+				{
+					match: (request) => isClassifierRequest(request.body),
+					stream: ['{"verdict":"safe","reason":"Routine file write","riskScore":"low"}'],
+				},
+				{ stream: ["File written successfully."] },
+			],
+		},
+		async (fixture, trace) => {
+			terminal.submit("Write a file called output.txt")
+			await waitForText(terminal, "File written successfully.", { timeoutMs: STREAM_TIMEOUT_MS })
+			trace.step("write ran and the session continued")
+
+			const fullBuffer = terminal
+				.getBuffer()
+				.map((row: string[]) => row.join(""))
+				.join("\n")
+			expect(fullBuffer).not.toContain(ALLOW_PROMPT)
+			expect(fullBuffer).not.toContain(NO_MODEL_NOTICE)
+			trace.step("no prompt and no notice")
+
+			const classifierRequests = fixture.fake.requests.filter((req) => isClassifierRequest(req.body))
+			expect(classifierRequests.length).toBe(1)
+			expect(classifierRequests[0]?.headers["x-provider-type"]).toBe("custom")
+			trace.step("the custom provider answered the check")
+		},
+	)
+})
+
+test("auto mode shows the notice and the prompt line when no supported model exists", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "permission-classifier-no-model",
+			providerId: "kimchi-dev",
+			extraArgs: ["--auto"],
+			models: [MAIN_MODEL],
+			responses: [
+				{ stream: ["I'll create the file."], toolCalls: [{ function: { name: "write", arguments: WRITE_ARGS } }] },
+				{ stream: ["File written successfully."] },
+			],
+		},
+		async (fixture, trace) => {
+			terminal.submit("Write a file called output.txt")
+			await waitForText(terminal, ALLOW_PROMPT, { timeoutMs: STREAM_TIMEOUT_MS })
+			await waitForText(terminal, NO_MODEL_NOTICE, { timeoutMs: INPUT_TIMEOUT_MS })
+			await waitForText(terminal, NO_MODEL_SUBTITLE, { timeoutMs: INPUT_TIMEOUT_MS })
+			trace.step("notice and prompt line visible")
+
+			expect(fixture.fake.requests.filter((req) => isClassifierRequest(req.body)).length).toBe(0)
+
 			terminal.submit("")
 			await waitForText(terminal, "File written successfully.", { timeoutMs: STREAM_TIMEOUT_MS })
 			trace.step("follow-up stream after approval")

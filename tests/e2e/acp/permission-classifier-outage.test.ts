@@ -115,3 +115,43 @@ describe("ACP integration — classifier outage", () => {
 		}
 	})
 })
+
+describe("ACP integration — no supported classifier model", () => {
+	let fixture: AcpFixture
+
+	beforeEach(async () => {
+		const write = (path: string) => ({
+			stream: ["I'll create the file."],
+			toolCalls: [{ function: { name: "write", arguments: JSON.stringify({ path, content: "hello world" }) } }],
+		})
+		fixture = await startAcpFixture({
+			artifactName: "permission-classifier-no-model",
+			providerId: "kimchi-dev",
+			defaultProvider: "kimchi-dev",
+			defaultModel: "basic",
+			models: [MAIN_MODEL],
+			extraArgs: ["--auto"],
+			clientCapabilities: FULL_CAPABILITIES,
+			clientMeta: { "kimchi.dev": { pi_notify: true } },
+			responses: [write("one.txt"), write("two.txt"), { stream: ["Files written successfully."] }],
+		})
+	}, STARTUP_TIMEOUT_MS)
+
+	afterEach(async () => {
+		await fixture.stop()
+	})
+
+	it("sends the no-model notice once and a permission request for each call", async () => {
+		const sessionId = await newSession(fixture, fixture.workDir)
+		const t = await prompt(fixture, sessionId, "Create one.txt and two.txt")
+		expect(t.stopReason).toBe("end_turn")
+		expect(fixture.client.permissionRequests).toHaveLength(2)
+
+		const notices = fixture.client.extNotifications
+			.filter((n) => n.method === "_kimchi.dev/pi_notify")
+			.map((n) => (n.params as { message?: string }).message ?? "")
+			.filter((message) => message.includes("Auto mode cannot check tool calls."))
+		expect(notices).toHaveLength(1)
+		expect(notices[0]).toContain("minimax-m3.1-flash, ergo-1.0, glm-5.3-flash")
+	})
+})

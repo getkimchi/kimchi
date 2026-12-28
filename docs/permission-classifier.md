@@ -21,8 +21,17 @@ It tries three models in order (8 s per attempt, 25 s for the whole ladder by
 default). It has no "deny" verdict: it can only let a call run or hand it to a
 human.
 
+The models are found by exact id, in this order: `minimax-m3.1-flash`,
+`ergo-1.0`, `glm-5.3-flash`. The models hosted by Kimchi (provider
+`kimchi-dev`) are used first. Only when none of them is in the catalog, the same
+ids are searched under the other Kimchi providers, for example
+`kimchi-dev/custom` or `kimchi-dev/bedrock`. Each id is used at most once: the
+first match in catalog order. The user's own providers, `kimchi-dev/openai-codex`
+and `kimchi-experimental` are never used. Customers choose the names of `custom`
+models, and Kimchi does not verify which model runs behind such a name.
+
 When the first model does not answer and a later one does, or when one of the
-three models is missing from the catalog, the call is classified as usual and
+three hosted models is missing from the catalog, the call is classified as usual and
 nothing is shown to the user. The `permissions:classifier_degraded` event is
 still emitted for such a call.
 
@@ -70,7 +79,21 @@ cannot turn `auto` mode into unrestricted running.
   headless runs. A subagent with an interactive parent uses the escalation route
   below before this fallback is reached.
 
-All of this wording is fixed. Provider error text never reaches the prompt, the
+When no supported model is in the catalog (`no_candidates`), the call is handled
+the same way, but the text names this cause and the next step:
+
+- **Someone can be asked**: one notice per session says that auto mode cannot
+  check tool calls, lists the three model ids, and says to ask a Kimchi admin to
+  enable one of them or to add an allow rule. Each prompt also says that auto
+  mode has no model to check the call. IDE permission cards do not show that
+  line, so the notice carries the full explanation.
+  A subagent's call that is approved in the main session does not trigger this
+  notice.
+- **Nobody can be asked**: each blocked call gets a notice with the same cause
+  and next step. The model is told not to retry, and to tell the user what a
+  Kimchi admin must do.
+
+All of this wording is fixed. The model ids come from Kimchi's own list. Provider error text never reaches the prompt, the
 model, or the user.
 
 ## Circuit breaker
@@ -90,8 +113,8 @@ lookup failure, budget exhaustion), a circuit breaker opens for **60 seconds**:
 - Failures that look specific to one input (unparseable output) or static
   (no API key, no candidate models) do not trip the breaker, and a block
   reason matching the cause is used: an outage says the classifier is
-  temporarily unavailable, a missing API key points at the configuration, and
-  an unparseable answer allows one retry.
+  temporarily unavailable, a missing API key points at the configuration, a
+  missing model points at the Kimchi admin, and an unparseable answer allows one retry.
 
 Worst case during an outage: one 25 s wait, then instant outcomes, then at
 most one normal-length probe (up to 25 s) per minute until the classifier
@@ -104,6 +127,7 @@ recovers.
 | Approve the prompt | Interactive session in `auto` mode | A failed classification becomes a prompt. |
 | Answer the escalated prompt | Subagents in an interactive session | A failed classification or `requires-confirmation` opens a permission prompt **in the main session** that names the subagent and task; see below. |
 | Add an allow rule | Everything, including subagents and headless | Rules are matched **before** the classifier. `/permissions allow <rule>` is session-only and is shared live with workers. `/permissions save project` writes it to the project's `permissions.json`. A "for this subagent" answer lives only in that child, separately from parent rules. |
+| Enable a supported model | No supported model in the catalog | A Kimchi admin enables one of the three models. It works once the CLI has reloaded its model list. A restart always does this. |
 | Switch to `yolo` | Everything | Broad: skips the classifier for all calls. Workers read the parent's current mode before every tool call. |
 | Wait | Everything | The breaker probes every 60 s; ACP sessions announce recovery. |
 
