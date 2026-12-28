@@ -87,6 +87,8 @@ the same way, but the text names this cause and the next step:
   enable one of them or to add an allow rule. Each prompt also says that auto
   mode has no model to check the call. IDE permission cards do not show that
   line, so the notice carries the full explanation.
+  A subagent's call that is approved in the main session does not trigger this
+  notice.
 - **Nobody can be asked**: each blocked call gets a notice with the same cause
   and next step. The model is told not to retry, and to tell the user what a
   Kimchi admin must do.
