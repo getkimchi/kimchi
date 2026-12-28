@@ -1,10 +1,12 @@
 import { mkdirSync, readFileSync } from "node:fs"
 import { dirname } from "node:path"
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai"
 import { writeFileAtomic, writeJson } from "../config/json.js"
 import type { ConfigScope } from "../config/scope.js"
 import { resolveScopePath } from "../config/scope.js"
 import { resolveEndpoints } from "../config.js"
 import type { ModelMetadata } from "../models.js"
+import { normalizeThinkingLevels } from "../thinking-levels.js"
 import { PROVIDER_NAME } from "./constants.js"
 import { detectBinaryFactory } from "./detect.js"
 import { resolveModelRole } from "./models.js"
@@ -48,8 +50,18 @@ wire_api = "responses"
 `
 }
 
+// Codex 0.138.0 is the minimum: older versions refuse to start on a catalog that contains `max`.
+const REASONING_LEVEL_DESCRIPTIONS: Record<Exclude<ModelThinkingLevel, "off">, string> = {
+	minimal: "Minimal reasoning effort",
+	low: "Low reasoning effort",
+	medium: "Medium reasoning effort",
+	high: "High reasoning effort",
+	xhigh: "Extra high reasoning effort",
+	max: "Maximum reasoning effort",
+}
+
 interface CodexReasoningLevel {
-	effort: "low" | "medium" | "high"
+	effort: Exclude<ModelThinkingLevel, "off">
 	description: string
 }
 
@@ -78,6 +90,15 @@ export interface CodexModelCatalog {
 	models: CodexModelEntry[]
 }
 
+function reasoningLevels(model: ModelMetadata): CodexReasoningLevel[] {
+	if (!model.reasoning) return []
+
+	// Absent means unknown, so offer the common three; empty means none. Never offer `off`.
+	return normalizeThinkingLevels(model.thinking_levels ?? ["low", "medium", "high"])
+		.filter((level): level is Exclude<ModelThinkingLevel, "off"> => level !== "off")
+		.map((effort) => ({ effort, description: REASONING_LEVEL_DESCRIPTIONS[effort] }))
+}
+
 /**
  * Build the Codex model catalog (`~/.codex/model_catalog.json`). Mirrors
  * the structure Codex expects from a user-provided catalog: per-model
@@ -87,12 +108,6 @@ export interface CodexModelCatalog {
  * Pure so the snapshot is testable without touching the filesystem.
  */
 export function buildModelCatalog(models: readonly ModelMetadata[]): CodexModelCatalog {
-	const REASONING_LEVELS: CodexReasoningLevel[] = [
-		{ effort: "low", description: "Low reasoning effort" },
-		{ effort: "medium", description: "Medium reasoning effort" },
-		{ effort: "high", description: "High reasoning effort" },
-	]
-
 	const entries: CodexModelEntry[] = models.map((m, index) => ({
 		slug: m.slug,
 		display_name: m.display_name,
@@ -111,7 +126,7 @@ export function buildModelCatalog(models: readonly ModelMetadata[]): CodexModelC
 		experimental_supported_tools: [],
 		supports_reasoning_summaries: m.reasoning,
 		support_verbosity: m.reasoning,
-		supported_reasoning_levels: m.reasoning ? REASONING_LEVELS : [],
+		supported_reasoning_levels: reasoningLevels(m),
 	}))
 
 	return { models: entries }

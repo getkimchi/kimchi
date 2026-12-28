@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import type { ModelMetadata } from "../models.js"
 import { TEST_MODELS } from "./__fixtures__/models.js"
 import { buildCodexToml, buildModelCatalog, mergeCodexToml } from "./codex.js"
 import { byId } from "./registry.js"
@@ -241,6 +242,40 @@ describe("buildModelCatalog", () => {
 			{ effort: "medium", description: "Medium reasoning effort" },
 			{ effort: "high", description: "High reasoning effort" },
 		])
+	})
+
+	it("offers the effort levels each model supports", () => {
+		const base: ModelMetadata = {
+			slug: "model",
+			display_name: "Model",
+			provider: "kimchi",
+			reasoning: true,
+			input_modalities: ["text"],
+			is_serverless: true,
+			limits: { context_window: 8_192, max_output_tokens: 4_096 },
+		}
+		const models: ModelMetadata[] = [
+			{ ...base, slug: "all", thinking_levels: ["low", "medium", "high", "xhigh", "max"] },
+			{ ...base, slug: "normalized", thinking_levels: ["max", "off", "low", "high"] },
+			{ ...base, slug: "empty", thinking_levels: [] },
+			{ ...base, slug: "off-only", thinking_levels: ["off"] },
+			{ ...base, slug: "absent" },
+			{ ...base, slug: "non-reasoning", reasoning: false, thinking_levels: ["low", "high"] },
+		]
+
+		const catalog = buildModelCatalog(models)
+		expect(catalog.models.map((model) => model.supported_reasoning_levels.map((level) => level.effort))).toEqual([
+			["low", "medium", "high", "xhigh", "max"],
+			["low", "high", "max"],
+			[],
+			[],
+			["low", "medium", "high"],
+			[],
+		])
+		expect(catalog.models[0].supported_reasoning_levels).toContainEqual({
+			effort: "xhigh",
+			description: "Extra high reasoning effort",
+		})
 	})
 
 	it("emits an empty reasoning_levels array for non-reasoning models", () => {
