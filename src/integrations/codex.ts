@@ -93,8 +93,9 @@ export interface CodexModelCatalog {
 function reasoningLevels(model: ModelMetadata): CodexReasoningLevel[] {
 	if (!model.reasoning) return []
 
-	// Absent means unknown, so offer the common three; empty means none. Never offer `off`.
-	return normalizeThinkingLevels(model.thinking_levels ?? ["low", "medium", "high"])
+	// Absent or malformed means unknown, so offer the common three; empty means none. Never offer `off`.
+	const levels = Array.isArray(model.thinking_levels) ? model.thinking_levels : ["low", "medium", "high"]
+	return normalizeThinkingLevels(levels)
 		.filter((level): level is Exclude<ModelThinkingLevel, "off"> => level !== "off")
 		.map((effort) => ({ effort, description: REASONING_LEVEL_DESCRIPTIONS[effort] }))
 }

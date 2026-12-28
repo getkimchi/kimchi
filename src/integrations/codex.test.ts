@@ -260,6 +260,11 @@ describe("buildModelCatalog", () => {
 			{ ...base, slug: "empty", thinking_levels: [] },
 			{ ...base, slug: "off-only", thinking_levels: ["off"] },
 			{ ...base, slug: "absent" },
+			{
+				...base,
+				slug: "malformed",
+				thinking_levels: { unexpected: true } as unknown as ModelMetadata["thinking_levels"],
+			},
 			{ ...base, slug: "non-reasoning", reasoning: false, thinking_levels: ["low", "high"] },
 		]
 
@@ -269,6 +274,7 @@ describe("buildModelCatalog", () => {
 			["low", "high", "max"],
 			[],
 			[],
+			["low", "medium", "high"],
 			["low", "medium", "high"],
 			[],
 		])
