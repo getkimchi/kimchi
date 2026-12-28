@@ -27,6 +27,7 @@ const {
 	mockRestoreSessionImages,
 	mockOpenImageInDefaultViewer,
 	mockReadUserImagePreviewMode,
+	mockPreviewTuiMode,
 } = vi.hoisted(() => ({
 	mockSetPendingImageIndicator: vi.fn(),
 	mockSetPasteImageHandler: vi.fn(),
@@ -47,6 +48,7 @@ const {
 	mockRestoreSessionImages: vi.fn(() => 0),
 	mockOpenImageInDefaultViewer: vi.fn(async () => {}),
 	mockReadUserImagePreviewMode: vi.fn(() => "on-click"),
+	mockPreviewTuiMode: { value: "fullscreen" },
 }))
 
 vi.mock("node:child_process", () => ({
@@ -61,6 +63,11 @@ vi.mock("./ui.js", () => ({
 	insertTextAtPromptCursor: mockInsertTextAtPromptCursor,
 	setPendingImageIndicator: mockSetPendingImageIndicator,
 }))
+
+vi.mock("./side-chat/harness.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./side-chat/harness.js")>()
+	return { ...actual, getSideChatHost: () => ({ isFullscreen: () => mockPreviewTuiMode.value === "fullscreen" }) }
+})
 
 vi.mock("../utils/clipboard-native-harness.js", () => ({
 	getNativeClipboard: mockGetNativeClipboard,
@@ -77,6 +84,14 @@ vi.mock("../utils/image-open.js", () => ({
 
 vi.mock("./user-image-preview-settings.js", () => ({
 	readUserImagePreviewMode: mockReadUserImagePreviewMode,
+	readUserImagePreviewDisplaySettings: (pi: ExtensionAPI | undefined) => {
+		const terminal = pi?.getSettings().terminal
+		return {
+			previewMode: mockReadUserImagePreviewMode(),
+			showImages: terminal?.showImages ?? true,
+			imageWidthCells: terminal?.imageWidthCells ?? 60,
+		}
+	},
 }))
 
 vi.mock("../utils/image-registry.js", () => ({
@@ -248,6 +263,7 @@ describe("clipboard-image extension", () => {
 	})
 
 	beforeEach(() => {
+		mockPreviewTuiMode.value = "fullscreen"
 		mockReadUserImagePreviewMode.mockReset().mockReturnValue("on-click")
 		mockOpenImageInDefaultViewer.mockReset().mockResolvedValue(undefined)
 		mockGetImageCacheDir.mockReset().mockReturnValue("/cache")
@@ -1105,30 +1121,20 @@ describe("clipboard-image extension", () => {
 				const widget = content({ requestRender: vi.fn() } as never, ctx.ui.theme)
 
 				expect(widget.render(80).some((line: string) => line.includes("\x1b_G"))).toBe(true)
+				mockPreviewTuiMode.value = "regular"
+				expect(widget.render(80)).toEqual([])
+				mockPreviewTuiMode.value = "fullscreen"
+				expect(widget.render(80).some((line: string) => line.includes("\x1b_G"))).toBe(true)
 
 				mockReadClipboardImage.mockResolvedValue({ bytes: Buffer.from([5, 6, 7, 8]), mimeType: "image/png" })
 				pasteHandler?.()
 				await settle()
 				const latestData = Buffer.from([5, 6, 7, 8]).toString("base64")
 				const firstData = Buffer.from([1, 2, 3, 4]).toString("base64")
-				let lines = widget.render(80)
+				const lines = widget.render(80)
 				expect(lines.filter((line: string) => line.includes("\x1b_G"))).toHaveLength(1)
 				expect(lines.some((line: string) => line.includes(latestData))).toBe(true)
 				expect(lines.some((line: string) => line.includes(firstData))).toBe(true)
-
-				markerClickHandler?.(1, false)
-				lines = widget.render(80)
-				expect(lines.filter((line: string) => line.includes("\x1b_G"))).toHaveLength(1)
-				expect(lines.some((line: string) => line.includes(firstData))).toBe(true)
-				expect(lines.some((line: string) => line.includes(latestData))).toBe(true)
-				expect(lines.some((line: string) => line.includes("c=40"))).toBe(true)
-
-				markerClickHandler?.(1, false)
-				expect(widget.render(80).some((line: string) => line.includes("c=20"))).toBe(true)
-				markerClickHandler?.(1, false)
-				expect(widget.render(80).some((line: string) => line.includes("c=40"))).toBe(true)
-				markerClickHandler?.(1, false)
-				expect(widget.render(80).some((line: string) => line.includes("c=20"))).toBe(true)
 
 				for (const bytes of [9, 13, 17]) {
 					mockReadClipboardImage.mockResolvedValue({ bytes: Buffer.from([bytes, bytes + 1]), mimeType: "image/png" })
@@ -1136,9 +1142,10 @@ describe("clipboard-image extension", () => {
 					await settle()
 				}
 				markerClickHandler?.(1, false)
-				const gallery = widget.render(160).find((line: string) => line.includes("\x1b_G"))
-				expect(gallery).toContain("c=53")
-				expect(gallery).toContain(firstData)
+				const gallery = widget.render(160).filter((line: string) => line.includes("\x1b_G"))
+				expect(gallery).toHaveLength(1)
+				expect(gallery[0]).toContain(firstData)
+				expect(gallery[0].split("\x1b_G")).toHaveLength(4)
 			} finally {
 				setCapabilities(capabilities)
 			}

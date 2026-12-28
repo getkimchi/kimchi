@@ -17,33 +17,6 @@ function stripAnsi(s: string): string {
 
 describe("PromptEditor", () => {
 	describe("image marker click interception", () => {
-		it("reports a left click on the exact rendered image chip", () => {
-			const { editor } = makeEditor()
-			editor.handleInput("say [Image #2] please")
-			const clicked: number[] = []
-			editor.onImageMarkerClick = (id) => clicked.push(id)
-			const lines = editor.render(80)
-			const y = lines.findIndex((line) => line.includes("[Image #2]"))
-			const x = stripAnsi(lines[y] ?? "").indexOf("[Image #2]")
-
-			const result = editor.handleMouse({
-				type: "click",
-				button: "left",
-				x,
-				y,
-				screenX: x,
-				screenY: y,
-				width: 80,
-				height: lines.length,
-				shift: false,
-				alt: false,
-				ctrl: false,
-			})
-
-			expect(result).toMatchObject({ handled: true })
-			expect(clicked).toEqual([2])
-		})
-
 		it("distinguishes a native command click from ordinary preview toggles", () => {
 			const { editor } = makeEditor()
 			editor.handleInput("[Image #3]")
@@ -70,6 +43,41 @@ describe("PromptEditor", () => {
 
 			expect(result).toMatchObject({ handled: true })
 			expect(calls).toEqual([{ id: 3, openViewer: true }])
+		})
+
+		it.each([
+			{ prefix: "say ", startX: 6 },
+			{ prefix: "日本語日本語日本語 ", startX: 21 },
+			{ prefix: "👍 ", startX: 5 },
+		])("hits only the marker's terminal cells after $prefix", ({ prefix, startX }) => {
+			const { editor } = makeEditor()
+			editor.handleInput(`${prefix}[Image #2]`)
+			const clicked: number[] = []
+			editor.onImageMarkerClick = (id) => clicked.push(id)
+			const lines = editor.render(80)
+			const y = lines.findIndex((line) => line.includes("[Image #2]"))
+			const click = (x: number) =>
+				editor.handleMouse({
+					type: "click",
+					button: "left",
+					x,
+					y,
+					screenX: x,
+					screenY: y,
+					width: 80,
+					height: lines.length,
+					shift: false,
+					alt: false,
+					ctrl: false,
+				})
+
+			click(startX - 1)
+			expect(clicked).toEqual([])
+			click(startX + 10)
+			expect(clicked).toEqual([])
+			expect(click(startX)).toMatchObject({ handled: true })
+			expect(click(startX + 9)).toMatchObject({ handled: true })
+			expect(clicked).toEqual([2, 2])
 		})
 	})
 

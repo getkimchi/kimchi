@@ -15,6 +15,66 @@ next rebaser must avoid. Keep patch headers to the three durable fields.
 
 ---
 
+## pi-tui 1.6.0 (mid-version, additive) — fullscreen Kitty images in iTerm2 3.7.7+
+
+iTerm2 supports Kitty images, and its 3.7.7 release included commit
+[gnachman/iTerm2@5f1786330](https://github.com/gnachman/iTerm2/commit/5f1786330)
+for issue 13146, which corrected the source band used by vertically cropped
+placements. While fullscreen starts, `TuiAltScreen.beforeTerminalStart` selects
+Kitty for numeric versions at or above 3.7.7, including suffixes such as beta
+versions. Numeric comparison keeps 3.7.11 and 3.10.0 above the threshold.
+
+The version is trusted only when `TERM_PROGRAM` is `iterm.app`; a leaked
+`ITERM_SESSION_ID` under another program does not lend it that version. Older
+or missing versions keep fullscreen images disabled as upstream does. `imageProtocol`
+holds the protocol actually used, and stop restores the saved legacy capability.
+`detectCapabilities` and regular mode are back to upstream; explicit Kitty and
+none overrides still work.
+
+The table-driven lifecycle regression in `src/extensions/user-image-preview-row.test.ts`
+covers old, threshold, multi-digit, beta, missing, leaked-session, tmux, and
+explicit-override inputs, and verifies restoration after stop. Remove this hunk
+when upstream's fullscreen lifecycle selects Kitty for crop-safe versions with
+equivalent trust, fallback, override, and restoration behavior.
+
+---
+
+## pi-tui 1.6.0 (mid-version, additive) — multiple Kitty images on one line
+
+The image helpers read only the first Kitty command on a line. With side-by-side
+images, clipping therefore cropped only the first image, height and redraw checks
+used only its rows, and alternate-screen upload caching reused only its upload.
+The other images could cover subsequent UI rows and were retransmitted on every
+scroll frame.
+
+`terminal-image.js` now walks every complete Kitty transmission, grouping chunked
+payloads with their first command. Cropping uses each image's own row count and
+pixel height, drops fully hidden images while preserving interleaved text, and
+uses the tallest image for metadata/extent accounting. The alternate renderer
+tracks each image independently for `a=p` reuse and eviction, and replaces each
+chunk group atomically. Regular rendering was deliberately left unchanged and
+its earlier main-screen patch was dropped.
+
+Bottom cropping limits an existing placement relative to its current `y`, `h`,
+and `r`, so an already top-cropped image can also stop above the jump-to-latest
+label without recomputing from the full source. The compositor crops only
+Kitty commands inside the primary scroll view's clip; images outside that clip
+remain untouched. A fully hidden image is never registered as uploaded.
+
+Zero- and one-image output retains the old byte-level behavior, and the iTerm2
+branch is untouched. Upstream 1.12.0 and `main` still had the first-command
+lookups on 2026-12-28. Searches found no matching issue or PR; #12548 addressed
+separate Konsole ID and regular-mode scrollback bugs.
+
+Regression coverage: `src/extensions/user-image-preview-row.test.ts`, including
+top/bottom crops, mixed heights and full dropout, independent chunked-upload
+reuse and eviction, label overlap/first-row/both-ends/out-of-clip cases, and
+exact single-image/iTerm2 cases. Side-chat tests cover the compositor wrapper.
+Remove these hunks when upstream handles every logical image on a shared line
+with equivalent clipping, visibility, cache, and renderer accounting.
+
+---
+
 ## pi-coding-agent 1.6.0 — non-interactive package update check
 
 The startup package-update check runs `git ls-remote origin` for every unpinned

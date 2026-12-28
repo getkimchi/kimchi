@@ -42,7 +42,7 @@ patchedDependencies:
     hash: 8f72986626c3e2adf77dbc80e73956290ef9893ce1ab3fd7f37467a216d19efc
     path: patches/@earendil-works__pi-coding-agent@1.6.0.patch
   '@earendil-works/pi-tui@1.6.0':
-    hash: b63a52180c62a31996662c56436fa87557f91ba7ca5aaa5fc5ca5a80ca76c960
+    hash: 125a8f3d35d672e2a411760522141f62f887d686cc4a04995f40d79db0ad0624
     path: patches/@earendil-works__pi-tui@1.6.0.patch
   '@modelcontextprotocol/client@2.3.1':
     hash: 9a09dd3d3b9be84def0fadf0dd7057c8f499eb189fb3f3345bd3b09e441b928a
@@ -78,7 +78,7 @@ importers:
         version: 1.6.0(patch_hash=8f72986626c3e2adf77dbc80e73956290ef9893ce1ab3fd7f37467a216d19efc)(@aws-sdk/credential-provider-node@3.972.86)(@modelcontextprotocol/sdk@1.32.1(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(ws@8.22.0)(zod@4.6.7)
       '@earendil-works/pi-tui':
         specifier: 1.6.0
-        version: 1.6.0(patch_hash=b63a52180c62a31996662c56436fa87557f91ba7ca5aaa5fc5ca5a80ca76c960)
+        version: 1.6.0(patch_hash=125a8f3d35d672e2a411760522141f62f887d686cc4a04995f40d79db0ad0624)
       '@getkimchi/kimchi-bridge':
         specifier: github:getkimchi/kimchi-bridge#b78e4569572b05a569107b039b5ad8afea4be7ac
         version: https://codeload.github.com/getkimchi/kimchi-bridge/tar.gz/b78e4569572b05a569107b039b5ad8afea4be7ac(@aws-sdk/credential-provider-node@3.972.86)(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
@@ -87,7 +87,7 @@ importers:
         version: 3.0.0
       '@kimchi-dev/kimchi-workflows':
         specifier: 0.0.13
-        version: 0.0.13(@earendil-works/pi-coding-agent@1.6.0(patch_hash=8f72986626c3e2adf77dbc80e73956290ef9893ce1ab3fd7f37467a216d19efc)(@aws-sdk/credential-provider-node@3.972.86)(@modelcontextprotocol/sdk@1.32.1(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(ws@8.22.0)(zod@4.6.7))(@earendil-works/pi-tui@1.6.0(patch_hash=b63a52180c62a31996662c56436fa87557f91ba7ca5aaa5fc5ca5a80ca76c960))(@opentelemetry/api@1.9.0)(typebox@1.3.7)(vite@7.3.8(@types/node@22.19.18)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.8.4))
+        version: 0.0.13(@earendil-works/pi-coding-agent@1.6.0(patch_hash=8f72986626c3e2adf77dbc80e73956290ef9893ce1ab3fd7f37467a216d19efc)(@aws-sdk/credential-provider-node@3.972.86)(@modelcontextprotocol/sdk@1.32.1(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(ws@8.22.0)(zod@4.6.7))(@earendil-works/pi-tui@1.6.0(patch_hash=125a8f3d35d672e2a411760522141f62f887d686cc4a04995f40d79db0ad0624))(@opentelemetry/api@1.9.0)(typebox@1.3.7)(vite@7.3.8(@types/node@22.19.18)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.8.4))
       '@modelcontextprotocol/client':
         specifier: 2.3.1
         version: 2.3.1(patch_hash=9a09dd3d3b9be84def0fadf0dd7057c8f499eb189fb3f3345bd3b09e441b928a)
@@ -150,7 +150,7 @@ importers:
         version: 11.0.4
       pi-mcp-adapter:
         specifier: 5.3.2
-        version: 5.3.2(patch_hash=9213961ae090274f57db0972ca60e072c991766f1700e0dc52e7dc963443cdc3)(@earendil-works/pi-ai@1.6.0(patch_hash=978232ede35cf0ab7402031d47229f93a80c2df423116892e357c57f04c85f61)(@aws-sdk/credential-provider-node@3.972.86)(@modelcontextprotocol/sdk@1.32.1(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7))(@earendil-works/pi-tui@1.6.0(patch_hash=b63a52180c62a31996662c56436fa87557f91ba7ca5aaa5fc5ca5a80ca76c960))(typebox@1.3.7)(zod@4.6.7)
+        version: 5.3.2(patch_hash=9213961ae090274f57db0972ca60e072c991766f1700e0dc52e7dc963443cdc3)(@earendil-works/pi-ai@1.6.0(patch_hash=978232ede35cf0ab7402031d47229f93a80c2df423116892e357c57f04c85f61)(@aws-sdk/credential-provider-node@3.972.86)(@modelcontextprotocol/sdk@1.32.1(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7))(@earendil-works/pi-tui@1.6.0(patch_hash=125a8f3d35d672e2a411760522141f62f887d686cc4a04995f40d79db0ad0624))(typebox@1.3.7)(zod@4.6.7)
       pptxgenjs:
         specifier: 4.0.1
         version: 4.0.1
@@ -3926,7 +3926,7 @@ snapshots:
       '@earendil-works/pi-ai': 1.6.0(patch_hash=978232ede35cf0ab7402031d47229f93a80c2df423116892e357c57f04c85f61)(@aws-sdk/credential-provider-node@3.972.86)(@modelcontextprotocol/sdk@1.32.1(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
       '@earendil-works/pi-codemode': 1.6.0
       '@earendil-works/pi-mcp': 1.6.0
-      '@earendil-works/pi-tui': 1.6.0(patch_hash=b63a52180c62a31996662c56436fa87557f91ba7ca5aaa5fc5ca5a80ca76c960)
+      '@earendil-works/pi-tui': 1.6.0(patch_hash=125a8f3d35d672e2a411760522141f62f887d686cc4a04995f40d79db0ad0624)
       '@silvia-odwyer/photon-node': 0.3.4
       brace-expansion: 5.0.12
       chalk: 6.0.0
@@ -3965,7 +3965,7 @@ snapshots:
 
   '@earendil-works/pi-telemetry@1.6.0': {}
 
-  '@earendil-works/pi-tui@1.6.0(patch_hash=b63a52180c62a31996662c56436fa87557f91ba7ca5aaa5fc5ca5a80ca76c960)':
+  '@earendil-works/pi-tui@1.6.0(patch_hash=125a8f3d35d672e2a411760522141f62f887d686cc4a04995f40d79db0ad0624)':
     dependencies:
       get-east-asian-width: 1.6.0
       marked: 18.0.11
@@ -4125,10 +4125,10 @@ snapshots:
 
   '@jridgewell/sourcemap-codec@1.5.5': {}
 
-  '@kimchi-dev/kimchi-workflows@0.0.13(@earendil-works/pi-coding-agent@1.6.0(patch_hash=8f72986626c3e2adf77dbc80e73956290ef9893ce1ab3fd7f37467a216d19efc)(@aws-sdk/credential-provider-node@3.972.86)(@modelcontextprotocol/sdk@1.32.1(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(ws@8.22.0)(zod@4.6.7))(@earendil-works/pi-tui@1.6.0(patch_hash=b63a52180c62a31996662c56436fa87557f91ba7ca5aaa5fc5ca5a80ca76c960))(@opentelemetry/api@1.9.0)(typebox@1.3.7)(vite@7.3.8(@types/node@22.19.18)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.8.4))':
+  '@kimchi-dev/kimchi-workflows@0.0.13(@earendil-works/pi-coding-agent@1.6.0(patch_hash=8f72986626c3e2adf77dbc80e73956290ef9893ce1ab3fd7f37467a216d19efc)(@aws-sdk/credential-provider-node@3.972.86)(@modelcontextprotocol/sdk@1.32.1(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(ws@8.22.0)(zod@4.6.7))(@earendil-works/pi-tui@1.6.0(patch_hash=125a8f3d35d672e2a411760522141f62f887d686cc4a04995f40d79db0ad0624))(@opentelemetry/api@1.9.0)(typebox@1.3.7)(vite@7.3.8(@types/node@22.19.18)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.8.4))':
     dependencies:
       '@earendil-works/pi-coding-agent': 1.6.0(patch_hash=8f72986626c3e2adf77dbc80e73956290ef9893ce1ab3fd7f37467a216d19efc)(@aws-sdk/credential-provider-node@3.972.86)(@modelcontextprotocol/sdk@1.32.1(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(ws@8.22.0)(zod@4.6.7)
-      '@earendil-works/pi-tui': 1.6.0(patch_hash=b63a52180c62a31996662c56436fa87557f91ba7ca5aaa5fc5ca5a80ca76c960)
+      '@earendil-works/pi-tui': 1.6.0(patch_hash=125a8f3d35d672e2a411760522141f62f887d686cc4a04995f40d79db0ad0624)
       '@types/node': 22.19.18
       cross-spawn: 7.1.2
       jiti: 2.7.0
@@ -6110,9 +6110,9 @@ snapshots:
     dependencies:
       split2: 4.2.0
 
-  pi-mcp-adapter@5.3.2(patch_hash=9213961ae090274f57db0972ca60e072c991766f1700e0dc52e7dc963443cdc3)(@earendil-works/pi-ai@1.6.0(patch_hash=978232ede35cf0ab7402031d47229f93a80c2df423116892e357c57f04c85f61)(@aws-sdk/credential-provider-node@3.972.86)(@modelcontextprotocol/sdk@1.32.1(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7))(@earendil-works/pi-tui@1.6.0(patch_hash=b63a52180c62a31996662c56436fa87557f91ba7ca5aaa5fc5ca5a80ca76c960))(typebox@1.3.7)(zod@4.6.7):
+  pi-mcp-adapter@5.3.2(patch_hash=9213961ae090274f57db0972ca60e072c991766f1700e0dc52e7dc963443cdc3)(@earendil-works/pi-ai@1.6.0(patch_hash=978232ede35cf0ab7402031d47229f93a80c2df423116892e357c57f04c85f61)(@aws-sdk/credential-provider-node@3.972.86)(@modelcontextprotocol/sdk@1.32.1(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.6.2(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7))(@earendil-works/pi-tui@1.6.0(patch_hash=125a8f3d35d672e2a411760522141f62f887d686cc4a04995f40d79db0ad0624))(typebox@1.3.7)(zod@4.6.7):
     dependencies:
-      '@earendil-works/pi-tui': 1.6.0(patch_hash=b63a52180c62a31996662c56436fa87557f91ba7ca5aaa5fc5ca5a80ca76c960)
+      '@earendil-works/pi-tui': 1.6.0(patch_hash=125a8f3d35d672e2a411760522141f62f887d686cc4a04995f40d79db0ad0624)
       '@modelcontextprotocol/client': 2.3.1(patch_hash=9a09dd3d3b9be84def0fadf0dd7057c8f499eb189fb3f3345bd3b09e441b928a)
       '@modelcontextprotocol/core': 2.3.1
       '@modelcontextprotocol/ext-tasks': 0.1.0(@modelcontextprotocol/client@2.3.1(patch_hash=9a09dd3d3b9be84def0fadf0dd7057c8f499eb189fb3f3345bd3b09e441b928a))

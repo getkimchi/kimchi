@@ -10,7 +10,7 @@ import {
 const SETTINGS_ENTRY_PATCH_FLAG = Symbol.for("pi-claude-style-tools:patched-user-image-settings")
 const ITEM_ID = "user-image-previews"
 const DESCRIPTION =
-	"Show user-attached image previews immediately ('always') or only after clicking a marker ('on-click'). The 'show images' setting disables all previews."
+	"In fullscreen, show user-attached image previews immediately ('always') or only after clicking a marker ('on-click'). The 'show images' setting disables all previews."
 
 interface SettingsListItem {
 	id: string
@@ -21,7 +21,7 @@ interface SettingsListItem {
 }
 
 /** Add the preview-mode row to a real or duck-typed SettingsList. */
-export function maybeInjectUserImagePreviewSetting(list: unknown, onChanged: () => void = () => {}): boolean {
+export function maybeInjectUserImagePreviewSetting(list: unknown): boolean {
 	if (!list || typeof list !== "object") return false
 	const candidate = list as { items?: SettingsListItem[]; onChange?: (id: string, newValue: string) => void }
 	if (!Array.isArray(candidate.items) || typeof candidate.onChange !== "function") return false
@@ -50,12 +50,11 @@ export function maybeInjectUserImagePreviewSetting(list: unknown, onChanged: () 
 			return
 		}
 		if (item) item.currentValue = newValue
-		onChanged()
 	}
 	return true
 }
 
-export function patchUserImagePreviewSettingsEntry(onChanged: () => void): void {
+export function patchUserImagePreviewSettingsEntry(): void {
 	const proto = Container.prototype as Container & Record<PropertyKey, unknown>
 	if (proto[SETTINGS_ENTRY_PATCH_FLAG]) return
 	const original = proto.addChild
@@ -63,7 +62,7 @@ export function patchUserImagePreviewSettingsEntry(onChanged: () => void): void 
 	proto.addChild = function patchedUserImagePreviewAddChild(child: Component) {
 		const result = original.call(this, child)
 		try {
-			if (this instanceof SettingsSelectorComponent) maybeInjectUserImagePreviewSetting(child, onChanged)
+			if (this instanceof SettingsSelectorComponent) maybeInjectUserImagePreviewSetting(child)
 		} catch {
 			// A Kimchi preference must never break upstream settings rendering.
 		}

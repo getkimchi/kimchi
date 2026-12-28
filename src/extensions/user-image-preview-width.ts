@@ -8,7 +8,7 @@ function bounded(value: number, min: number, max: number): number {
 }
 
 /** Responsive compact width: a quarter of the terminal, with conservative bounds. */
-export function compactUserImagePreviewWidthCells(width: number, configuredMax = COMPACT_MAX_CELLS): number {
+export function compactUserImagePreviewWidthCells(width: number, configuredMax: number): number {
 	return bounded(
 		Math.floor(width / 4),
 		Math.min(COMPACT_MIN_CELLS, configuredMax),
@@ -17,7 +17,7 @@ export function compactUserImagePreviewWidthCells(width: number, configuredMax =
 }
 
 /** Responsive expanded width: 80% of the terminal, bounded and capped to available space. */
-export function expandedUserImagePreviewWidthCells(width: number, availableWidth = width): number {
+export function expandedUserImagePreviewWidthCells(width: number, availableWidth: number): number {
 	const percentWidth = bounded(Math.floor(width * 0.8), EXPANDED_MIN_CELLS, EXPANDED_MAX_CELLS)
 	return Math.max(1, Math.min(percentWidth, availableWidth))
 }
