@@ -465,6 +465,75 @@ describe("/model selector capability table (installed patch)", () => {
 		})
 	})
 
+	it("shows the selected model's full description below Model Name and updates it with selection", () => {
+		const kimiDescription = "Flagship vision model with detailed capabilities that cannot fit in the table."
+		const glmDescription = "Balanced everyday model with a longer explanation for the selected footer."
+		const claudeDescription = "Frontier general model with a complete explanation for difficult problems."
+		withDescriptions(
+			{
+				"kimchi-dev/kimi-k2.6": kimiDescription,
+				"kimchi-dev/glm-5.3": glmDescription,
+				"anthropic/claude-sonnet-4-20250514": claudeDescription,
+			},
+			() => {
+				const { component, renderPlain } = makeSelector({})
+				const expectFooter = (lines: string[], modelName: string, description: string) => {
+					const modelNameIndex = lines.findIndex((line) => line.trimEnd() === `  Model Name:  ${modelName}`)
+					expect(modelNameIndex).toBeGreaterThanOrEqual(0)
+					expect(lines[modelNameIndex + 1]?.trimEnd()).toBe(`  Description: ${description}`)
+					expect(lines.filter((line) => line.startsWith("  Description: "))).toHaveLength(1)
+				}
+
+				let lines = renderPlain(120)
+				expect(lines.find((line) => line.includes("MODEL") && line.includes("PROVIDER"))).toContain("DESCRIPTION")
+				expect(modelRows(lines).find((line) => line.includes("kimi-k2.6"))).not.toContain(kimiDescription)
+				expectFooter(lines, "Model", kimiDescription)
+
+				component.handleInput("\x1b[B")
+				lines = renderPlain(120)
+				expectFooter(lines, "Claude", claudeDescription)
+
+				for (const key of "glm") component.handleInput(key)
+				lines = renderPlain(120)
+				expectFooter(lines, "Model", glmDescription)
+			},
+		)
+	})
+
+	it("preserves ten-row pagination and page navigation with the description footer", () => {
+		const models = Array.from({ length: 12 }, (_, index) => makeModel({ id: `model-${index}`, name: `Model ${index}` }))
+		const descriptions = Object.fromEntries(
+			models.map((model, index) => [`${model.provider}/${model.id}`, `Description for model ${index}.`]),
+		)
+		withDescriptions(descriptions, () => {
+			const { component, renderPlain } = makeSelector({ models })
+			let lines = renderPlain(120)
+			let rows = modelRows(lines)
+			expect(rows).toHaveLength(10)
+			expect(rows[0]).toContain("model-0")
+			expect(rows[9]).toContain("model-9")
+			expect(lines.some((line) => line.trimEnd() === "  (1/12)")).toBe(true)
+			expect(lines.some((line) => line.trimEnd() === "  Description: Description for model 0.")).toBe(true)
+
+			component.handleInput("\x1b[6~")
+			lines = renderPlain(120)
+			rows = modelRows(lines)
+			expect(rows).toHaveLength(10)
+			expect(rows[0]).toContain("model-2")
+			expect(rows[9]).toContain("model-11")
+			expect(lines.some((line) => line.trimEnd() === "  (11/12)")).toBe(true)
+			expect(lines.some((line) => line.trimEnd() === "  Description: Description for model 10.")).toBe(true)
+
+			component.handleInput("\x1b[5~")
+			lines = renderPlain(120)
+			rows = modelRows(lines)
+			expect(rows).toHaveLength(10)
+			expect(rows[0]).toContain("model-0")
+			expect(lines.some((line) => line.trimEnd() === "  (1/12)")).toBe(true)
+			expect(lines.some((line) => line.trimEnd() === "  Description: Description for model 0.")).toBe(true)
+		})
+	})
+
 	it("still renders the footer-only empty state when nothing matches", () => {
 		const { component, renderPlain } = makeSelector({})
 		component.handleInput("z")

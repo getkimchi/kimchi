@@ -140,7 +140,9 @@
 #     process.__kimchiModelDescriptions, populated by src/models.ts from
 #     /v1/models/metadata, persisted through models.json) with the
 #     "Default for new sessions." annotation, replacing the old `· default`
-#     badge. Layout width reads tui.terminal.columns (pi-tui's
+#     badge. The selector footer also shows the highlighted model's complete
+#     description below Model Name and refreshes it as the selection changes.
+#     Layout width reads tui.terminal.columns (pi-tui's
 #     Terminal exposes `columns`, not `cols`); the last column is clipped,
 #     never padded, so the header cannot wrap onto a phantom blank line, and
 #     rows total exactly the terminal width. On narrow terminals the
@@ -1927,7 +1929,7 @@ index 8138770e92a25a2ccaa3655a2b23f272c567dcef..9c2324c29285af4fbc9fe5b8cdd2223a
              .lexer(markdown)
              .map((token) => {
 diff --git a/dist/modes/interactive/components/model-selector.js b/dist/modes/interactive/components/model-selector.js
-index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..a825455a0e54d047f865fa16a4737a87974f00a2 100644
+index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..6f0829797b6f95ebc5f5ec8f8a56eaa26200ccee 100644
 --- a/dist/modes/interactive/components/model-selector.js
 +++ b/dist/modes/interactive/components/model-selector.js
 @@ -89,7 +89,9 @@ export class ModelSelectorComponent extends Container {
@@ -2022,6 +2024,20 @@ index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..a825455a0e54d047f865fa16a4737a87
          }
          // Add scroll indicator if needed
          if (startIndex > 0 || endIndex < this.filteredModels.length) {
+@@ -301,8 +331,12 @@ export class ModelSelectorComponent extends Container {
+         }
+         else {
+             const selected = this.filteredModels[this.selectedIndex];
++            const description = rows[this.selectedIndex]?.description;
+             this.listContainer.addChild(new Spacer(1));
+-            this.listContainer.addChild(new Text(theme.fg("muted", `  Model Name: ${selected.model.name}`), 0, 0));
++            this.listContainer.addChild(new Text(theme.fg("muted", `  Model Name:  ${selected.model.name}`), 0, 0));
++            if (description) {
++                this.listContainer.addChild(new Text(theme.fg("muted", `  Description: ${description}`), 0, 0));
++            }
+         }
+         if (this.refreshStatusMessage) {
+             this.listContainer.addChild(new Spacer(1));
 diff --git a/dist/modes/interactive/components/prompt-scroll.js b/dist/modes/interactive/components/prompt-scroll.js
 new file mode 100644
 index 0000000000000000000000000000000000000000..b3438dc6ce042f9a9332cf1814282885897a096f
