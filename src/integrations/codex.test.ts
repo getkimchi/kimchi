@@ -259,6 +259,7 @@ describe("buildModelCatalog", () => {
 			{ ...base, slug: "normalized", thinking_levels: ["max", "off", "low", "high"] },
 			{ ...base, slug: "empty", thinking_levels: [] },
 			{ ...base, slug: "off-only", thinking_levels: ["off"] },
+			{ ...base, slug: "only-unknown", thinking_levels: ["future"] as unknown as ModelMetadata["thinking_levels"] },
 			{ ...base, slug: "absent" },
 			{
 				...base,
@@ -272,8 +273,9 @@ describe("buildModelCatalog", () => {
 		expect(catalog.models.map((model) => model.supported_reasoning_levels.map((level) => level.effort))).toEqual([
 			["low", "medium", "high", "xhigh", "max"],
 			["low", "high", "max"],
+			["low", "medium", "high"],
 			[],
-			[],
+			["low", "medium", "high"],
 			["low", "medium", "high"],
 			["low", "medium", "high"],
 			[],
