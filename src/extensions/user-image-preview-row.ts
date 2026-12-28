@@ -14,7 +14,7 @@ export type UserImagePreviewVisibility = "collapsed" | "small" | "expanded" | "c
 
 export interface UserImagePreviewEntry {
 	id: number
-	source: ImageContent
+	source: () => ImageContent | undefined
 	visibility: UserImagePreviewVisibility
 }
 
@@ -116,19 +116,24 @@ export function renderUserImagePreviewGallery(
 	const innerWidth = Math.max(1, Math.min(stageWidth, Math.floor(availableWidth / shown.length) - 2))
 	const cellWidth = innerWidth + 2
 	const pad = options.align === "right" ? " ".repeat(Math.max(0, availableWidth - cellWidth * shown.length)) : ""
-	const rendered = shown.map((entry) => renderBorderedImage(entry.source, innerWidth, options.color))
-	const rowCount = Math.max(0, ...rendered.map((imageLines) => imageLines.length))
+	const rendered = shown.flatMap((entry) => {
+		const source = entry.source()
+		if (!source) return []
+		const imageLines = renderBorderedImage(source, innerWidth, options.color)
+		return imageLines.length === 0 ? [] : [{ entry, imageLines }]
+	})
+	const rowCount = Math.max(0, ...rendered.map(({ imageLines }) => imageLines.length))
 	if (rowCount === 0) return { lines: [], regions: [] }
 	const emptyCell = " ".repeat(cellWidth)
 	const rowLines: string[] = []
 	for (let row = 0; row < rowCount; row++) {
-		rowLines.push(pad + rendered.map((imageLines) => imageLines[row] ?? emptyCell).join(""))
+		rowLines.push(pad + rendered.map(({ imageLines }) => imageLines[row] ?? emptyCell).join(""))
 	}
 	const regions =
-		shown.length === 1
+		rendered.length === 1
 			? // The whole single-preview row cycles its only image; galleries need per-cell identity.
-				[{ id: shown[0].id, startX: 0, endX: options.width, startY: 0, endY: rowLines.length }]
-			: shown.map((entry, index) => ({
+				[{ id: rendered[0].entry.id, startX: 0, endX: options.width, startY: 0, endY: rowLines.length }]
+			: rendered.map(({ entry }, index) => ({
 					id: entry.id,
 					startX: pad.length + index * cellWidth,
 					endX: pad.length + (index + 1) * cellWidth,

@@ -77,10 +77,14 @@ vi.mock("../utils/clipboard-read.js", () => ({
 	readClipboardImage: mockReadClipboardImage,
 }))
 
-vi.mock("../utils/image-open.js", () => ({
-	draftImagePath: (_cacheDir: string, id: number) => `/cache/draft-${id}.png`,
-	openImageInDefaultViewer: mockOpenImageInDefaultViewer,
-}))
+vi.mock("../utils/image-open.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../utils/image-open.js")>()
+	return {
+		...actual,
+		draftImagePath: (_cacheDir: string, id: number) => `/cache/draft-${id}.png`,
+		openImageInDefaultViewer: mockOpenImageInDefaultViewer,
+	}
+})
 
 vi.mock("./user-image-preview-settings.js", () => ({
 	readUserImagePreviewMode: mockReadUserImagePreviewMode,
@@ -242,7 +246,7 @@ describe("clipboard-image extension", () => {
 	let pasteHandler: (() => void) | undefined
 	let dropHandler: ((text: string, cwd: string) => boolean) | undefined
 	let markersEditedHandler: ((present: Set<number>) => void) | undefined
-	let markerClickHandler: ((id: number, openDefaultViewer: boolean) => void) | undefined
+	let markerClickHandler: ((id: number, openDefaultViewer: boolean) => boolean) | undefined
 	function markersEdited(present: Set<number>): void {
 		if (!markersEditedHandler) throw new Error("markers-edited handler not registered")
 		markersEditedHandler(present)
@@ -254,7 +258,7 @@ describe("clipboard-image extension", () => {
 			| ((present: Set<number>) => void)
 			| undefined
 		markerClickHandler = mockSetImageMarkerClickHandler.mock.calls[0]?.[0] as
-			| ((id: number, openDefaultViewer: boolean) => void)
+			| ((id: number, openDefaultViewer: boolean) => boolean)
 			| undefined
 	})
 
@@ -765,6 +769,21 @@ describe("clipboard-image extension", () => {
 			expect(mockInsertTextAtPromptCursor).toHaveBeenCalledWith("[Image #2]")
 		})
 
+		it("remounts the draft preview widget after extension reload", () => {
+			mockReadUserImagePreviewMode.mockReturnValue("always")
+			const { pi, ctx } = startVisionSession()
+			const p = join(tmpDir, "cat.png")
+			writeFileSync(p, PNG_BYTES)
+			drop(p)
+			vi.mocked(ctx.ui.setWidget).mockClear()
+
+			startSession(pi, ctx, "reload")
+
+			expect(ctx.ui.setWidget).toHaveBeenCalledWith("clipboard-image-preview", expect.any(Function), {
+				placement: "aboveEditor",
+			})
+		})
+
 		it("marker removal detaches the pending drop and clears the indicator", async () => {
 			const { pi, ctx } = startVisionSession()
 			const p = join(tmpDir, "cat.png")
@@ -1102,6 +1121,54 @@ describe("clipboard-image extension", () => {
 			} finally {
 				setCapabilities(capabilities)
 			}
+		})
+
+		it.each<{ name: string; disable: (pi: ExtensionAPI) => void }>([
+			{
+				name: "regular mode",
+				disable: () => {
+					mockPreviewTuiMode.value = "regular"
+				},
+			},
+			{
+				name: "Show images off",
+				disable: (pi) => {
+					pi.getSettings = () => ({ terminal: { showImages: false } })
+				},
+			},
+			{
+				name: "no terminal image protocol",
+				disable: () => setCapabilities({ images: null, trueColor: true, hyperlinks: false }),
+			},
+		])("rejects plain preview clicks in $name but still opens on command-click", async ({ disable }) => {
+			const capabilities = { ...getCapabilities() }
+			try {
+				setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false })
+				const pi = makeMockPi()
+				clipboardImageExtension(pi)
+				startSession(pi, makeMockCtx())
+				mockReadClipboardImage.mockResolvedValue({ bytes: Buffer.from([1, 2, 3, 4]), mimeType: "image/png" })
+				pasteHandler?.()
+				await settle()
+				disable(pi)
+
+				expect(markerClickHandler?.(1, false)).toBe(false)
+				expect(markerClickHandler?.(1, true)).toBe(true)
+				await vi.waitFor(() => expect(mockOpenImageInDefaultViewer).toHaveBeenLastCalledWith("/cache/draft-1.png"))
+			} finally {
+				setCapabilities(capabilities)
+			}
+		})
+
+		it("rejects a plain click without a pending image but handles its command-click warning", () => {
+			const pi = makeMockPi()
+			clipboardImageExtension(pi)
+			const ctx = makeMockCtx()
+			startSession(pi, ctx)
+
+			expect(markerClickHandler?.(99, false)).toBe(false)
+			expect(markerClickHandler?.(99, true)).toBe(true)
+			expect(ctx.ui.notify).toHaveBeenCalledWith("[Image #99] is not available to open", "warning")
 		})
 
 		it("shows a pending image immediately when preview mode is always", async () => {

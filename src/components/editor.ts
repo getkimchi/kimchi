@@ -64,8 +64,8 @@ export class PromptEditor extends CustomEditor {
 	 * a fully restored marker (e.g. undo) re-arms it.
 	 */
 	onImageMarkersEdited?: (presentIds: Set<number>) => void
-	/** Left-clicking a draft chip toggles its preview; command-clicking opens it in the default viewer. */
-	onImageMarkerClick?: (id: number, openDefaultViewer: boolean) => void
+	/** Return true when a draft-chip click toggled a preview or opened its default viewer. */
+	onImageMarkerClick?: (id: number, openDefaultViewer: boolean) => boolean
 	/**
 	 * Buffer for a bracketed paste whose opener arrived without its closer in
 	 * the same input chunk. We cannot defer this to upstream: upstream completes
@@ -155,8 +155,7 @@ export class PromptEditor extends CustomEditor {
 	override handleMouse(event: TuiMouseEvent) {
 		if (event.type === "click" && event.button === "left" && this.onImageMarkerClick) {
 			const region = imagePreviewRegionAt(collectImageMarkerRegions(this.render(event.width)), event.x, event.y)
-			if (region) {
-				this.onImageMarkerClick(region.id, isNativeModifierPressed("command"))
+			if (region && this.onImageMarkerClick(region.id, isNativeModifierPressed("command"))) {
 				return { handled: true }
 			}
 		}

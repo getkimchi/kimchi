@@ -10,7 +10,12 @@ import { getNativeClipboard } from "../utils/clipboard-native-harness.js"
 import { readClipboardImage } from "../utils/clipboard-read.js"
 import { droppedImagePathCandidate } from "../utils/dropped-image-path.js"
 import { buildImageMarker, parseImageMarkers, stripImageMarkers } from "../utils/image-marker.js"
-import { draftImagePath, openImageInDefaultViewer } from "../utils/image-open.js"
+import {
+	draftImagePath,
+	imageOpenFailureMessage,
+	imageOpenUnavailableMessage,
+	openImageInDefaultViewer,
+} from "../utils/image-open.js"
 import {
 	addImage,
 	clearSessionImages,
@@ -22,7 +27,7 @@ import {
 	setImageCacheDir,
 } from "../utils/image-registry.js"
 import { extractTypedImagePaths } from "../utils/typed-image-paths.js"
-import { createDraftImagePreviewComponent } from "./draft-image-preview.js"
+import { canShowDraftImagePreview, createDraftImagePreviewComponent } from "./draft-image-preview.js"
 import { getSideChatHost } from "./side-chat/harness.js"
 import {
 	insertTextAtPromptCursor,
@@ -382,7 +387,7 @@ function draftPreviewSources(mode: UserImagePreviewMode) {
 	const inline = inlineDraftImages()
 	return inline.map((entry) => ({
 		id: entry.inlineId,
-		source: entry.image,
+		source: () => entry.image,
 		visibility: resolveUserImagePreviewVisibility(draftPreviewVisibility.get(entry.inlineId), mode, inline.length),
 	}))
 }
@@ -413,8 +418,8 @@ function updateDraftPreviewMount(): void {
 	)
 }
 
-function toggleDraftPreview(id: number): void {
-	if (!pendingImages.some((entry) => entry.inlineId === id)) return
+function toggleDraftPreview(id: number): boolean {
+	if (!pendingImages.some((entry) => entry.inlineId === id)) return false
 	draftPreviewSelectionId = id
 	draftPreviewVisibility.set(
 		id,
@@ -425,6 +430,7 @@ function toggleDraftPreview(id: number): void {
 		),
 	)
 	updateDraftPreviewMount()
+	return true
 }
 
 function openDraftImageInDefaultViewer(id: number): void {
@@ -436,22 +442,30 @@ function openDraftImageInDefaultViewer(id: number): void {
 			const cacheDir = getImageCacheDir(sessionIdOf(ctx))
 			const path = registeredPath ?? (pending && cacheDir ? draftImagePath(cacheDir, id, pending.image) : undefined)
 			if (!path) {
-				ctx?.ui.notify(`[Image #${id}] is not available to open`, "warning")
+				ctx?.ui.notify(imageOpenUnavailableMessage(id), "warning")
 				return
 			}
 			await openImageInDefaultViewer(path)
 		} catch (error) {
-			ctx?.ui.notify(
-				`Could not open [Image #${id}] in the default viewer: ${error instanceof Error ? error.message : String(error)}`,
-				"warning",
-			)
+			ctx?.ui.notify(imageOpenFailureMessage(id, error), "warning")
 		}
 	})()
 }
 
 setImageMarkerClickHandler((id, openDefaultViewer) => {
-	if (openDefaultViewer) openDraftImageInDefaultViewer(id)
-	else toggleDraftPreview(id)
+	if (openDefaultViewer) {
+		openDraftImageInDefaultViewer(id)
+		return true
+	}
+	if (
+		!canShowDraftImagePreview({
+			isFullscreen: () => getSideChatHost()?.isFullscreen() ?? false,
+			terminalSettings: () => readUserImagePreviewDisplaySettings(currentPi ?? undefined),
+		})
+	) {
+		return false
+	}
+	return toggleDraftPreview(id)
 })
 
 function updateIndicator(): void {
@@ -507,6 +521,9 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 		if (ctx.mode === "tui") {
 			currentCtx = ctx
 			currentPi = pi
+			// Upstream disposes extension widgets during extension reload but
+			// retains pending drops. Force their remount before the update below.
+			if (event.reason === "reload") draftPreviewWidgetSessionId = null
 			// Only a REPLACEMENT session starts clean. The very first
 			// session_start can fire moments AFTER the editor already accepted a
 			// paste/drop (the prompt renders before the session finishes

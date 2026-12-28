@@ -12,31 +12,30 @@ interface DraftImagePreviewOptions {
 	theme: Theme
 }
 
+/** Whether the current TUI can display any draft preview. */
+export function canShowDraftImagePreview(
+	options: Pick<DraftImagePreviewOptions, "isFullscreen" | "terminalSettings">,
+): boolean {
+	if (!options.isFullscreen()) return false
+	const settings = options.terminalSettings()
+	return settings.showImages && Boolean(getCapabilities().images)
+}
+
 /** Compact right-aligned image row shown by the above-editor widget. */
 export function createDraftImagePreviewComponent(options: DraftImagePreviewOptions): Component {
 	let cachedKey: string | undefined
 	let cachedLines: readonly string[] = []
-	let nextImageIdentity = 1
-	const imageIdentities = new WeakMap<object, number>()
-	const imageIdentity = (image: object): number => {
-		let identity = imageIdentities.get(image)
-		if (identity === undefined) {
-			identity = nextImageIdentity++
-			imageIdentities.set(image, identity)
-		}
-		return identity
-	}
 	return {
 		render(width: number): readonly string[] {
+			if (!canShowDraftImagePreview(options)) return []
 			const settings = options.terminalSettings()
-			if (!options.isFullscreen() || settings.showImages === false || !getCapabilities().images) return []
 			const sources = options.sources(settings.previewMode)
 			if (sources.length === 0) return []
 
 			const configuredWidth = settings.imageWidthCells
 			const selectedId = options.selectedId()
 			const key = `${width}:${configuredWidth}:${selectedId}:${sources
-				.map((source) => `${source.id}:${source.visibility}:${imageIdentity(source.source)}`)
+				.map((source) => `${source.id}:${source.visibility}`)
 				.join("|")}`
 			if (cachedKey === key) return cachedLines
 

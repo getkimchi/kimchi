@@ -14,11 +14,14 @@
 import {
 	AssistantMessageComponent,
 	initTheme,
+	SettingsSelectorComponent,
 	ToolExecutionComponent,
 	UserMessageComponent,
 } from "@earendil-works/pi-coding-agent"
 import { Container } from "@earendil-works/pi-tui"
-import { beforeAll, describe, expect, it } from "vitest"
+import { beforeAll, describe, expect, it, vi } from "vitest"
+import { patchUserMessageRender } from "./tool-rendering.js"
+import { patchUserImagePreviewSettingsEntry } from "./user-image-preview-settings-ui.js"
 
 // ToolExecutionComponent and UserMessageComponent constructors access the theme
 // singleton at construction time. Initialise it once with the default theme so
@@ -98,6 +101,14 @@ describe("UserMessageComponent prototype compatibility", () => {
 		expect(typeof proto.render).toBe("function")
 	})
 
+	it("has prototype.handleMouse as a function", () => {
+		expect(typeof proto.handleMouse).toBe("function")
+	})
+
+	it("has prototype.invalidate as a function", () => {
+		expect(typeof proto.invalidate).toBe("function")
+	})
+
 	it("instance's first child is the Markdown component (upstream pi: no Box wrapper)", () => {
 		const instance = new UserMessageComponent("test")
 		const md = (instance as any).children?.[0]
@@ -114,6 +125,38 @@ describe("UserMessageComponent prototype compatibility", () => {
 		expect(Array.isArray(lines)).toBe(true)
 		expect(lines.length).toBeGreaterThan(0)
 		expect(typeof lines[0]).toBe("string")
+	})
+
+	it("delegates a non-marker mouse event to the original handler unchanged", () => {
+		const original = proto.handleMouse
+		const calls: unknown[] = []
+		const originalResult = { handled: true, focus: true }
+		proto.handleMouse = (event: unknown) => {
+			calls.push(event)
+			return originalResult
+		}
+		try {
+			patchUserMessageRender()
+			const instance = new UserMessageComponent("plain text, no image marker")
+			const event = {
+				type: "click",
+				button: "left",
+				x: 1,
+				y: 0,
+				screenX: 1,
+				screenY: 0,
+				width: 80,
+				height: 1,
+				shift: false,
+				alt: false,
+				ctrl: false,
+			}
+
+			expect(instance.handleMouse(event as any)).toBe(originalResult)
+			expect(calls).toEqual([event])
+		} finally {
+			proto.handleMouse = original
+		}
 	})
 })
 
@@ -194,9 +237,31 @@ describe("Container prototype compatibility (patchGlobalToolBorders)", () => {
 		expect(typeof proto.render).toBe("function")
 	})
 
+	it("has prototype.addChild as a function", () => {
+		const proto = Container.prototype as unknown as Record<string, unknown>
+		expect(typeof proto.addChild).toBe("function")
+	})
+
 	it("render() on a bare Container returns a string array", () => {
 		const c = new Container()
 		const lines = c.render(40)
 		expect(Array.isArray(lines)).toBe(true)
+	})
+
+	it("real addChild patch injects the settings row and preserves original children", () => {
+		patchUserImagePreviewSettingsEntry()
+		const selector = new Container()
+		Object.setPrototypeOf(selector, SettingsSelectorComponent.prototype)
+		const settingsList = { items: [], onChange: vi.fn() }
+
+		selector.addChild(settingsList as any)
+
+		expect(selector.children).toContain(settingsList)
+		expect(settingsList.items).toHaveLength(1)
+		expect(settingsList.items[0]).toMatchObject({
+			id: "user-image-previews",
+			label: "User image previews",
+			values: ["on-click", "always"],
+		})
 	})
 })

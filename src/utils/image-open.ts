@@ -17,6 +17,15 @@ export function draftImagePath(cacheDir: string, id: number, image: ImageContent
 	return path
 }
 
+export function imageOpenUnavailableMessage(id: number): string {
+	return `[Image #${id}] is not available to open`
+}
+
+export function imageOpenFailureMessage(id: number, error: unknown): string {
+	const detail = error instanceof Error ? error.message : String(error)
+	return `Could not open [Image #${id}] in the default viewer: ${detail}`
+}
+
 export async function openImageInDefaultViewer(path: string): Promise<void> {
 	await openUrlInBrowser(path)
 }

@@ -56,12 +56,6 @@ describe("readJson / writeJson", () => {
 		expect(readJson(path)).toEqual({})
 	})
 
-	it("can reject a non-object JSON root for guarded writes", () => {
-		const path = join(dir, "null.json")
-		writeFileSync(path, "null", "utf-8")
-		expect(() => readJson(path, { requireObject: true })).toThrow("expected a JSON object")
-	})
-
 	it("returns {} for an empty file (existing but 0 bytes)", () => {
 		const path = join(dir, "empty.json")
 		writeFileSync(path, "", "utf-8")

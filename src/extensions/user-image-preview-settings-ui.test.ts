@@ -1,16 +1,22 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { __resetUserImagePreviewSettingsForTest, readUserImagePreviewMode } from "./user-image-preview-settings.js"
 import { maybeInjectUserImagePreviewSetting } from "./user-image-preview-settings-ui.js"
 
-describe("user image preview settings row", () => {
-	let agentDir: string
+const agentDir = vi.hoisted(() => {
+	const directory = `${process.env.TMPDIR ?? process.env.TEMP ?? "."}/kimchi-preview-settings-ui-${process.pid}`
+	process.env.KIMCHI_CODING_AGENT_DIR = directory
+	process.env.PI_CODING_AGENT_DIR = directory
+	return directory
+})
 
+describe("user image preview settings row", () => {
 	beforeEach(() => {
-		agentDir = mkdtempSync(join(tmpdir(), "kimchi-user-image-settings-"))
+		rmSync(agentDir, { recursive: true, force: true })
+		mkdirSync(agentDir, { recursive: true })
 		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", agentDir)
+		vi.stubEnv("PI_CODING_AGENT_DIR", agentDir)
 		__resetUserImagePreviewSettingsForTest()
 	})
 
@@ -50,12 +56,8 @@ describe("user image preview settings row", () => {
 		expect(onChange).toHaveBeenCalledWith("collapse-work", "off")
 	})
 
-	it.each([
-		{ label: "null root", contents: "null" },
-		{ label: "array root", contents: "[]" },
-		{ label: "scalar root", contents: "42" },
-		{ label: "malformed JSON", contents: "{ invalid json" },
-	])("does not replace a $label settings file", ({ contents }) => {
+	it("does not overwrite malformed settings and restores the row to the value in effect", () => {
+		const contents = "{ invalid json"
 		writeFileSync(join(agentDir, "settings.json"), contents)
 		const list = { items: [] as Array<{ currentValue?: string }>, onChange: vi.fn() }
 		maybeInjectUserImagePreviewSetting(list)

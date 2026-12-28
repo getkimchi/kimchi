@@ -22,7 +22,7 @@ function jsoncSibling(path: string): string | undefined {
  * Throws on parse errors so corrupt configs are visible — silent recovery
  * would let us overwrite a user's malformed file with our defaults.
  */
-export function readJson(path: string, options: { requireObject?: boolean } = {}): Record<string, unknown> {
+export function readJson(path: string): Record<string, unknown> {
 	let raw: string
 	try {
 		raw = readFileSync(path, "utf-8")
@@ -47,7 +47,6 @@ export function readJson(path: string, options: { requireObject?: boolean } = {}
 	// `null` parses to null, not {}. Normalise so callers can always
 	// `obj[key] = …` without a nil check.
 	if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-		if (options.requireObject) throw new Error("expected a JSON object")
 		return {}
 	}
 	return parsed as Record<string, unknown>

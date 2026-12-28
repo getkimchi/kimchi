@@ -1,18 +1,16 @@
-import type { ImageContent } from "@earendil-works/pi-ai"
 import { getCapabilities, setCapabilities, type TerminalCapabilities } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { createDraftImagePreviewComponent } from "./draft-image-preview.js"
 import type { UserImagePreviewEntry } from "./user-image-preview-row.js"
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC"
-const SECOND_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=="
 const theme = { fg: (_name: string, text: string) => text } as never
 
 function entries(count: number): UserImagePreviewEntry[] {
 	return Array.from({ length: count }, (_, index) => ({
 		id: index + 1,
-		source: { type: "image", data: PNG, mimeType: "image/png" },
-		visibility: "small",
+		source: () => ({ type: "image" as const, data: PNG, mimeType: "image/png" }),
+		visibility: "small" as const,
 	}))
 }
 
@@ -42,15 +40,11 @@ describe("draft image preview", () => {
 		expect(lines.find((line) => line.includes("\x1b_G"))?.endsWith("│")).toBe(true)
 	})
 
-	it("avoids base64 cache keys and responds to image and settings changes", () => {
+	it("caches by id and visibility while following real preview state changes", () => {
 		let reads = 0
-		let source: ImageContent = {
-			type: "image",
-			mimeType: "image/png",
-			get data() {
-				reads += 1
-				return PNG
-			},
+		const source = () => {
+			reads += 1
+			return { type: "image" as const, data: PNG, mimeType: "image/png" }
 		}
 		let imageWidthCells = 7
 		let showImages = true
@@ -68,9 +62,9 @@ describe("draft image preview", () => {
 		component.render(80)
 		expect(reads).toBe(0)
 
-		source = { type: "image", data: SECOND_PNG, mimeType: "image/png" }
-		sources[0] = { id: 1, source, visibility: "configured" }
-		expect(component.render(80).join("\n")).toContain(SECOND_PNG)
+		sources[0].visibility = "expanded"
+		expect(component.render(80).find((line) => line.includes("\x1b_G"))).toContain("c=64")
+		sources[0].visibility = "configured"
 		imageWidthCells = 12
 		expect(component.render(80).find((line) => line.includes("\x1b_G"))).toContain("c=12")
 		showImages = false

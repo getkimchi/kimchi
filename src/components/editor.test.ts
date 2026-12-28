@@ -17,11 +17,42 @@ function stripAnsi(s: string): string {
 
 describe("PromptEditor", () => {
 	describe("image marker click interception", () => {
+		it("delegates a rejected preview click to the normal editor handler", () => {
+			const baseline = makeEditor().editor
+			const { editor } = makeEditor()
+			baseline.handleInput("[Image #1] tail")
+			editor.handleInput("[Image #1] tail")
+			editor.onImageMarkerClick = () => false
+			const lines = editor.render(80)
+			const y = lines.findIndex((line) => line.includes("[Image #1]"))
+			const x = stripAnsi(lines[y] ?? "").indexOf("[Image #1]")
+			const event = {
+				type: "click" as const,
+				button: "left" as const,
+				x,
+				y,
+				screenX: x,
+				screenY: y,
+				width: 80,
+				height: lines.length,
+				shift: false,
+				alt: false,
+				ctrl: false,
+			}
+
+			const expected = baseline.handleMouse(event)
+			expect(editor.handleMouse(event)).toEqual(expected)
+			expect(editor.getCursor()).toEqual(baseline.getCursor())
+		})
+
 		it("distinguishes a native command click from ordinary preview toggles", () => {
 			const { editor } = makeEditor()
 			editor.handleInput("[Image #3]")
 			const calls: Array<{ id: number; openViewer: boolean }> = []
-			editor.onImageMarkerClick = (id, openViewer) => calls.push({ id, openViewer })
+			editor.onImageMarkerClick = (id, openViewer) => {
+				calls.push({ id, openViewer })
+				return true
+			}
 			const lines = editor.render(80)
 			const y = lines.findIndex((line) => line.includes("[Image #3]"))
 			const x = stripAnsi(lines[y] ?? "").indexOf("[Image #3]")
@@ -53,7 +84,10 @@ describe("PromptEditor", () => {
 			const { editor } = makeEditor()
 			editor.handleInput(`${prefix}[Image #2]`)
 			const clicked: number[] = []
-			editor.onImageMarkerClick = (id) => clicked.push(id)
+			editor.onImageMarkerClick = (id) => {
+				clicked.push(id)
+				return true
+			}
 			const lines = editor.render(80)
 			const y = lines.findIndex((line) => line.includes("[Image #2]"))
 			const click = (x: number) =>

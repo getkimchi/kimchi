@@ -67,11 +67,19 @@ import toolRenderingExtension, {
 } from "./tool-rendering.js"
 import { __resetUserImagePreviewSettingsForTest, writeUserImagePreviewMode } from "./user-image-preview-settings.js"
 
-const { mockOpenImageInDefaultViewer, mockCommandModifierPressed, mockPreviewTuiMode } = vi.hoisted(() => ({
-	mockOpenImageInDefaultViewer: vi.fn(async () => {}),
-	mockCommandModifierPressed: vi.fn(() => false),
-	mockPreviewTuiMode: { value: "fullscreen" },
-}))
+const { mockOpenImageInDefaultViewer, mockCommandModifierPressed, mockPreviewTuiMode, previewAgentDir } = vi.hoisted(
+	() => {
+		const previewAgentDir = `${process.env.TMPDIR ?? process.env.TEMP ?? "."}/kimchi-tool-rendering-preview-${process.pid}`
+		process.env.KIMCHI_CODING_AGENT_DIR = previewAgentDir
+		process.env.PI_CODING_AGENT_DIR = previewAgentDir
+		return {
+			mockOpenImageInDefaultViewer: vi.fn(async () => {}),
+			mockCommandModifierPressed: vi.fn(() => false),
+			mockPreviewTuiMode: { value: "fullscreen" },
+			previewAgentDir,
+		}
+	},
+)
 
 vi.mock("open", () => ({ default: mockOpenImageInDefaultViewer }))
 vi.mock("@earendil-works/pi-tui/dist/native-modifiers.js", () => ({
@@ -242,7 +250,10 @@ describe("user image previews", () => {
 		capabilities = { ...getCapabilities() }
 		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false })
 		cacheDir = mkdtempSync(join(tmpdir(), "kimchi-user-image-preview-"))
-		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", cacheDir)
+		rmSync(previewAgentDir, { recursive: true, force: true })
+		mkdirSync(previewAgentDir, { recursive: true })
+		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", previewAgentDir)
+		vi.stubEnv("PI_CODING_AGENT_DIR", previewAgentDir)
 		__resetUserImagePreviewSettingsForTest()
 		writeUserImagePreviewMode("on-click")
 		mockPreviewTuiMode.value = "fullscreen"
@@ -261,6 +272,7 @@ describe("user image previews", () => {
 		await harness.emit("session_shutdown", {}, context)
 		setCapabilities(capabilities)
 		rmSync(cacheDir, { recursive: true, force: true })
+		rmSync(previewAgentDir, { recursive: true, force: true })
 		__resetImageRegistryForTest()
 		__resetClipboardImageForTest()
 		setImageTranscoder(undefined)
@@ -355,6 +367,44 @@ describe("user image previews", () => {
 		expect(component.render(80).find((line) => line.includes("\x1b_G"))).toContain("c=60")
 	})
 
+	it("does not resolve collapsed on-click images until a marker reveals one", async () => {
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		const registry = await import("../utils/image-registry.js")
+		const resolver = vi.spyOn(registry, "resolveImageContentById")
+		try {
+			const component = new UserMessageComponent("[Image #1] inspect this")
+			expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(false)
+			expect(resolver).not.toHaveBeenCalled()
+
+			expect(clickMarker(component)).toMatchObject({ handled: true })
+			expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(true)
+			expect(resolver).toHaveBeenCalledOnce()
+			expect(resolver).toHaveBeenCalledWith(sessionId, 1)
+		} finally {
+			resolver.mockRestore()
+		}
+	})
+
+	it("resolves only the three drawn always-mode images, not the +2 overflow", async () => {
+		writeUserImagePreviewMode("always")
+		for (const id of [1, 2, 3, 4, 5]) {
+			addImage(sessionId, id, { type: "image", data: png, mimeType: "image/png" })
+		}
+		const registry = await import("../utils/image-registry.js")
+		const resolver = vi.spyOn(registry, "resolveImageContentById")
+		try {
+			const component = new UserMessageComponent("[Image #1] [Image #2] [Image #3] [Image #4] [Image #5]")
+			const lines = component.render(80)
+			const imageLine = lines.find((line) => line.includes("\x1b_G"))
+
+			expect(imageLine?.split("\x1b_G")).toHaveLength(4)
+			expect(lines.join("\n")).toContain("+2 images")
+			expect(resolver.mock.calls.map(([, id]) => id)).toEqual([3, 4, 5])
+		} finally {
+			resolver.mockRestore()
+		}
+	})
+
 	it("opens a sent image with the default viewer on Cmd+Click without changing visibility", async () => {
 		const entry = addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
 		const component = new UserMessageComponent("[Image #1] inspect this")
@@ -367,6 +417,81 @@ describe("user image previews", () => {
 		mockCommandModifierPressed.mockReturnValue(false)
 		clickMarker(component)
 		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(true)
+	})
+
+	it("warns when command-click cannot open a sent image in the default viewer", async () => {
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		const component = new UserMessageComponent("[Image #1] inspect this")
+		mockCommandModifierPressed.mockReturnValue(true)
+		mockOpenImageInDefaultViewer.mockRejectedValue(new Error("No image viewer available"))
+
+		expect(clickMarker(component)).toMatchObject({ handled: true })
+		await vi.waitFor(() =>
+			expect(context.ui.notify).toHaveBeenCalledWith(
+				"Could not open [Image #1] in the default viewer: No image viewer available",
+				"warning",
+			),
+		)
+	})
+
+	it("warns when a rendered sent-image marker is no longer registered", () => {
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		const component = new UserMessageComponent("[Image #1] inspect this")
+		component.render(80)
+		__resetImageRegistryForTest()
+		mockCommandModifierPressed.mockReturnValue(true)
+
+		expect(clickMarker(component)).toMatchObject({ handled: true })
+		expect(context.ui.notify).toHaveBeenCalledWith("[Image #1] is not available to open", "warning")
+	})
+
+	it("keeps the active TUI notifier through unrelated TUI and ACP shutdowns", async () => {
+		const previousContext = context
+		const otherSessionId = "other-image-open-warning-session"
+		const otherCacheDir = mkdtempSync(join(tmpdir(), "kimchi-image-open-warning-"))
+		try {
+			const otherContext = createContext({
+				sessionManager: { getSessionId: () => otherSessionId, getSessionDir: () => otherCacheDir },
+			})
+			await harness.emit("session_start", { reason: "start" }, otherContext)
+			context = otherContext
+			await harness.emit("session_shutdown", {}, previousContext)
+			const acpContext = createContext({
+				mode: "rpc",
+				sessionManager: { getSessionId: () => "acp-image-open-warning", getSessionDir: () => otherCacheDir },
+			})
+			await harness.emit("session_start", { reason: "start" }, acpContext)
+			await harness.emit("session_shutdown", {}, acpContext)
+			addImage(otherSessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+			const component = new UserMessageComponent("[Image #1] inspect this")
+			mockCommandModifierPressed.mockReturnValue(true)
+			mockOpenImageInDefaultViewer.mockRejectedValue(new Error("viewer failed"))
+
+			expect(clickMarker(component)).toMatchObject({ handled: true })
+			await vi.waitFor(() =>
+				expect(otherContext.ui.notify).toHaveBeenCalledWith(
+					"Could not open [Image #1] in the default viewer: viewer failed",
+					"warning",
+				),
+			)
+			expect(previousContext.ui.notify).not.toHaveBeenCalled()
+			expect(acpContext.ui.notify).not.toHaveBeenCalled()
+		} finally {
+			rmSync(otherCacheDir, { recursive: true, force: true })
+		}
+	})
+
+	it("refreshes non-PNG always previews when invalidate reports transcoder readiness", () => {
+		writeUserImagePreviewMode("always")
+		setImageTranscoder(undefined)
+		addImage(sessionId, 1, { type: "image", data: "/9j/4AAQSkZJRg==", mimeType: "image/jpeg" })
+		const component = new UserMessageComponent("[Image #1] inspect this")
+		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(false)
+
+		setImageTranscoder(() => png)
+		component.invalidate()
+
+		expect(component.render(80).some((line) => line.includes(`;${png}\x1b\\`))).toBe(true)
 	})
 
 	it("uses the registered PNG transcoder for non-PNG attachments on Kitty terminals", () => {

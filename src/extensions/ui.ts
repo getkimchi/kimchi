@@ -291,9 +291,10 @@ export function setImageMarkersEditedHandler(handler: (presentIds: Set<number>) 
 
 // Registered by the clipboard-image extension: normal left clicks toggle a
 // draft preview; the editor reports an OS-level command click separately.
-let imageMarkerClickHandler: ((id: number, openDefaultViewer: boolean) => void) | undefined
+// Return false to let the editor handle an unavailable preview click normally.
+let imageMarkerClickHandler: ((id: number, openDefaultViewer: boolean) => boolean) | undefined
 
-export function setImageMarkerClickHandler(handler: (id: number, openDefaultViewer: boolean) => void): void {
+export function setImageMarkerClickHandler(handler: (id: number, openDefaultViewer: boolean) => boolean): void {
 	imageMarkerClickHandler = handler
 }
 

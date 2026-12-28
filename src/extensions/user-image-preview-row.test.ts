@@ -4,6 +4,7 @@ import {
 	getCapabilities,
 	ScrollView,
 	setCapabilities,
+	setImageTranscoder,
 	type TerminalCapabilities,
 	TuiAltScreen,
 	visibleWidth,
@@ -33,7 +34,7 @@ const SECOND_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8
 const source: ImageContent = { type: "image", mimeType: "image/png", data: PNG }
 
 function entry(id: number, visibility: UserImagePreviewEntry["visibility"], image = source): UserImagePreviewEntry {
-	return { id, source: image, visibility }
+	return { id, source: () => image, visibility }
 }
 
 function entries(count: number, visibility: UserImagePreviewVisibility, firstSource = source): UserImagePreviewEntry[] {
@@ -156,6 +157,20 @@ describe("user image preview layout", () => {
 			configuredWidth: configuredWidth ?? 60,
 		})
 		expect(rendered.lines.find((line) => line.includes("\x1b_G"))).toContain(`c=${imageWidth}`)
+	})
+
+	it("omits an unconvertible gallery image without a blank cell or click region", () => {
+		setImageTranscoder(undefined)
+		const rendered = gallery(
+			[entry(1, "small"), entry(2, "small", { type: "image", mimeType: "image/jpeg", data: "/9j/4AAQSkZJRg==" })],
+			{ width: 80, availableWidth: 77 },
+		)
+
+		const topBorder = rendered.lines.find((line) => line.includes("┌"))
+		expect(topBorder?.match(/┌/g)).toHaveLength(1)
+		expect(visibleWidth(topBorder ?? "")).toBe(22)
+		expect(rendered.lines.some((line) => line.includes(PNG))).toBe(true)
+		expect(rendered.regions.map((region) => region.id)).toEqual([1])
 	})
 
 	it("places every image and right border at its allocated cells on both protocols", () => {

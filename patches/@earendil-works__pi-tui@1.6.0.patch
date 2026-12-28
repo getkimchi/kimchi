@@ -269,7 +269,7 @@ index 7e995a3ab8c67ddf9f9b54527e1a9361585929ab..48ee8990206827b15d3ad92852bfd403
          }
          const result = [...emptyLines, ...contentLines, ...emptyLines];
 diff --git a/dist/terminal-image.js b/dist/terminal-image.js
-index ecac64ba6666f8c28943ff8e5bdd6870460bc77b..3ea69138bf90fb6b336b9e7e4d5e06855459f29e 100644
+index ecac64ba6666f8c28943ff8e5bdd6870460bc77b..23d9b5d874bdea53f61dc44ca84a1ffa9a2bef44 100644
 --- a/dist/terminal-image.js
 +++ b/dist/terminal-image.js
 @@ -171,14 +171,23 @@ export function isImageLine(line) {
@@ -380,7 +380,7 @@ index ecac64ba6666f8c28943ff8e5bdd6870460bc77b..3ea69138bf90fb6b336b9e7e4d5e0685
      };
  }
  const KITTY_PLACEMENT_CONTROL_KEYS = new Set([
-@@ -348,70 +397,135 @@ const KITTY_PLACEMENT_CONTROL_KEYS = new Set([
+@@ -348,70 +397,133 @@ const KITTY_PLACEMENT_CONTROL_KEYS = new Set([
      "H",
      "V",
  ]);
@@ -502,8 +502,6 @@ index ecac64ba6666f8c28943ff8e5bdd6870460bc77b..3ea69138bf90fb6b336b9e7e4d5e0685
 +    if (transmissions.length <= 1) {
 +        const transmission = transmissions[0];
 +        if (!transmission?.metadata || hiddenRows >= transmission.metadata.rows)
-+            return line;
-+        if (hiddenRows === 0 && visibleRows >= transmission.metadata.rows)
 +            return line;
 +        return `${line.slice(0, transmission.start)}${cropKittyImageTransmission(line, transmission, hiddenRows, visibleRows)}${line.slice(transmission.end)}`;
 +    }

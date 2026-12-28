@@ -52,7 +52,7 @@ import { formatDuration, formatWorkedDuration } from "../extensions/format.js"
 import { isDefaultToolEnabled, onThemeChange } from "../settings-watcher.js"
 import { lookupMcpCallLabel } from "../shared/mcp-call-lookup.js"
 import { collectImageMarkerRegions, type ImagePreviewHitRegion, imagePreviewRegionAt } from "../utils/image-marker.js"
-import { openImageInDefaultViewer } from "../utils/image-open.js"
+import { imageOpenFailureMessage, imageOpenUnavailableMessage, openImageInDefaultViewer } from "../utils/image-open.js"
 import { getImagesByIds, parseImageReferences, resolveImageContentById } from "../utils/image-registry.js"
 import { sanitizeTerminalDisplayText } from "../utils/terminal-text.js"
 import { readCodemodeContextReduction } from "./codemode/outcome.js"
@@ -649,6 +649,7 @@ const OSC133_MARKER_RE = /^(?:\x1b\]133;[ABC]\x07)+/
 
 /* Only the TUI owns these prototype components; ACP never renders them. */
 let userImagePreviewSessionId: string | undefined
+let userImagePreviewNotify: ((message: string) => void) | undefined
 
 function getUserImagePreviewRenderState() {
 	const settings = readUserImagePreviewDisplaySettings(renderSessionPi)
@@ -690,17 +691,22 @@ function appendUserImagePreviews(
 	componentState.imageCount = 0
 	if (!state.fullscreen || !state.sessionId || !state.protocol || !state.showImages) return
 
-	const images = new Map<number, ImageContent>()
-	for (const id of parseImageReferences(component.text)) {
-		const resolved = resolveImageContentById(state.sessionId, id)
-		if (resolved.kind === "ok") images.set(id, resolved.image)
-	}
-	componentState.imageCount = images.size
-	componentState.regions = collectImageMarkerRegions(lines, (id) => images.has(id))
-	const entries = [...images].map(([id, source]) => ({
-		id,
-		source,
-		visibility: resolveUserImagePreviewVisibility(componentState.visibility.get(id), state.previewMode, images.size),
+	const sessionId = state.sessionId
+	const registered = getImagesByIds(sessionId, parseImageReferences(component.text))
+	const registeredIds = new Set(registered.map((entry) => entry.id))
+	componentState.imageCount = registered.length
+	componentState.regions = collectImageMarkerRegions(lines, (id) => registeredIds.has(id))
+	const entries = registered.map((entry) => ({
+		id: entry.id,
+		source: () => {
+			const resolved = resolveImageContentById(sessionId, entry.id)
+			return resolved.kind === "ok" ? resolved.image : undefined
+		},
+		visibility: resolveUserImagePreviewVisibility(
+			componentState.visibility.get(entry.id),
+			state.previewMode,
+			registered.length,
+		),
 	}))
 	const gallery = renderUserImagePreviewGallery(entries, {
 		width,
@@ -747,10 +753,12 @@ export function patchUserMessageRender(): void {
 	const originalRender = proto.render
 	if (typeof originalRender !== "function") return
 	const originalHandleMouse = proto.handleMouse
+	const originalInvalidate = proto.invalidate
 	// User message text is immutable after construction; rebuild() (the
 	// only mutation, via setOutputPad) replaces the content box's children
-	// array, so a children-identity check covers invalidation without
-	// method patching (same reasoning as the assistant cache above).
+	// array, so children-identity detection covers ordinary content updates.
+	// Upstream's async transcoder registration calls invalidate() without
+	// changing children, so wrap it too: clear my cache and delegate.
 	proto.render = function patchedUserMessageRender(width: number) {
 		const component = this as any
 		const cached = component[MESSAGE_RENDER_CACHE]
@@ -820,6 +828,10 @@ export function patchUserMessageRender(): void {
 		}
 		return lines
 	}
+	proto.invalidate = function patchedUserImagePreviewInvalidate() {
+		delete this[MESSAGE_RENDER_CACHE]
+		originalInvalidate.call(this)
+	}
 	proto.handleMouse = function patchedUserImagePreviewMouse(event: TuiMouseEvent) {
 		if (event.type === "click" && event.button === "left") {
 			const state = userImagePreviewComponentState(this)
@@ -829,9 +841,11 @@ export function patchUserMessageRender(): void {
 					const entry = userImagePreviewSessionId
 						? getImagesByIds(userImagePreviewSessionId, [region.id])[0]
 						: undefined
-					if (entry) {
+					if (!entry) {
+						userImagePreviewNotify?.(imageOpenUnavailableMessage(region.id))
+					} else {
 						void openImageInDefaultViewer(entry.path).catch((error) => {
-							console.warn(`[image-preview] Could not open [Image #${region.id}]:`, error)
+							userImagePreviewNotify?.(imageOpenFailureMessage(region.id, error))
 						})
 					}
 					return { handled: true }
@@ -5426,7 +5440,10 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		claimRenderSession(pi, ctx.hasUI)
-		if (ctx.mode === "tui") userImagePreviewSessionId = ctx.sessionManager.getSessionId()
+		if (ctx.mode === "tui") {
+			userImagePreviewSessionId = ctx.sessionManager.getSessionId()
+			userImagePreviewNotify = (message) => ctx.ui.notify(message, "warning")
+		}
 		registerOpenAiToolOverrides()
 		registerMcpToolOverrides()
 	})
@@ -5434,6 +5451,7 @@ export default function (pi: ExtensionAPI) {
 		releaseRenderSession(pi)
 		if (ctx.mode === "tui" && userImagePreviewSessionId === ctx.sessionManager.getSessionId()) {
 			userImagePreviewSessionId = undefined
+			userImagePreviewNotify = undefined
 		}
 	})
 	pi.on("before_agent_start", async () => {
