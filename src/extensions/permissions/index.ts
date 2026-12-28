@@ -76,12 +76,11 @@ import { isDocCliCommand, isReadOnlyDocCliCommand, isUnderBundledSkillsDir } fro
 import { type BreakerOutcome, classifyToolCallViaBreaker } from "./classifier-breaker.js"
 import {
 	CLASSIFIER_RECOVERED_NOTICE,
-	CLASSIFIER_UNAVAILABLE_PROMPT_SUBTITLE,
-	CLASSIFIER_UNAVAILABLE_SUBAGENT_PROMPT_SUBTITLE,
 	classifierBlockedNotice,
 	classifierBlockReason,
 	classifierBlockReasonCodeTail,
 	classifierHealth,
+	classifierPromptSubtitle,
 } from "./classifier-health.js"
 import { resolveClassifierCandidates } from "./classifier-models.js"
 import { registerCommands } from "./commands.js"
@@ -2681,7 +2680,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 
 					// A failed classification (timeout, provider error, bad output) is not
 					// a verdict: it never confirms the call. With a prompt the user is
-					// asked under fixed outage copy (no provider diagnostics); without
+					// asked under fixed copy (no provider diagnostics); without
 					// one the call fails closed with an instructive block reason.
 					// Aborted results keep the fall-through handling — a user cancel is
 					// not an outage.
@@ -2693,7 +2692,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 								mode,
 								toolName,
 								input,
-								CLASSIFIER_UNAVAILABLE_SUBAGENT_PROMPT_SUBTITLE,
+								classifierPromptSubtitle(verdict.failureCode, true),
 								undefined,
 								verdict.failureCode,
 							)
@@ -2716,7 +2715,7 @@ function registerPermissions(pi: ExtensionAPI, options: GateOptions): void {
 						const result = await handleConfirm(event, {
 							ctx,
 							pi,
-							subtitle: CLASSIFIER_UNAVAILABLE_PROMPT_SUBTITLE,
+							subtitle: classifierPromptSubtitle(verdict.failureCode, false),
 							classifierFailureCode: verdict.failureCode,
 							session,
 							activeAborts: activeAbortControllers,
