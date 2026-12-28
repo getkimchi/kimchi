@@ -216,6 +216,7 @@ export class TelemetryContext {
 		this.currentModel = "unknown"
 		this.turnIndex = 0
 		this.lastUserMessageTurn = 0
+		this.turnRunning = false
 		this.promptStartMs = 0
 		this.lastTraceContext = undefined
 		this.sentMessages.clear()
@@ -261,14 +262,25 @@ export class TelemetryContext {
 	}
 
 	/**
-	 * Turn for a record whose producer may run around a turn boundary: the
-	 * running turn while one runs, otherwise the turn the next turn_start
-	 * will open. Input-time facts (a prompt's user or auto-load skill loads)
-	 * and facts published from another extension's turn_start handler then
-	 * get the same turn whatever order the extensions were registered in.
+	 * Turn for a record published from another extension's turn_start
+	 * handler: the running turn while one runs, otherwise the turn the next
+	 * turn_start will open. The record then gets the same turn whichever
+	 * turn_start handler runs first. By turn_start the prompt's user_message
+	 * slot is reserved, so that slot is the turn about to open.
 	 */
 	currentOrNextTurn(): number {
 		return this.turnRunning ? this.turnIndex : Math.max(this.turnIndex + 1, this.lastUserMessageTurn)
+	}
+
+	/**
+	 * Turn for a record published from an input handler, or during a turn:
+	 * the running turn while one runs, otherwise the slot the prompt's
+	 * user_message will reserve next (see stampUserMessageTurn). Input runs
+	 * before that reservation, so a slot reserved by an earlier prompt that
+	 * never started a turn belongs to that prompt, not to this one.
+	 */
+	currentOrNextPromptTurn(): number {
+		return this.turnRunning ? this.turnIndex : Math.max(this.turnIndex, this.lastUserMessageTurn) + 1
 	}
 
 	/**

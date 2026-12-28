@@ -95,6 +95,7 @@ function handleLoaded(tm: TelemetryContext, payload: Record<string, unknown>): v
 		...(source ? { "skill.source": source } : {}),
 		...(name ? { "skill.name": name } : {}),
 		"skill.success": payload.success,
-		turn_index: tm.currentOrNextTurn(),
+		// Loads are published at input (user, auto-load) or during a turn (model).
+		turn_index: tm.currentOrNextPromptTurn(),
 	})
 }

@@ -190,14 +190,28 @@ describe("skills telemetry handler: turn index", () => {
 	it("stamps facts published before a turn starts with the turn that is about to start", async () => {
 		const tm = new TelemetryContext(makeConfig())
 		handleSkillsTelemetry(tm, userLoad) // input of prompt 1
+		tm.stampUserMessageTurn() // before_agent_start: user_message gets turn 1
 		handleSkillsTelemetry(tm, sessionState) // skills-manager turn_start, before telemetry's
 		tm.advanceTurn() // telemetry turn_start: turn 1
 		handleSkillsTelemetry(tm, modelLoad) // skill_view during turn 1
 		tm.endTurn()
 		handleSkillsTelemetry(tm, userLoad) // input of prompt 2
+		tm.stampUserMessageTurn() // user_message: turn 2
 		tm.advanceTurn() // turn 2
 
 		expect(await turnIndexes(tm)).toEqual(["1", "1", "1", "2"])
+	})
+
+	it("stamps a retried prompt's loads with its own turn after a prompt that never started one", async () => {
+		const tm = new TelemetryContext(makeConfig())
+		handleSkillsTelemetry(tm, userLoad) // input of prompt 1
+		expect(tm.stampUserMessageTurn()).toBe(1) // prompt 1 fails before turn_start
+		handleSkillsTelemetry(tm, userLoad) // input of prompt 2, the retry
+		expect(tm.stampUserMessageTurn()).toBe(2)
+		handleSkillsTelemetry(tm, sessionState) // skills-manager turn_start, before telemetry's
+		expect(tm.advanceTurn()).toBe(2)
+
+		expect(await turnIndexes(tm)).toEqual(["1", "2", "2"])
 	})
 
 	it("stamps the running turn when telemetry advanced first", async () => {

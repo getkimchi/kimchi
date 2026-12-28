@@ -297,6 +297,8 @@ Issue kinds come from the list pi's skill loader keeps (the one behind the "[N s
 
 Each path reports its own loads, so one delivery counts once: `skill_view` reports entry-file loads (linked-file reads are not loads), the Claude Code `Skill` tool reports its own loads, the auto-loader reports its first delivery (not the re-send after compaction), and a `/skill:<name>` prompt reports a user load. A failed load is `skill.success: false` and has no source.
 
+`turn_index` is the running turn for records sent during a turn. A record sent before its prompt's turn starts gets the turn the prompt's run will start in, the same one its `user_message` carries, also when an earlier prompt failed before starting a turn.
+
 > **Privacy:** skill names are written by users and can name companies, customers or internal systems, so `skill.name` is sent only when the skill came from the `bundled` source **and** its name is on `BUNDLED_SKILL_NAMES` (the skills in `resources/skills/`; a test keeps the two equal). A user skill that reuses a bundled name sends no name. Paths, descriptions, skill contents, trigger keywords and prompt text are never sent. Neither are pi's issue messages: they hold full paths and, for YAML errors, lines of the skill file; only the kind is sent.
 
 **Not covered yet** (known limitations):
@@ -306,6 +308,7 @@ Each path reports its own loads, so one delivery counts once: `skill_view` repor
 - **Permission denials.** A `skill_view` call denied by a permission rule sends no `skill.loaded`; the denial is in `claude_code.tool_decision`.
 - **Disabled resource.** With the skills manager resource off, no skills records are sent by it.
 - **Rare misreport:** a skill file removed after discovery is reported as a successful `/skill:` load.
+- **Pasted ACP header:** a prompt that itself starts with the ACP rewrite's header (`Invoking skill: <name>`) is reported as a user load of that skill, though pi loads nothing. The input handler cannot tell that text from the ACP server's rewrite.
 
 ## Steer / Nudge Events
 
