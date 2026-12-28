@@ -3,6 +3,7 @@ import { readModelThinkingLevelDefaults } from "./config.js"
 import { CANONICAL_THINKING_LEVELS } from "./thinking-levels.js"
 
 export const MODEL_THINKING_SELECTION_ENTRY_TYPE = "model_effort_selection"
+export const DEFAULT_MODEL_THINKING_LEVEL: ModelThinkingLevel = "medium"
 
 const CANONICAL_LEVELS = new Set<string>(CANONICAL_THINKING_LEVELS)
 
