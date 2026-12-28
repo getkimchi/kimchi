@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { dirname, join } from "node:path"
-import { type Component, ScrollView } from "@earendil-works/pi-tui"
+import { type Component, ScrollView, stripTerminalSequences } from "@earendil-works/pi-tui"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { createSideChatHost } from "../__mocks__/side-chat-host.js"
 import { testTheme } from "../__mocks__/theme.js"
@@ -22,18 +22,21 @@ afterEach(() => vi.restoreAllMocks())
 
 function setup() {
 	const { host, setModal, lastFocus } = createSideChatHost()
+	const onSubmit = vi.fn()
+	const onDequeue = vi.fn()
 	const panel = new SideChatPanel({
 		host,
 		theme: testTheme,
 		cwd: "/tmp",
 		title: "test",
-		onSubmit: vi.fn(),
+		onSubmit,
+		onDequeue,
 		onEscape: vi.fn(),
 		onShortcut: vi.fn(() => false),
 		onHeaderAction: vi.fn(),
 		onPickHistory: vi.fn(),
 	})
-	return { host, panel, setModal, lastFocus }
+	return { host, panel, onSubmit, onDequeue, setModal, lastFocus }
 }
 
 describe("SideChatPanel keyboard routing", () => {
@@ -99,6 +102,66 @@ describe("SideChatPanel keyboard routing", () => {
 
 		expect(upstream).toBeDefined()
 		expect(local).toBe(upstream)
+	})
+})
+
+describe("SideChatPanel editor actions", () => {
+	it("clears typed submits and distinguishes Enter steering from Alt+Enter follow-up", () => {
+		const { host, panel, onSubmit } = setup()
+		panel.editor.setText("enter question")
+		panel.editor.onSubmit?.("enter question")
+		expect(onSubmit).toHaveBeenLastCalledWith("enter question", "steer")
+		expect(panel.editor.getText()).toBe("")
+
+		panel.editor.setText("pasted block")
+		vi.spyOn(panel.editor, "getExpandedText").mockReturnValue("expanded paste")
+		vi.mocked(host.keybindings.matches).mockImplementation((_data, action) => action === "app.message.followUp")
+		panel.editor.handleInput("alt+enter")
+		expect(onSubmit).toHaveBeenLastCalledWith("expanded paste", "followUp")
+		expect(panel.editor.getText()).toBe("")
+	})
+
+	it("routes the dequeue key without inserting the key into the editor", () => {
+		const { host, panel, onDequeue } = setup()
+		vi.mocked(host.keybindings.matches).mockImplementation((_data, action) => action === "app.message.dequeue")
+		panel.editor.handleInput("ctrl+alt+q")
+		expect(onDequeue).toHaveBeenCalledOnce()
+		expect(panel.editor.getText()).toBe("")
+	})
+})
+
+describe("SideChatPanel queued messages", () => {
+	it("shows dim queue lines with the configured dequeue key, then clears them", () => {
+		const { host, panel } = setup()
+		vi.mocked(host.appKeyDisplay).mockReturnValue("Ctrl+Alt+Q")
+		vi.spyOn(panel.editor, "render").mockReturnValue([])
+		const render = () => panel.root.render(60).map((line) => stripTerminalSequences(line).trim())
+
+		panel.updatePendingMessages({
+			getSteeringMessages: () => ["steer now"],
+			getFollowUpMessages: () => ["answer afterwards"],
+		})
+		const queued = render()
+		expect(queued).toContain("Steering: steer now")
+		expect(queued).toContain("Follow-up: answer afterwards")
+		expect(queued).toContain("↳ Ctrl+Alt+Q to edit all queued messages")
+
+		panel.updatePendingMessages({
+			getSteeringMessages: () => [],
+			getFollowUpMessages: () => [],
+		})
+		expect(render()).not.toEqual(expect.arrayContaining([expect.stringContaining("queued messages")]))
+	})
+
+	it("shows an empty-queue notice even while the side session is busy", () => {
+		const { panel } = setup()
+		vi.spyOn(panel.editor, "render").mockReturnValue([])
+		panel.setWorking(true)
+		panel.setNotice("No queued messages to restore")
+		panel.dispose()
+
+		const rendered = panel.root.render(60).map((line) => stripTerminalSequences(line).trim())
+		expect(rendered).toContain("No queued messages to restore")
 	})
 })
 

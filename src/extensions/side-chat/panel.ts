@@ -25,6 +25,7 @@ import {
 	Spacer,
 	sliceByColumn,
 	Text,
+	TruncatedText,
 	truncateToWidth,
 	VStack,
 	visibleWidth,
@@ -60,7 +61,8 @@ export interface SidePanelOptions {
 	theme: Theme
 	cwd: string
 	title: string
-	onSubmit(text: string): void
+	onSubmit(text: string, streamingBehavior: "steer" | "followUp"): void
+	onDequeue(): void
 	onEscape(): void
 	onShortcut(data: string): boolean
 	onHeaderAction(action: HeaderAction): void
@@ -72,6 +74,7 @@ export class SideChatPanel {
 	readonly root: VStack
 	readonly editor: CustomEditor
 	private readonly transcript = new Container()
+	private readonly pendingMessages = new Container()
 	private readonly scroll: ScrollView
 	private readonly history: HistoryList
 	private historyOpen = false
@@ -109,10 +112,20 @@ export class SideChatPanel {
 			label: "side chat",
 			focusedColor: () => (this.mode === "review" ? "success" : undefined),
 		})
-		this.editor.onSubmit = (text) => options.onSubmit(text)
+		this.editor.onSubmit = (text) => {
+			this.editor.setText("")
+			options.onSubmit(text, "steer")
+		}
 		this.editor.onEscape = () => options.onEscape()
 		this.editor.onExtensionShortcut = (data) => options.onShortcut(data)
 		this.editor.onAction("app.clear", () => this.editor.setText(""))
+		this.editor.onAction("app.message.followUp", () => {
+			const text = (this.editor.getExpandedText() ?? this.editor.getText()).trim()
+			if (!text) return
+			this.editor.setText("")
+			options.onSubmit(text, "followUp")
+		})
+		this.editor.onAction("app.message.dequeue", () => options.onDequeue())
 		this.history = new HistoryList({
 			theme,
 			onPick: (id) => options.onPickHistory(id),
@@ -131,6 +144,7 @@ export class SideChatPanel {
 			{ component: header, basis: "auto", grow: 0, shrink: 0 },
 			{ component: this.scroll, basis: 0, grow: 1, shrink: 1, minSize: 1, visible: () => !this.historyOpen },
 			{ component: this.history, basis: 0, grow: 1, shrink: 1, minSize: 1, visible: () => this.historyOpen },
+			{ component: this.pendingMessages, basis: "auto", grow: 0, shrink: 0 },
 			{ component: new DynamicLine(() => this.renderStatus()), basis: "auto", grow: 0, shrink: 0 },
 			{ component: this.editor, basis: "auto", grow: 0, shrink: 1, minSize: 3 },
 			{ component: new DynamicLine(() => this.renderHints()), basis: "auto", grow: 0, shrink: 0 },
@@ -157,6 +171,24 @@ export class SideChatPanel {
 		if (!this.historyOpen) return
 		this.historyOpen = false
 		this.focus()
+	}
+
+	updatePendingMessages(session: Pick<AgentSession, "getSteeringMessages" | "getFollowUpMessages">): void {
+		this.pendingMessages.clear()
+		const steering = session.getSteeringMessages()
+		const followUp = session.getFollowUpMessages()
+		if (steering.length > 0 || followUp.length > 0) {
+			this.pendingMessages.addChild(new Spacer(1))
+			for (const message of steering) {
+				this.pendingMessages.addChild(new TruncatedText(this.theme.fg("dim", `Steering: ${message}`), 1, 0))
+			}
+			for (const message of followUp) {
+				this.pendingMessages.addChild(new TruncatedText(this.theme.fg("dim", `Follow-up: ${message}`), 1, 0))
+			}
+			const hint = `↳ ${this.host.appKeyDisplay("app.message.dequeue")} to edit all queued messages`
+			this.pendingMessages.addChild(new TruncatedText(this.theme.fg("dim", hint), 1, 0))
+		}
+		this.host.requestRender()
 	}
 
 	get currentMode(): SidePanelMode {
@@ -379,6 +411,7 @@ export class SideChatPanel {
 	}
 
 	private renderStatus(): string {
+		if (this.notice) return ` ${this.theme.fg("muted", this.notice)}`
 		if (this.busy) {
 			const what = this.mode === "wrapping" ? "Drafting steering prompt…" : "Working…"
 			return ` ${this.theme.fg("accent", SPINNER[this.spinnerFrame] ?? "")} ${this.theme.fg("muted", what)}`
@@ -386,7 +419,7 @@ export class SideChatPanel {
 		if (this.mode === "review") {
 			return ` ${this.theme.fg("success", "⤴ Steering prompt for main session")} ${this.theme.fg("dim", "— edit below")}`
 		}
-		return this.notice ? ` ${this.theme.fg("muted", this.notice)}` : ""
+		return ""
 	}
 
 	private renderHints(): string {

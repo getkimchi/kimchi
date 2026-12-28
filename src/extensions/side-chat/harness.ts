@@ -32,7 +32,7 @@
  * compositor extension API; until one exists, the canary test in
  * harness.test.ts is the tripwire on pinned-version upgrades.
  * Removal: once upstream exposes a way to mount a second pane in the
- * fullscreen layout and to observe frame/mouse/wheel/selection events, delete
+ * fullscreen layout and to observe frame/mouse/wheel/keyboard/selection events, delete
  * the prototype patches and bind the host to that API.
  */
 
@@ -46,6 +46,7 @@ import {
 	type ScrollView,
 	type TUI,
 	TuiAltScreen,
+	type TuiInputListenerResult,
 } from "@earendil-works/pi-tui"
 import type { DecoratableEditor } from "./focus-chrome.js"
 
@@ -224,7 +225,7 @@ interface AltScreenInternals {
 	getSelectionBounds(): SelectionBounds | undefined
 	getActiveSelectionText(): string | undefined
 	compositeScrollToEndIndicator(screen: string[], layout: Frame, width: number): string[]
-	handleViewportInput(data: string): { consume: boolean } | undefined
+	handleViewportInput(data: string): TuiInputListenerResult | undefined
 	handleMouseEvent(event: RawMouseEvent): void
 	routeWheel(event: { x: number; y: number }, delta: number): void
 	requestRender(): void
@@ -253,6 +254,7 @@ interface InteractiveModeInternals {
 	editorContainer?: { children: Component[] }
 	init(): Promise<void>
 	getMarkdownThemeWithSettings(): MarkdownTheme
+	getAppKeyDisplay(action: string): string
 	getRegisteredToolDefinition(name: string): ToolDefinition | undefined
 	/** Optional: without it only the terminal title is wrong, so it is not a required patched member. */
 	updateTerminalTitle?(): void
@@ -276,6 +278,7 @@ const PATCHED_ALT_SCREEN_METHODS = [
 const PATCHED_INTERACTIVE_MODE_METHODS = [
 	"init",
 	"getMarkdownThemeWithSettings",
+	"getAppKeyDisplay",
 	"getRegisteredToolDefinition",
 ] as const
 
@@ -359,6 +362,7 @@ export const MAIN_PANEL_MIN_WIDTH = 30
 export interface SideChatHost {
 	readonly ui: TUI
 	readonly keybindings: KeybindingsManager
+	appKeyDisplay(action: string): string
 	readonly editorTheme: EditorTheme
 	readonly outputPad: number
 	isFullscreen(): boolean
@@ -455,6 +459,7 @@ export function getSideChatHost(): SideChatHost | undefined {
 	return {
 		ui: mode.ui,
 		keybindings: mode.keybindings,
+		appKeyDisplay: (action) => mode.getAppKeyDisplay(action),
 		editorTheme: mode.defaultEditor.theme,
 		outputPad: mode.outputPad,
 		isFullscreen: () => isViewportTUI(mode.renderer),

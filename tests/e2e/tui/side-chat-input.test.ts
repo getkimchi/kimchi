@@ -1,5 +1,3 @@
-import { readFileSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
 import { expect, Key, test } from "@microsoft/tui-test"
 import { poll } from "@microsoft/tui-test/lib/utils/poll.js"
 import { viewText, waitForText, waitForTurnToSettle } from "./support/assertions.js"
@@ -9,12 +7,6 @@ import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 test.use(TUI_TEST_CONFIG)
 
 const isSideRequest = (request: FakeResponseRequest) => JSON.stringify(request.body ?? null).includes("<side_chat>")
-
-function enableSideChat(homeDir: string): void {
-	const path = join(homeDir, ".config", "kimchi", "harness", "settings.json")
-	const settings = JSON.parse(readFileSync(path, "utf-8")) as Record<string, unknown>
-	writeFileSync(path, JSON.stringify({ ...settings, tuiMode: "fullscreen" }), "utf-8")
-}
 
 const CTRL_ALT_LEFT = "\x1b[1;7D"
 function sideEditorLines(terminal: Parameters<typeof viewText>[0]): string[] {
@@ -37,7 +29,7 @@ test("Escape cancels queued side follow-ups without delivering them after a new 
 		{
 			artifactName: "side-chat-abort-queued-input",
 			extraArgs: ["--plan=false"],
-			seedHome: enableSideChat,
+			sessionTuiMode: "fullscreen",
 			responses: [
 				{
 					match: isSideRequest,
@@ -51,10 +43,12 @@ test("Escape cancels queued side follow-ups without delivering them after a new 
 			terminal.submit("/btw First question")
 			await waitForText(terminal, "Partial reply…", { full: false })
 			terminal.submit("Cancelled first")
-			expect(await awaitSideEditor(terminal, "Cancelled first")).toBe(true)
-			terminal.keyPress("u", { ctrl: true })
-			terminal.submit("Cancelled second")
-			trace.step("two follow-ups are queued behind the active side reply")
+			await waitForText(terminal, "Steering: Cancelled first", { full: false })
+			expect(sideEditorShows(terminal, "Cancelled first")).toBe(false)
+			terminal.write("Cancelled second")
+			terminal.keyPress(Key.Enter, { alt: true })
+			await waitForText(terminal, "Follow-up: Cancelled second", { full: false })
+			trace.step("one steering message and one follow-up are queued behind the active side reply")
 
 			terminal.keyPress(Key.Escape)
 			expect(
@@ -81,110 +75,69 @@ test("Escape cancels queued side follow-ups without delivering them after a new 
 	)
 })
 
-test("acknowledging a side follow-up preserves an independently retyped same-text draft", async ({ terminal }) => {
+test("side chat lists steering and follow-up queues above an empty editor", async ({ terminal }) => {
 	await runKimchiSession(
 		terminal,
 		{
-			artifactName: "side-chat-same-text-draft",
+			artifactName: "side-chat-queue-display",
 			extraArgs: ["--plan=false"],
-			seedHome: enableSideChat,
-			responses: [
-				{
-					match: isSideRequest,
-					rawDeltas: [{ delta: { content: "Initial reply…" } }, { delta: { content: " finished" }, delayMs: 1_000 }],
-				},
-				{
-					match: isSideRequest,
-					rawDeltas: [{ delta: { content: "Follow-up reply…" } }, { delta: { content: " finished" }, delayMs: 3_000 }],
-				},
-			],
-		},
-		async (_fixture, trace) => {
-			terminal.submit("/btw First question")
-			await waitForText(terminal, "Initial reply…", { full: false })
-			terminal.submit("continue")
-			terminal.keyPress("u", { ctrl: true })
-			terminal.write("continue")
-			expect(await awaitSideEditor(terminal, "continue")).toBe(true)
-			trace.step("the queued submission is replaced by an independently typed draft with identical text")
-
-			await waitForText(terminal, "Follow-up reply…", { full: false })
-			expect(sideEditorShows(terminal, "continue")).toBe(true)
-			trace.step("the user-message acknowledgment clears only the queued input, not the new draft")
-		},
-	)
-})
-
-test("the first of two identical side submissions cannot hide the later pending input", async ({ terminal }) => {
-	await runKimchiSession(
-		terminal,
-		{
-			artifactName: "side-chat-identical-submissions",
-			extraArgs: ["--plan=false"],
-			seedHome: enableSideChat,
-			responses: [
-				{
-					match: isSideRequest,
-					rawDeltas: [{ delta: { content: "Initial reply…" } }, { delta: { content: " finished" }, delayMs: 3_000 }],
-				},
-				{
-					match: isSideRequest,
-					rawDeltas: [
-						{ delta: { content: "First follow-up reply…" } },
-						{ delta: { content: " finished" }, delayMs: 10_000 },
-					],
-				},
-			],
-		},
-		async (_fixture, trace) => {
-			terminal.submit("/btw First question")
-			await waitForText(terminal, "Initial reply…", { full: false })
-			terminal.submit("continue")
-			expect(await awaitSideEditor(terminal, "continue")).toBe(true)
-			terminal.keyPress("u", { ctrl: true })
-			terminal.submit("continue")
-			expect(await awaitSideEditor(terminal, "continue")).toBe(true)
-			trace.step("two identical follow-ups are queued independently")
-
-			await waitForText(terminal, "First follow-up reply…", { full: false })
-			expect(sideEditorShows(terminal, "continue")).toBe(true)
-			trace.step("the first acknowledgment leaves the second identical follow-up visible while its own reply waits")
-		},
-	)
-})
-
-test("a follow-up submitted during a side reply stays visible as pending input", async ({ terminal }) => {
-	await runKimchiSession(
-		terminal,
-		{
-			artifactName: "side-chat-pending-input",
-			extraArgs: ["--plan=false"],
-			seedHome: enableSideChat,
+			sessionTuiMode: "fullscreen",
 			responses: [
 				{
 					match: isSideRequest,
 					rawDeltas: [{ delta: { content: "Partial reply…" } }, { delta: { content: " finished" }, delayMs: 3_000 }],
 				},
-				{ match: isSideRequest, stream: ["Follow-up answer."] },
 			],
 		},
 		async (_fixture, trace) => {
 			terminal.submit("/btw First question")
 			await waitForText(terminal, "Partial reply…", { full: false })
-			trace.step("the first side reply is still streaming")
+			terminal.submit("Steer queued")
+			await waitForText(terminal, "Steering: Steer queued", { full: false })
+			expect(sideEditorShows(terminal, "Steer queued")).toBe(false)
 
-			terminal.submit("Follow-up while busy")
-			expect(await poll(() => viewText(terminal).includes("Follow-up while busy"), 50, 1_000)).toBe(true)
-			trace.step("the submitted follow-up remains visible while the first reply continues")
+			terminal.write("Follow queued")
+			terminal.keyPress(Key.Enter, { alt: true })
+			await waitForText(terminal, "Follow-up: Follow queued", { full: false })
+			await waitForText(terminal, "edit all queued messages", { full: false })
+			expect(sideEditorShows(terminal, "Steer queued")).toBe(false)
+			expect(sideEditorShows(terminal, "Follow queued")).toBe(false)
+			trace.step("both queue types are listed above the side editor, which stays empty after each submit")
+		},
+	)
+})
 
-			await waitForText(terminal, "Follow-up answer.", { full: false })
-			terminal.write("Draft after follow-up")
-			await waitForText(terminal, "Draft after follow-up", { full: false })
-			const draftLine = viewText(terminal)
-				.split("\n")
-				.find((line) => line.includes("Draft after follow-up"))
-			expect(draftLine).not.toContain("Follow-up while busy")
-			trace.step("the queued follow-up runs and its acknowledged text leaves the editor")
+test("Alt+Up restores every queued side message into the editor", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "side-chat-edit-queued-input",
+			extraArgs: ["--plan=false"],
+			sessionTuiMode: "fullscreen",
+			responses: [
+				{
+					match: isSideRequest,
+					rawDeltas: [{ delta: { content: "Partial reply…" } }, { delta: { content: " finished" }, delayMs: 3_000 }],
+				},
+			],
+		},
+		async (_fixture, trace) => {
+			terminal.submit("/btw First question")
+			await waitForText(terminal, "Partial reply…", { full: false })
+			terminal.submit("Restore steering")
+			await waitForText(terminal, "Steering: Restore steering", { full: false })
+			terminal.write("Restore follow-up")
+			terminal.keyPress(Key.Enter, { alt: true })
+			await waitForText(terminal, "Follow-up: Restore follow-up", { full: false })
+
+			terminal.write("\x1b[1;3A")
+			expect(await awaitSideEditor(terminal, "Restore follow-up")).toBe(true)
+			const restoredInput = sideEditorLines(terminal).join("\n")
+			expect(restoredInput.match(/Restore steering/g)).toHaveLength(1)
+			expect(restoredInput.match(/Restore follow-up/g)).toHaveLength(1)
+			expect(viewText(terminal)).not.toContain("Steering: Restore steering")
+			expect(viewText(terminal)).not.toContain("Follow-up: Restore follow-up")
+			trace.step("edit-queued restores both queue types exactly once and clears their pending display")
 		},
 	)
 })
@@ -197,7 +150,7 @@ test("Page Up and Page Down scroll whichever chat has focus", async ({ terminal 
 		{
 			artifactName: "side-chat-paging-focus",
 			extraArgs: ["--plan=false"],
-			seedHome: enableSideChat,
+			sessionTuiMode: "fullscreen",
 			responses: [
 				{ match: (request) => !isSideRequest(request), stream: [mainLines.join("\n")] },
 				{ match: isSideRequest, stream: [sideLines.join("\n")] },
