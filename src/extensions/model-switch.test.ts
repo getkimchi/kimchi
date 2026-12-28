@@ -304,7 +304,7 @@ describe("modelSwitchExtension", () => {
 	})
 
 	describe("successful switch", () => {
-		it("calls pi.setModel with the resolved descriptor and reports success", async () => {
+		it("calls pi.setModel with the resolved descriptor without changing the default", async () => {
 			const h = createHarness()
 			const result = await h.exec("kimchi-dev/kimi-k2.6")
 
@@ -317,7 +317,7 @@ describe("modelSwitchExtension", () => {
 					input: ["text", "image"],
 					contextWindow: 200_000,
 				},
-				{ persist: true },
+				{ persist: false },
 			)
 			expect(textOf(result)).toBe("Switched to model kimchi-dev/kimi-k2.6 (Kimi K2.6)")
 			expect(result.details).toBeNull()
@@ -335,7 +335,7 @@ describe("modelSwitchExtension", () => {
 					input: ["text", "image"],
 					contextWindow: 200_000,
 				},
-				{ persist: true },
+				{ persist: false },
 			)
 			expect(textOf(result)).toBe("Switched to model anthropic/claude-sonnet-4-20250514 (Claude Sonnet 4)")
 		})
@@ -352,7 +352,7 @@ describe("modelSwitchExtension", () => {
 					input: ["text", "image"],
 					contextWindow: 1_050_000,
 				},
-				{ persist: true },
+				{ persist: false },
 			)
 			expect(textOf(result)).toBe("Switched to model kimchi-dev/openai/gpt-5.6-sol (GPT 5.6 Sol)")
 		})

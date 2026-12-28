@@ -217,7 +217,7 @@ export default function modelSwitchExtension(
 				}
 
 				const ok = await runInternalModelMutation(ctx.sessionManager.getSessionId(), target, () =>
-					pi.setModel(target, { persist: true }),
+					pi.setModel(target, { persist: false }),
 				)
 				if (!ok) {
 					return {

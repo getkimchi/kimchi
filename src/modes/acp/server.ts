@@ -3610,6 +3610,9 @@ export class KimchiAcpAgent {
 				// tool_call notifications the client would have to reconcile against
 				// a turn it already considers over.
 				if (!turn) return
+				if (event.toolName === "set_model" && getClientOptedIntoModelThinking(this.clientCapabilities)) {
+					this.modelThinkingSwitches.add(entry)
+				}
 				const hidden = isHiddenToolCall(event.toolName, event.args)
 				const startedAt = Date.now()
 				const snapshotClaim = {
@@ -3709,6 +3712,21 @@ export class KimchiAcpAgent {
 				return
 			}
 			case "tool_execution_end": {
+				if (event.toolName === "set_model" && getClientOptedIntoModelThinking(this.clientCapabilities)) {
+					this.modelThinkingSwitches.delete(entry)
+					if (!event.isError) {
+						// set_model bypasses doSetModel. Resolve its target before the next request
+						// and publish the level that request will use.
+						this.restoreModelThinking(entry, true)
+						this.send({
+							sessionId,
+							update: {
+								sessionUpdate: "config_option_update",
+								configOptions: buildConfigOptions(entry, this.getInitialPermissionMode(entry.session).mode, true),
+							},
+						})
+					}
+				}
 				if (!turn) return
 				// submit_plan ends the model turn while the review is still open:
 				// mark the hold so prompt() resolution skips finalizeTurn and the
