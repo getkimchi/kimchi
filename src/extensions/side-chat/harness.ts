@@ -254,7 +254,6 @@ interface InteractiveModeInternals {
 	editorContainer?: { children: Component[] }
 	init(): Promise<void>
 	getMarkdownThemeWithSettings(): MarkdownTheme
-	getAppKeyDisplay(action: string): string
 	getRegisteredToolDefinition(name: string): ToolDefinition | undefined
 	/** Optional: without it only the terminal title is wrong, so it is not a required patched member. */
 	updateTerminalTitle?(): void
@@ -278,7 +277,6 @@ const PATCHED_ALT_SCREEN_METHODS = [
 const PATCHED_INTERACTIVE_MODE_METHODS = [
 	"init",
 	"getMarkdownThemeWithSettings",
-	"getAppKeyDisplay",
 	"getRegisteredToolDefinition",
 ] as const
 
@@ -362,7 +360,6 @@ export const MAIN_PANEL_MIN_WIDTH = 30
 export interface SideChatHost {
 	readonly ui: TUI
 	readonly keybindings: KeybindingsManager
-	appKeyDisplay(action: string): string
 	readonly editorTheme: EditorTheme
 	readonly outputPad: number
 	isFullscreen(): boolean
@@ -459,7 +456,6 @@ export function getSideChatHost(): SideChatHost | undefined {
 	return {
 		ui: mode.ui,
 		keybindings: mode.keybindings,
-		appKeyDisplay: (action) => mode.getAppKeyDisplay(action),
 		editorTheme: mode.defaultEditor.theme,
 		outputPad: mode.outputPad,
 		isFullscreen: () => isViewportTUI(mode.renderer),

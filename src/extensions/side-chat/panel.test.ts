@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { dirname, join } from "node:path"
-import { type Component, ScrollView, stripTerminalSequences } from "@earendil-works/pi-tui"
+import { type Component, getKeybindings, ScrollView, stripTerminalSequences } from "@earendil-works/pi-tui"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { createSideChatHost } from "../__mocks__/side-chat-host.js"
 import { testTheme } from "../__mocks__/theme.js"
@@ -41,13 +41,13 @@ function setup() {
 
 describe("SideChatPanel keyboard routing", () => {
 	function keyboardSetup(viewportHeight = 14) {
-		const { host, panel } = setup()
+		const { host, panel, lastFocus } = setup()
 		panel.editor.focused = true
 		vi.mocked(host.keybindings.matches).mockImplementation((data, action) => data === action || data === `${action}:3u`)
 		const transcriptScroll = vi.spyOn(ScrollView.prototype, "scrollBy").mockReturnValue(0)
 		const historyScroll = vi.spyOn(HistoryList.prototype, "scrollBy").mockImplementation(() => {})
 		vi.spyOn(ScrollView.prototype, "viewportHeight", "get").mockReturnValue(viewportHeight)
-		return { host, panel, transcriptScroll, historyScroll }
+		return { host, panel, lastFocus, transcriptScroll, historyScroll }
 	}
 
 	it("pages a focused transcript in both directions with the upstream overlap and a one-line minimum", () => {
@@ -66,6 +66,19 @@ describe("SideChatPanel keyboard routing", () => {
 	it("routes history paging to the history list instead of the transcript", () => {
 		const { panel, transcriptScroll, historyScroll } = keyboardSetup()
 		panel.showHistory([{ id: "1", label: "older chat", current: false }])
+
+		expect(panel.handleKeyboard("tui.altScreen.pageDown")).toBe(true)
+		expect(historyScroll).toHaveBeenCalledWith(10)
+		expect(transcriptScroll).not.toHaveBeenCalled()
+	})
+
+	it("pages history when the unfocused editor still has autocomplete open", () => {
+		const { panel, lastFocus, transcriptScroll, historyScroll } = keyboardSetup()
+		vi.spyOn(panel.editor, "isShowingAutocomplete").mockReturnValue(true)
+		panel.showHistory([{ id: "1", label: "older chat", current: false }])
+		panel.editor.focused = false
+		const history = lastFocus() as HistoryList
+		history.focused = true
 
 		expect(panel.handleKeyboard("tui.altScreen.pageDown")).toBe(true)
 		expect(historyScroll).toHaveBeenCalledWith(10)
@@ -132,8 +145,8 @@ describe("SideChatPanel editor actions", () => {
 
 describe("SideChatPanel queued messages", () => {
 	it("shows dim queue lines with the configured dequeue key, then clears them", () => {
-		const { host, panel } = setup()
-		vi.mocked(host.appKeyDisplay).mockReturnValue("Ctrl+Alt+Q")
+		const { panel } = setup()
+		vi.spyOn(getKeybindings(), "getKeys").mockReturnValue(["f9"])
 		vi.spyOn(panel.editor, "render").mockReturnValue([])
 		const render = () => panel.root.render(60).map((line) => stripTerminalSequences(line).trim())
 
@@ -144,7 +157,7 @@ describe("SideChatPanel queued messages", () => {
 		const queued = render()
 		expect(queued).toContain("Steering: steer now")
 		expect(queued).toContain("Follow-up: answer afterwards")
-		expect(queued).toContain("↳ Ctrl+Alt+Q to edit all queued messages")
+		expect(queued).toContain("↳ F9 to edit all queued messages")
 
 		panel.updatePendingMessages({
 			getSteeringMessages: () => [],

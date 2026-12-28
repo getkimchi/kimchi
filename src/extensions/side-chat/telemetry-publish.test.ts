@@ -47,6 +47,8 @@ const sideState = vi.hoisted(() => ({
 	logError: undefined as Error | undefined,
 	/** When set, the mocked side session prompt rejects (message never persists). */
 	promptError: undefined as Error | undefined,
+	/** Override the abort completion signal for Escape/submit ordering tests. */
+	abortImplementation: undefined as (() => Promise<void>) | undefined,
 	streaming: false,
 	steering: [] as string[],
 	followUp: [] as string[],
@@ -160,8 +162,9 @@ vi.mock("./session.js", async (importOriginal) => {
 						}
 					},
 					dispose: () => {},
-					abort: async () => {
+					abort: () => {
 						sideState.aborts += 1
+						return sideState.abortImplementation?.() ?? Promise.resolve()
 					},
 					prompt: async (text: string, options?: Record<string, unknown>) => {
 						sideState.promptCalls.push({ text, options })
@@ -236,6 +239,7 @@ describe("side-chat lifecycle fact publishing", () => {
 		sideState.startError = undefined
 		sideState.logError = undefined
 		sideState.promptError = undefined
+		sideState.abortImplementation = undefined
 		sideState.streaming = false
 		sideState.steering = []
 		sideState.followUp = []
@@ -457,6 +461,51 @@ describe("side-chat lifecycle fact publishing", () => {
 		openPanel().escape()
 		expect(openPanel().editorText).toBe("steer once\n\nfollow once\n\nfollow twice\n\nexpanded pasted draft")
 		expect(sideState.aborts).toBe(1)
+	})
+
+	it("waits for a delayed Escape abort before submitting normally", async () => {
+		const pi = setup()
+		const ctx = makeContext()
+		await pi.getRegisteredCommand("btw").handler("", ctx)
+		await vi.waitFor(() => expect(sideState.listener).toBeDefined())
+		let finishAbort!: () => void
+		const abortFinished = new Promise<void>((resolve) => {
+			finishAbort = resolve
+		})
+		sideState.abortImplementation = async () => {
+			await abortFinished
+			sideState.streaming = false
+		}
+		sideState.streaming = true
+
+		openPanel().escape()
+		openPanel().submit("right after escape")
+		await flush()
+		expect(sideState.promptCalls).toHaveLength(0)
+
+		finishAbort()
+		await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(1))
+		expect(sideState.promptCalls[0]?.text).toBe("right after escape")
+		expect(sideState.promptCalls[0]?.options).not.toHaveProperty("streamingBehavior")
+	})
+
+	it("submits normally when the Escape abort rejects", async () => {
+		const pi = setup()
+		const ctx = makeContext()
+		await pi.getRegisteredCommand("btw").handler("", ctx)
+		await vi.waitFor(() => expect(sideState.listener).toBeDefined())
+		sideState.abortImplementation = async () => {
+			sideState.streaming = false
+			throw new Error("abort failed")
+		}
+		sideState.streaming = true
+
+		openPanel().escape()
+		openPanel().submit("after failed abort")
+
+		await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(1))
+		expect(sideState.promptCalls[0]?.text).toBe("after failed abort")
+		expect(sideState.promptCalls[0]?.options).not.toHaveProperty("streamingBehavior")
 	})
 
 	it("rolls the message index back when the prompt rejects before persisting", async () => {

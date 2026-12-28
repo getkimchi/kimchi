@@ -13,6 +13,7 @@ import {
 	type AgentSessionEvent,
 	AssistantMessageComponent,
 	CustomEditor,
+	keyText,
 	type Theme,
 	ToolExecutionComponent,
 	UserMessageComponent,
@@ -182,7 +183,9 @@ export class SideChatPanel {
 			for (const message of followUp) {
 				this.pendingMessages.addChild(new TruncatedText(this.theme.fg("dim", `Follow-up: ${message}`), 1, 0))
 			}
-			const hint = `↳ ${this.host.appKeyDisplay("app.message.dequeue")} to edit all queued messages`
+			// Match main's capitalized key display using the public runtime helper.
+			const dequeueKey = keyText("app.message.dequeue").replace(/(^|[+/])[a-z]/g, (part) => part.toUpperCase())
+			const hint = `↳ ${dequeueKey} to edit all queued messages`
 			this.pendingMessages.addChild(new TruncatedText(this.theme.fg("dim", hint), 1, 0))
 		}
 		this.host.requestRender()
@@ -350,7 +353,8 @@ export class SideChatPanel {
 	handleKeyboard(data: string): boolean {
 		const pageUp = this.host.keybindings.matches(data, "tui.altScreen.pageUp")
 		const pageDown = this.host.keybindings.matches(data, "tui.altScreen.pageDown")
-		if ((!pageUp && !pageDown) || !this.isFocused || this.editor.isShowingAutocomplete()) return false
+		if ((!pageUp && !pageDown) || !this.isFocused || (this.editor.focused && this.editor.isShowingAutocomplete()))
+			return false
 		if (!isKeyRelease(data)) {
 			const direction = pageUp ? -1 : 1
 			const page = direction * Math.max(1, this.scroll.viewportHeight - PAGE_SCROLL_OVERLAP)

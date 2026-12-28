@@ -89,6 +89,8 @@ interface ActiveSideChat {
 	recorded: boolean
 	/** The in-flight `/wrap` draft, if any. */
 	wrapUp?: WrapUpRun
+	/** The Escape abort a submit must observe before choosing streaming behavior. */
+	pendingAbort?: Promise<void>
 	/** User questions submitted into this side chat so far (incl. ones carried over by a reopen). */
 	userMessageCount: number
 	dispose: () => void
@@ -233,6 +235,8 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 	async function prompt(chat: ActiveSideChat, text: string, streamingBehavior: "steer" | "followUp"): Promise<void> {
 		const side = await chat.ready
 		if (!side || active !== chat) return
+		await chat.pendingAbort
+		if (active !== chat) return
 		const behavior = side.session.isStreaming ? streamingBehavior : undefined
 		// Count and publish the fact only now, once the ready guard confirms a
 		// live side session: a submit into a chat whose session never started
@@ -342,7 +346,7 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 			panel.editor.setText(combined)
 		}
 		panel.updatePendingMessages(side.session)
-		if (options?.abort) void side.session.abort()
+		if (options?.abort) chat.pendingAbort = side.session.abort().catch(() => {})
 		return allQueued.length
 	}
 
