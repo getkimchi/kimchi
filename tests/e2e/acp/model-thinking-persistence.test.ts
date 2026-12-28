@@ -287,6 +287,29 @@ describe("ACP integration — model Thinking level persistence", () => {
 		expect(currentThinkingLevel(await selectModel(fixture, session.sessionId, BETA_REF))).toBe(saved)
 	})
 
+	it.each([
+		{ name: "general default", settings: { defaultThinkingLevel: "low" }, previous: "max", expected: "low" },
+		{
+			name: "terminal per-model setting",
+			settings: { defaultThinkingLevel: "low", modelThinkingLevels: { [BETA_REF]: "max" } },
+			previous: "high",
+			expected: "max",
+		},
+	])("uses the $name when switching to an unset model", async ({ name, settings, previous, expected }) => {
+		const fixture = await start({
+			artifactName: `model-thinking-switch-${name.replaceAll(" ", "-")}`,
+			models: [CATALOG[0], { ...CATALOG[1], metadata: { thinking_levels: ["low", "high", "max"] } }],
+			defaultModel: "alpha",
+			settings,
+			responses: [],
+			clientMeta: MODEL_THINKING_META,
+		})
+		const session = await newThinkingSession(fixture)
+
+		await setStandardThinkingLevel(fixture, session.sessionId, previous)
+		expect(currentThinkingLevel(await selectModel(fixture, session.sessionId, BETA_REF))).toBe(expected)
+	})
+
 	it("keeps Thinking level-only model switches from overwriting the saved default model", async () => {
 		const fixture = await start({
 			artifactName: "model-thinking-session-only-switch",
