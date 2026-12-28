@@ -1637,6 +1637,8 @@ describe("classifier outage escalation to the parent session", () => {
 
 	it("asks for requires-confirmation with the classifier's reason and risk after classifying first", async () => {
 		const { worker, workerCtx } = await setupEscalation()
+		const decisions = vi.fn()
+		worker.pi.events.on(PERMISSION_EVENTS.TOOL_DECISION, decisions)
 		const seen: PermissionRequest[] = []
 		registerAcpPrompter(TEST_SESSION_ID, {
 			request: async (req) => {
@@ -1655,6 +1657,12 @@ describe("classifier outage escalation to the parent session", () => {
 				riskScore: needsApproval.riskScore,
 				origin: { persona: "explorer", agentId: "agent-9", description: "find the config files" },
 			})
+			expect(decisions).toHaveBeenCalledWith(
+				expect.objectContaining({
+					sourceDetail: "allow_once",
+					classifier: { verdict: "requires-confirmation", riskScore: needsApproval.riskScore },
+				}),
+			)
 		} finally {
 			unregisterAcpPrompter(TEST_SESSION_ID)
 		}
