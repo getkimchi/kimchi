@@ -10,7 +10,7 @@ The draft preview floats bottom-right in a frame directly above the editor inste
 
 Sent galleries draw at most three images. Additional images are summarized as `+N images`; images hidden behind that label cannot be brought forward. A missing cache file is omitted without an empty preview box. Sent previews keep their allocated size because the transcript can scroll.
 
-While the draft overlay is visible, pi-tui disables scrollbar clicks and scroll-view-anchored selection/auto-scroll. Screen selection and copying remain available through the renderer. These are upstream interaction limits, not special image-preview choices.
+Non-capturing draft overlays keep chat scrollbar presses, scroll-view selection, and drag auto-scroll working. Pointers that land on the overlay are still routed by overlay hit-testing instead of activating the chat scrollbar.
 
 Previews require Kitty graphics support and an active alternate screen. Fullscreen on iTerm2 requires **3.7.7 or newer**: that release fixed the source band used by vertically cropped Kitty placements, so supported versions render Kitty instead of native iTerm2 images; older or unidentified versions keep plain markers. Previews are not written into the ordinary terminal transcript when the alternate screen exits (for example, on Ctrl+Z or while using an external editor), and return after resuming.
 

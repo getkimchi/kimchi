@@ -52,6 +52,9 @@
 #     uses one zero-column OSC placeholder during text slicing, then restores
 #     every original sequence in a single output pass. Native iTerm2 base rows
 #     pass through unchanged because fullscreen selects Kitty or no images.
+#   - (2026-12-29) hasVisibleCapturingOverlay ignores nonCapturing overlays for
+#     scrollbar targeting and scroll-view choice, preserving chat selection and
+#     auto-scroll beside them. Focus-taking overlays retain the original gate.
 #   - (Removed 2026-10-15: the KIMCHI_WHEEL_SCROLL_LINES env fallback matched
 #     upstream pi-tui's native WheelScrollAccelerator/"auto" mode plus the
 #     fullscreenWheelScrollLines setting, making the branch unreachable.)
@@ -574,7 +577,7 @@ index ecac64ba6666f8c28943ff8e5bdd6870460bc77b..23d9b5d874bdea53f61dc44ca84a1ffa
  function chooseLessDistortedCellCount(upperCount, idealCount) {
      if (upperCount <= 1)
 diff --git a/dist/tui-alt-screen.js b/dist/tui-alt-screen.js
-index e826d3ddaf6e7d936a851c1a7c166a4c123ffe84..6795031293ce91a9c10d25162183d6b36bc594ea 100644
+index e826d3ddaf6e7d936a851c1a7c166a4c123ffe84..2eee3a8a9918392c8ddbb1de658fe33fa5792ce0 100644
 --- a/dist/tui-alt-screen.js
 +++ b/dist/tui-alt-screen.js
 @@ -5,9 +5,9 @@ import { getKeybindings } from "./keybindings.js";
@@ -656,7 +659,29 @@ index e826d3ddaf6e7d936a851c1a7c166a4c123ffe84..6795031293ce91a9c10d25162183d6b3
          });
          let cachedOffscreenImageCount = 0;
          let cachedOffscreenTransmissionBytes = 0;
-@@ -1225,13 +1240,27 @@ export class TuiAltScreen extends TuiBase {
+@@ -860,8 +875,11 @@ export class TuiAltScreen extends TuiBase {
+         this.scrollToBottom();
+         return true;
+     }
++    hasVisibleCapturingOverlay() {
++        return this.overlayStack.some((entry) => entry.options?.nonCapturing !== true && this.isOverlayVisible(entry));
++    }
+     getScrollbarTargetAt(x, y, includeHiddenAuto = false) {
+-        if (this.hasOverlay() || !this.currentLayout)
++        if (this.hasVisibleCapturingOverlay() || !this.currentLayout)
+             return undefined;
+         for (const scrollView of getScrollViewsAt(this.currentLayout, x, y)) {
+             const box = getScrollViewBox(this.currentLayout, scrollView);
+@@ -1166,7 +1184,7 @@ export class TuiAltScreen extends TuiBase {
+         }
+         this.stopSelectionAutoScroll();
+         this.selectionPressActive = true;
+-        const scrollView = !this.hasOverlay() && this.currentLayout
++        const scrollView = !this.hasVisibleCapturingOverlay() && this.currentLayout
+             ? getScrollViewsAt(this.currentLayout, event.x, event.y)[0]
+             : undefined;
+         const anchor = this.getSelectionPoint(event, scrollView);
+@@ -1225,13 +1243,27 @@ export class TuiAltScreen extends TuiBase {
                  return undefined;
              sourceLines = box.scrollContentLines;
          }
@@ -687,7 +712,7 @@ index e826d3ddaf6e7d936a851c1a7c166a4c123ffe84..6795031293ce91a9c10d25162183d6b3
          return text.length === 0 ? undefined : text;
      }
      async copySelectionToClipboard() {
-@@ -1420,7 +1449,7 @@ export class TuiAltScreen extends TuiBase {
+@@ -1420,7 +1452,7 @@ export class TuiAltScreen extends TuiBase {
          if (!clip || clip.width <= 0 || clip.height <= 0)
              return screen;
          const row = clip.y + clip.height - 1;
@@ -696,7 +721,7 @@ index e826d3ddaf6e7d936a851c1a7c166a4c123ffe84..6795031293ce91a9c10d25162183d6b3
              return screen;
          const scrollbarColumn = box ? getScrollbarGeometry(box)?.column : undefined;
          const label = truncateToWidth(this.scrollToEndIndicator(), clip.width, "");
-@@ -1433,6 +1462,11 @@ export class TuiAltScreen extends TuiBase {
+@@ -1433,6 +1465,11 @@ export class TuiAltScreen extends TuiBase {
          if (textWidth === 0)
              return screen;
          const result = [...screen];

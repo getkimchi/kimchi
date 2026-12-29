@@ -15,6 +15,16 @@ next rebaser must avoid. Keep patch headers to the three durable fields.
 
 ---
 
+## pi-tui 1.6.0 (mid-version, additive) — scrollbar and selection for non-capturing overlays
+
+Any visible overlay previously caused `TuiAltScreen` to disable scrollbar interaction and scroll-view selection. With the draft preview shown, that made chat text copy screen-contiguous with the overlay border and prevented ordinary scrolling.
+
+`hasVisibleCapturingOverlay()` now evaluates overlay visibility, then ignores overlays declared `nonCapturing: true` for both scrollbar targeting and scroll-view choice. Focus-taking overlays keep the existing gate. The preview's own mouse region keeps priority through existing overlay hit-testing, so clicking it does not become a scrollbar click.
+
+Regression coverage in `src/extensions/draft-image-preview.test.ts` drives a real `TuiAltScreen` with an overflowing `ScrollView` and real SGR mouse input: multi-line drag selection beside a non-capturing overlay copies only chat content; a focus-taking overlay retains screen-anchored behavior; a scrollbar press beside the preview works while hidden-auto scrollbar geometry is revealed. Remove when upstream treats non-capturing overlays as transparent to input without changing capturing-overlay behavior.
+
+---
+
 ## pi-tui 1.6.0 (mid-version, additive) — image-aware overlays beside base images
 
 `compositeTuiLine` originally returned immediately for every line holding an image, so a draft-preview overlay lost that row even when its rectangle did not intersect the sent image. Text slicing also discarded image payloads on both base and overlay lines.

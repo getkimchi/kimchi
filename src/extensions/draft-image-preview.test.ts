@@ -3,6 +3,7 @@ import {
 	compositeTuiLine,
 	getCapabilities,
 	Image,
+	ScrollView,
 	setCapabilities,
 	stripTerminalSequences,
 	type TerminalCapabilities,
@@ -309,5 +310,62 @@ describe("pi-tui image-aware overlay composition", () => {
 	it("passes a native iTerm2 base line through because fullscreen uses Kitty or no images", () => {
 		const baseLine = "before\x1b]1337;File=inline=1;width=12:AAAA\x07after"
 		expect(compositeTuiLine(baseLine, "right", 60, 5, 80)).toBe(baseLine)
+	})
+
+	function createSelectionFixture(nonCapturing: boolean) {
+		const altScreen = new TuiAltScreen({ columns: 80, rows: 24, write: () => {}, hideCursor: () => {} } as never, false)
+		Reflect.set(altScreen, "altScreenActive", true)
+		const empty = () => ({ render: () => [], invalidate: () => {} })
+		const document = new ScrollView({
+			render: () => Array.from({ length: 50 }, (_, index) => `chat line ${index}`),
+			invalidate: () => {},
+		})
+		const viewport = createChatViewport({
+			document,
+			pendingMessages: empty(),
+			status: empty(),
+			editor: empty(),
+			footer: empty(),
+		})
+		altScreen.setLayoutRoot(viewport.root)
+		altScreen.showOverlay(
+			{ render: () => ["PREVIEW"], invalidate: () => {} },
+			{ nonCapturing, row: 0, col: 60, width: 8 },
+		)
+		altScreen.renderNow()
+		return { altScreen, viewport }
+	}
+
+	it("copies only chat lines beside a non-capturing overlay", async () => {
+		const { altScreen } = createSelectionFixture(true)
+		const input = (event: string) => Reflect.get(altScreen, "handleViewportInput").call(altScreen, event)
+		input("\x1b[<0;1;1M")
+		input("\x1b[<35;14;3M")
+		input("\x1b[<0;14;3m")
+
+		const selection = Reflect.get(altScreen, "getActiveSelectionText").call(altScreen) as string
+		expect(selection).toContain("chat line")
+		expect(selection).not.toContain("PREVIEW")
+		expect(Reflect.get(altScreen, "selectionAnchor").scrollView).toBeDefined()
+		await expect(altScreen.copyActiveSelectionToClipboard()).resolves.toBe(true)
+	})
+
+	it("keeps scrollbar and selection behavior inert for a focus-taking overlay", () => {
+		const { altScreen, viewport } = createSelectionFixture(false)
+		const target = Reflect.get(altScreen, "getScrollbarTargetAt").call(altScreen, 79, 3)
+		Reflect.get(altScreen, "handleViewportInput").call(altScreen, "\x1b[<0;0;1M")
+		Reflect.get(altScreen, "handleViewportInput").call(altScreen, "\x1b[<35;14;3M")
+		Reflect.get(altScreen, "handleViewportInput").call(altScreen, "\x1b[<0;14;3m")
+
+		expect(target).toBeUndefined()
+		expect(Reflect.get(altScreen, "selectionAnchor").scrollView).toBeUndefined()
+		expect(viewport.transcript).toBeDefined()
+	})
+
+	it("accepts a scrollbar press beside a non-capturing overlay without reaching it", () => {
+		const { altScreen, viewport } = createSelectionFixture(true)
+		const target = Reflect.get(altScreen, "getScrollbarTargetAt").call(altScreen, 79, 3, true)
+		expect(target?.scrollView).toBe(viewport.transcript)
+		expect(target?.geometry.column).toBe(79)
 	})
 })
