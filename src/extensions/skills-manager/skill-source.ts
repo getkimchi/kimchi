@@ -4,7 +4,6 @@ import { resolve, sep } from "node:path"
 export const SKILL_SOURCES = ["bundled", "harness", "external"] as const
 export type SkillSource = (typeof SKILL_SOURCES)[number]
 
-/** The roots a session's skills are classified against. */
 export interface SkillSourceRoots {
 	/** Skills shipped with kimchi, or null when the build has none. */
 	readonly bundledDir: string | null

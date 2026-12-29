@@ -112,7 +112,7 @@ export interface SkillAutoLoadOptions {
 	/** Discovered-tier skills (project / npm / skillPaths), as resolved by
 	 *  pi. Defaults to none — index.ts wires the real source. */
 	listDiscovered?: () => readonly Skill[]
-	/** Publishes each auto-load (not compaction re-sends) to telemetry. */
+	/** Publishes auto-loads to telemetry. */
 	reportLoad?: SkillLoadReporter
 }
 

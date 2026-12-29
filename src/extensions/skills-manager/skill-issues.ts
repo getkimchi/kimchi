@@ -85,13 +85,10 @@ export function recordSessionSkillIssues(
 	}
 }
 
-/** The session's issue counts, or `undefined` when none were recorded. */
 export function getSessionSkillIssues(sessionId: string): SkillIssueCounts | undefined {
 	return issuesBySession.get(sessionId)
 }
 
-/** Forget a session's counts: its skills were reloaded (session_start), so
- *  the counts from its last prompt no longer describe them. */
 export function clearSessionSkillIssues(sessionId: string): void {
 	issuesBySession.delete(sessionId)
 }
@@ -101,10 +98,7 @@ export function _resetSessionSkillIssues(): void {
 	issuesBySession.clear()
 }
 
-/**
- * Record each session's skill issues when it is prompted. Never throws into
- * the prompt: telemetry must not break a turn.
- */
+/** Never throws into the prompt: telemetry must not break a turn. */
 export function observeSessionSkillIssues(proto: Pick<AgentSession, "prompt">): void {
 	observeAgentSessionPrompts(proto, (session) => {
 		try {

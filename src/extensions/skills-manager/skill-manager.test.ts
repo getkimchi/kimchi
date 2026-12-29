@@ -372,7 +372,6 @@ describe("SkillManager", () => {
 			expect(result.success).toBe(true)
 			expect(result.content).toContain("Bundled body.")
 			expect(result.skill_dir).toBe(join(bundledDir, "bundled-skill"))
-			// The skills telemetry classifies the source from this path.
 			expect(result.entry_path).toBe(join(bundledDir, "bundled-skill", "SKILL.md"))
 		})
 

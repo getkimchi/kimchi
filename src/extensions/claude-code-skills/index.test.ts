@@ -13,8 +13,7 @@ let dir: string
 let oldHome: string | undefined
 let oldAgentDir: string | undefined
 let oldEnableResources: string | undefined
-/** Facts the extension published on pi.events, as [channel, payload]. */
-let published: [string, unknown][]
+let published: unknown[]
 
 describe("Claude Code skills extension", () => {
 	beforeEach(() => {
@@ -105,10 +104,7 @@ describe("Claude Code skills extension", () => {
 		expect(result.details).toMatchObject({ success: true, name: "typescript-safety" })
 		expect(result.details).not.toEqual({ success: true, name: "typescript-safety", filePath: skillPath })
 		expect(published).toEqual([
-			[
-				SKILLS_TELEMETRY_CHANNEL,
-				{ event: "loaded", trigger: "model", name: "typescript-safety", success: true, source: "external" },
-			],
+			{ event: "loaded", trigger: "model", name: "typescript-safety", success: true, source: "external" },
 		])
 	})
 
@@ -188,9 +184,7 @@ describe("Claude Code skills extension", () => {
 			error: 'Claude Code skill "missing" was not found.',
 		})
 		expect(textResult(result)).toBe('Claude Code skill "missing" was not found.')
-		expect(published).toEqual([
-			[SKILLS_TELEMETRY_CHANNEL, { event: "loaded", trigger: "model", name: "missing", success: false }],
-		])
+		expect(published).toEqual([{ event: "loaded", trigger: "model", name: "missing", success: false }])
 	})
 
 	it("refuses a skill disabled by an enabled bundled skill, naming the declarer", async () => {
@@ -361,7 +355,7 @@ function registerExtension(configuredSkillPaths: () => string[] = () => []): {
 } {
 	const harness = createExtensionApi()
 	const tools: ToolDefinition[] = []
-	harness.api.events.on(SKILLS_TELEMETRY_CHANNEL, (data) => published.push([SKILLS_TELEMETRY_CHANNEL, data]))
+	harness.api.events.on(SKILLS_TELEMETRY_CHANNEL, (data) => published.push(data))
 	claudeCodeSkillsExtension(harness.api, configuredSkillPaths)
 	const handlers: RegisteredHandlers = {
 		resources_discover: harness.getHandlers("resources_discover")[0] as RegisteredHandlers["resources_discover"],

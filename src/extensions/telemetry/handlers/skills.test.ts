@@ -77,7 +77,7 @@ describe("skills telemetry handler", () => {
 		expect(record?.attrs).toMatchObject({
 			"skill.issue_kind": "duplicate_name",
 			"skill.issue_count": "2",
-			turn_index: "1", // no turn has started: the one about to start
+			turn_index: "1",
 		})
 	})
 

@@ -256,7 +256,6 @@ export class TelemetryContext {
 		return this.turnIndex
 	}
 
-	/** Mark the running turn as finished (turn_end, agent_end). */
 	endTurn(): void {
 		this.turnRunning = false
 	}

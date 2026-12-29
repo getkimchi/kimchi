@@ -718,8 +718,7 @@ export default function telemetryExtension(config: TelemetryConfig) {
 			handleMemoryTelemetry(telemetryCtx, raw)
 		})
 
-		// Skill counts per session and skill loads (skills-manager). The
-		// translator sends a skill's name only for allowlisted bundled skills.
+		// Skill counts per session and skill loads (skills-manager).
 		pi.events.on(SKILLS_TELEMETRY_CHANNEL, (raw) => {
 			if (!isCtxEnabled(telemetryCtx)) return
 			handleSkillsTelemetry(telemetryCtx, raw)

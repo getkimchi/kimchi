@@ -73,11 +73,7 @@ export default function claudeCodeSkillsExtension(pi: ExtensionAPI, getSkillPath
 	})
 }
 
-/**
- * Report one Skill tool load on the skills telemetry channel. The tool only
- * loads skills from Claude Code's folders, which telemetry counts as
- * `external`; every failed load carries no source.
- */
+/** Always external: this tool loads skills only from Claude Code's folders. */
 function reportSkillLoad(pi: ExtensionAPI, name: string, success: boolean): void {
 	publishSkillsTelemetry(pi, {
 		event: "loaded",

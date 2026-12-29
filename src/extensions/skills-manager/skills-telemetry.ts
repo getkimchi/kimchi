@@ -15,7 +15,6 @@ export interface SkillLoadFact {
 	entryPath?: string
 }
 
-/** Publishes one load fact. */
 export type SkillLoadReporter = (fact: SkillLoadFact) => void
 
 interface SkillsTelemetryOptions extends SkillSourceRoots {
@@ -39,7 +38,6 @@ export function registerSkillsTelemetry(pi: ExtensionAPI, options: SkillsTelemet
 			trigger: fact.trigger,
 			name: fact.name,
 			success: fact.success,
-			// Every failed load has no source, even when a skill file was found.
 			...(fact.success && fact.entryPath ? { source: sourceOf(fact.entryPath) } : {}),
 		})
 	}
@@ -65,8 +63,6 @@ export function registerSkillsTelemetry(pi: ExtensionAPI, options: SkillsTelemet
 		for (const skill of options.listSessionSkills()) counts[sourceOf(skill.filePath)] += 1
 		const sessionId = ctx.sessionManager.getSessionId()
 		const systemPrompt = getSessionSystemPrompt(sessionId) ?? ""
-		// Recorded when the session was prompted (skill-issues.ts); absent if
-		// this run did not start from a prompt, and then left out, not 0.
 		const issues = getSessionSkillIssues(sessionId)
 		const issueTotal = issues ? Object.values(issues).reduce((sum, count) => sum + (count ?? 0), 0) : undefined
 		publishSkillsTelemetry(pi, {
