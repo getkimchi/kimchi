@@ -78,7 +78,10 @@ vi.mock("../utils/clipboard-read.js", () => ({
 vi.mock("./user-image-preview-settings.js", () => ({
 	readUserImagePreviewDisplaySettings: (pi: ExtensionAPI | undefined) => {
 		const terminal = pi?.getSettings().terminal
-		return { showImages: terminal?.showImages ?? true }
+		return {
+			previewMode: "always" as const,
+			showImages: terminal?.showImages ?? true,
+		}
 	},
 }))
 

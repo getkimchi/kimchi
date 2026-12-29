@@ -31,6 +31,7 @@ import {
 } from "../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js"
 import { liveTheme } from "../components/live-theme.js"
 import { registerMcpCallLabelLookup } from "../shared/mcp-call-lookup.js"
+import { collectImageMarkerRegions } from "../utils/image-marker.js"
 import { __resetImageRegistryForTest, addImage } from "../utils/image-registry.js"
 import { createContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
@@ -76,13 +77,22 @@ import toolRenderingExtension, {
 	withMarkerResolution,
 	wrapMarkedLine,
 } from "./tool-rendering.js"
-import { __resetUserImagePreviewSettingsForTest } from "./user-image-preview-settings.js"
+import { __resetUserImagePreviewSettingsForTest, writeUserImagePreviewMode } from "./user-image-preview-settings.js"
 
-const { mockPreviewTuiMode, mockPreviewAltScreenActive, previewAgentDir, getSideChatHostMock } = vi.hoisted(() => {
+const {
+	mockOpenImageInDefaultViewer,
+	mockCommandModifierPressed,
+	mockPreviewTuiMode,
+	mockPreviewAltScreenActive,
+	previewAgentDir,
+	getSideChatHostMock,
+} = vi.hoisted(() => {
 	const previewAgentDir = `${process.env.TMPDIR ?? process.env.TEMP ?? "."}/kimchi-tool-rendering-preview-${process.pid}`
 	process.env.KIMCHI_CODING_AGENT_DIR = previewAgentDir
 	process.env.PI_CODING_AGENT_DIR = previewAgentDir
 	return {
+		mockOpenImageInDefaultViewer: vi.fn(async () => {}),
+		mockCommandModifierPressed: vi.fn(() => false),
 		mockPreviewTuiMode: { value: "fullscreen" },
 		mockPreviewAltScreenActive: { value: true },
 		previewAgentDir,
@@ -90,6 +100,10 @@ const { mockPreviewTuiMode, mockPreviewAltScreenActive, previewAgentDir, getSide
 	}
 })
 
+vi.mock("open", () => ({ default: mockOpenImageInDefaultViewer }))
+vi.mock("@earendil-works/pi-tui/dist/native-modifiers.js", () => ({
+	isNativeModifierPressed: mockCommandModifierPressed,
+}))
 vi.mock("./side-chat/harness.js", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("./side-chat/harness.js")>()
 	return {
@@ -272,6 +286,7 @@ describe("user image previews", () => {
 		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", previewAgentDir)
 		vi.stubEnv("PI_CODING_AGENT_DIR", previewAgentDir)
 		__resetUserImagePreviewSettingsForTest()
+		writeUserImagePreviewMode("on-click")
 		mockPreviewTuiMode.value = "fullscreen"
 		mockPreviewAltScreenActive.value = true
 		const { host } = createSideChatHost()
@@ -280,6 +295,8 @@ describe("user image previews", () => {
 			() => mockPreviewTuiMode.value === "fullscreen" && mockPreviewAltScreenActive.value,
 		)
 		getSideChatHostMock.mockReturnValue(host)
+		mockCommandModifierPressed.mockReset().mockReturnValue(false)
+		mockOpenImageInDefaultViewer.mockReset().mockResolvedValue(undefined)
 		harness = createExtensionApi()
 		clipboardImageExtension(harness.api)
 		toolRenderingExtension(harness.api)
@@ -302,7 +319,7 @@ describe("user image previews", () => {
 		vi.unstubAllEnvs()
 	})
 
-	function clickAt(component: UserMessageComponent, x: number, y: number, width = 80) {
+	function clickAt(component: UserMessageComponent, x: number, y: number, width = 80, ctrl = false) {
 		const height = component.render(width).length
 		return component.handleMouse({
 			type: "click",
@@ -315,11 +332,22 @@ describe("user image previews", () => {
 			height,
 			shift: false,
 			alt: false,
-			ctrl: false,
+			ctrl,
 		})
 	}
 
+	function clickMarker(component: UserMessageComponent, marker = "[Image #1]", width = 80, ctrl = false) {
+		const lines = component.render(width)
+		const y = lines.findIndex((line) => line.includes(marker))
+		const plain = stripSgr(lines[y] ?? "")
+			.replaceAll(OSC133_A, "")
+			.replaceAll(OSC133_B, "")
+			.replaceAll(OSC133_C, "")
+		return clickAt(component, plain.indexOf(marker), y, width, ctrl)
+	}
+
 	it("suppresses sent previews in normal-screen output and restores them on resume", () => {
+		writeUserImagePreviewMode("always")
 		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
 		const component = new UserMessageComponent("[Image #1] inspect this")
 		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(true)
@@ -333,6 +361,7 @@ describe("user image previews", () => {
 	it("shows sent previews only in fullscreen across live mode switches", () => {
 		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
 		const component = new UserMessageComponent("[Image #1] inspect this")
+		expect(clickMarker(component)).toMatchObject({ handled: true })
 		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(true)
 
 		mockPreviewTuiMode.value = "regular"
@@ -341,6 +370,7 @@ describe("user image previews", () => {
 		expect(regularLines.some((line) => line.includes("╭"))).toBe(false)
 		expect(stripSgr(regularLines.join("\n"))).toContain("[Image #1] inspect this")
 		expect(regularLines).toHaveLength(1)
+		clickMarker(component)
 		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(false)
 
 		mockPreviewTuiMode.value = "fullscreen"
@@ -387,21 +417,70 @@ describe("user image previews", () => {
 		Reflect.get(altScreen, "afterTerminalStop").call(altScreen, { preserveScreen: true })
 	})
 
-	it("cycles a sent preview from normal to expanded and back on image clicks", () => {
+	it.each([
+		{ prefix: "日本語日本語日本語 ", startX: 22 },
+		{ prefix: "👍 ", startX: 6 },
+	])("hits only sent marker terminal cells after $prefix", ({ prefix, startX }) => {
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		const component = new UserMessageComponent(`${prefix}[Image #1]`)
+		const y = component.render(80).findIndex((line) => line.includes("[Image #1]"))
+
+		clickAt(component, startX - 1, y)
+		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(false)
+		clickAt(component, startX + 10, y)
+		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(false)
+		expect(clickAt(component, startX, y)).toMatchObject({ handled: true })
+		expect(clickAt(component, startX + 9, y)).toMatchObject({ handled: true })
+		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(true)
+	})
+
+	it("supports clicks on both halves of a space-wrapped marker in a real user message", () => {
+		addImage(sessionId, 12, { type: "image", data: png, mimeType: "image/png" })
+		const component = new UserMessageComponent("[Image #12] following text")
+		const width = 12
+		const lines = component.render(width)
+		const firstRow = lines.findIndex((line) => line.includes("[Image"))
+		const secondRow = lines.findIndex((line) => line.includes("#12]"))
+		expect(firstRow).toBeGreaterThanOrEqual(0)
+		expect(secondRow).toBeGreaterThan(firstRow)
+
+		const plain = (line: string) =>
+			stripSgr(line).replaceAll(OSC133_A, "").replaceAll(OSC133_B, "").replaceAll(OSC133_C, "")
+		expect(clickAt(component, plain(lines[firstRow] ?? "").indexOf("[Image"), firstRow, width)).toMatchObject({
+			handled: true,
+		})
+		const firstPreview = component.render(width).find((line) => line.includes("\x1b_G"))
+		expect(firstPreview).toBeDefined()
+
+		expect(clickAt(component, plain(lines[secondRow] ?? "").indexOf("#12]"), secondRow, width)).toMatchObject({
+			handled: true,
+		})
+		expect(component.render(width).find((line) => line.includes("\x1b_G"))).toContain("c=")
+	})
+
+	it("cycles a marker from collapsed to small to expanded and back on clicks", () => {
 		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
 		const component = new UserMessageComponent("[Image #1] inspect this")
-		const normalImage = component.render(80).find((line) => line.includes("\x1b_G"))
-		expect(normalImage).toContain("c=26")
+		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(false)
+		expect(stripSgr(component.render(80).join("\n"))).toContain("[Image #1] inspect this")
 
-		expect(clickAt(component, 1, component.render(80).indexOf(normalImage ?? ""))).toMatchObject({ handled: true })
-		const expandedImage = component.render(80).find((line) => line.includes("\x1b_G"))
-		expect(expandedImage).toContain("c=74")
+		expect(clickMarker(component)).toMatchObject({ handled: true })
+		const smallImage = component.render(80).find((line) => line.includes("\x1b_G"))
+		expect(smallImage).toContain("c=26")
+		expect(component.render(80).indexOf(smallImage ?? "")).toBeGreaterThan(0)
 
-		expect(clickAt(component, 1, component.render(80).indexOf(expandedImage ?? ""))).toMatchObject({ handled: true })
+		expect(clickAt(component, 1, component.render(80).indexOf(smallImage ?? ""))).toMatchObject({ handled: true })
+		expect(component.render(80).find((line) => line.includes("\x1b_G"))).toContain("c=74")
+
+		expect(clickMarker(component)).toMatchObject({ handled: true })
+		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(false)
+
+		writeUserImagePreviewMode("always")
 		expect(component.render(80).find((line) => line.includes("\x1b_G"))).toContain("c=26")
 	})
 
 	it("enlarges only the clicked gallery image and transfers or clears the expansion", () => {
+		writeUserImagePreviewMode("always")
 		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
 		addImage(sessionId, 2, { type: "image", data: secondPng, mimeType: "image/png" })
 		const component = new UserMessageComponent("[Image #1] [Image #2]")
@@ -431,7 +510,69 @@ describe("user image previews", () => {
 		expect(clickCell(1)).toEqual([28, 28])
 	})
 
+	it("transfers expansion between visible on-click previews before collapsing the second", () => {
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		addImage(sessionId, 2, { type: "image", data: secondPng, mimeType: "image/png" })
+		const component = new UserMessageComponent("[Image #1] [Image #2]")
+		clickMarker(component, "[Image #1]")
+		clickMarker(component, "[Image #2]")
+		const cells = () => {
+			const lines = component.render(80)
+			const row = lines.findIndex((line) => line.includes("╭"))
+			return {
+				row,
+				cells: [...stripSgr(lines[row] ?? "").matchAll(/╭(─*)╮/g)].map((match) => ({
+					start: match.index,
+					width: (match[1]?.length ?? 0) + 2,
+				})),
+			}
+		}
+		const clickCell = (index: number) => {
+			const rendered = cells()
+			const cell = rendered.cells[index]
+			if (!cell) throw new Error(`missing on-click preview cell ${index}`)
+			expect(clickAt(component, cell.start + 1, rendered.row)).toMatchObject({ handled: true })
+			return cells().cells.map(({ width }) => width)
+		}
+
+		expect(cells().cells.map(({ width }) => width)).toEqual([28, 28])
+		expect(clickCell(0)).toEqual([49, 28])
+		expect(clickCell(1)).toEqual([28, 49])
+		expect(clickCell(1)).toEqual([28])
+	})
+
+	it("reuses sent on-click images when reveal cycles return to small and expanded previews", () => {
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		const component = new UserMessageComponent("[Image #1] inspect this")
+		const altScreen = new TuiAltScreen({ columns: 80, rows: 40, write: () => {} } as never, false)
+		const draw = () => {
+			const output = Reflect.get(altScreen, "prepareKittyScreen")
+				.call(altScreen, component.render(80))
+				.lines.join("\n") as string
+			return {
+				tx: output.match(/a=T/g)?.length ?? 0,
+				placements: output.match(/a=p/g)?.length ?? 0,
+			}
+		}
+		const counts = [draw()]
+		clickMarker(component)
+		counts.push(draw())
+		clickMarker(component)
+		counts.push(draw())
+		clickMarker(component)
+		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(false)
+		counts.push(draw())
+		clickMarker(component)
+		counts.push(draw())
+		clickMarker(component)
+		counts.push(draw())
+
+		expect(counts.map(({ tx }) => tx)).toEqual([0, 1, 1, 0, 0, 0])
+		expect(counts.map(({ placements }) => placements)).toEqual([0, 0, 0, 0, 1, 1])
+	})
+
 	it("reuses sent image uploads across repeated expansion clicks", () => {
+		writeUserImagePreviewMode("always")
 		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
 		addImage(sessionId, 2, { type: "image", data: secondPng, mimeType: "image/png" })
 		const component = new UserMessageComponent("[Image #1] [Image #2]")
@@ -466,6 +607,7 @@ describe("user image previews", () => {
 	})
 
 	it("recolours sent previews after a theme switch without resending image data", () => {
+		writeUserImagePreviewMode("always")
 		const themesDir = fileURLToPath(new URL("../../themes/", import.meta.url))
 		setRegisteredThemes(["dark", "light"].map((name) => loadThemeFromPath(`${themesDir}${name}.json`, "truecolor")))
 		initTheme("dark")
@@ -500,6 +642,7 @@ describe("user image previews", () => {
 	})
 
 	it("emits pointer and theme only on hover changes and clears on leave, scroll, and fullscreen stop", async () => {
+		writeUserImagePreviewMode("always")
 		expect(installSideChatHarnessPatch()).toBe(true)
 		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
 		addImage(sessionId, 2, { type: "image", data: secondPng, mimeType: "image/png" })
@@ -538,7 +681,7 @@ describe("user image previews", () => {
 		const transcript = new ScrollView(content, { follow: "none", primary: true })
 		altScreen.setLayoutRoot(transcript)
 		altScreen.renderNow()
-		const mouse = (x: number, y: number, button = 0, release = false) => {
+		const mouse = (x: number, y: number, button = 32, release = false) => {
 			const sgrButton = button === 32 ? 35 : button
 			Reflect.get(altScreen, "handleViewportInput").call(
 				altScreen,
@@ -546,7 +689,16 @@ describe("user image previews", () => {
 			)
 		}
 		const pointerWrites = () => write.mock.calls.map(([value]) => value).filter((value) => value.includes("]22;"))
-
+		const marker = collectImageMarkerRegions(firstLines)[0]
+		if (!marker) throw new Error("sent marker region missing")
+		mouse(marker.startX, marker.startY)
+		expect(first.render(80).join("\n")).not.toContain(bright)
+		expect(pointerWrites()).toEqual(["\x1b]22;pointer\x07"])
+		expect(Reflect.get(altScreen, "handleViewportInput").call(altScreen, "\x1b[5~")).toEqual({ consume: true })
+		expect(pointerWrites()).toEqual(["\x1b]22;pointer\x07", "\x1b]22;default\x07"])
+		mouse(marker.startX, marker.startY)
+		expect(pointerWrites()).toEqual(["\x1b]22;pointer\x07", "\x1b]22;default\x07", "\x1b]22;pointer\x07"])
+		write.mockClear()
 		mouse(
 			1,
 			firstLines.findIndex((line) => line.includes("╭")),
@@ -556,12 +708,12 @@ describe("user image previews", () => {
 		expect(second.render(80).join("\n")).not.toContain(bright)
 		expect(pointerWrites()).toEqual(["\x1b]22;pointer\x07"])
 
-		mouse(1, imageRow)
+		mouse(1, imageRow, 0)
 		expect(first.render(80).join("\n")).toContain(bright)
 		mouse(1, imageRow, 0, true)
 		expect(first.render(80).join("\n")).toContain(bright)
 		expect(first.render(80).find((line) => line.includes("\x1b_G"))).toContain("c=74")
-		mouse(1, imageRow)
+		mouse(1, imageRow, 0)
 		expect(first.render(80).join("\n")).toContain(bright)
 		mouse(1, imageRow, 0, true)
 		expect(first.render(80).join("\n")).toContain(bright)
@@ -613,6 +765,7 @@ describe("user image previews", () => {
 	})
 
 	it("falls back to the unclickable message after a preview drawing failure and recovers later", () => {
+		writeUserImagePreviewMode("always")
 		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
 		mockPreviewAltScreenActive.value = false
 		const expected = new UserMessageComponent("[Image #1] inspect this").render(80)
@@ -638,6 +791,7 @@ describe("user image previews", () => {
 	})
 
 	it("rebuilds cached sent images for width and protocol changes and invalidation", () => {
+		writeUserImagePreviewMode("always")
 		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
 		const component = new UserMessageComponent("[Image #1] inspect this")
 		const kittyIds = (lines: readonly string[]) =>
@@ -662,6 +816,7 @@ describe("user image previews", () => {
 	})
 
 	it("rebuilds expanded sent previews on a height-only terminal resize", () => {
+		writeUserImagePreviewMode("always")
 		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
 		const component = new UserMessageComponent("[Image #1] inspect this")
 		const row = component.render(80).findIndex((line) => line.includes("╭"))
@@ -673,17 +828,26 @@ describe("user image previews", () => {
 		expect(component.render(80).length).toBeLessThan(initialHeight)
 	})
 
-	it("leaves sent image markers as plain text", () => {
+	it("does not resolve collapsed on-click images until a marker reveals one", async () => {
 		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
-		const component = new UserMessageComponent("[Image #1] inspect this")
-		const lines = component.render(80)
-		const markerY = lines.findIndex((line) => line.includes("[Image #1]"))
+		const registry = await import("../utils/image-registry.js")
+		const resolver = vi.spyOn(registry, "resolveImageContentById")
+		try {
+			const component = new UserMessageComponent("[Image #1] inspect this")
+			expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(false)
+			expect(resolver).not.toHaveBeenCalled()
 
-		expect(clickAt(component, 4, markerY)).not.toMatchObject({ handled: true })
-		expect(component.render(80).find((line) => line.includes("\x1b_G"))).toContain("c=26")
+			expect(clickMarker(component)).toMatchObject({ handled: true })
+			expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(true)
+			expect(resolver).toHaveBeenCalledOnce()
+			expect(resolver).toHaveBeenCalledWith(sessionId, 1)
+		} finally {
+			resolver.mockRestore()
+		}
 	})
 
-	it("resolves only the three drawn images, not the +2 overflow", async () => {
+	it("resolves only the three drawn always-mode images, not the +2 overflow", async () => {
+		writeUserImagePreviewMode("always")
 		for (const id of [1, 2, 3, 4, 5]) {
 			addImage(sessionId, id, { type: "image", data: png, mimeType: "image/png" })
 		}
@@ -702,7 +866,87 @@ describe("user image previews", () => {
 		}
 	})
 
-	it("refreshes non-PNG previews when invalidate reports transcoder readiness", () => {
+	it.each([
+		{ name: "native Command", nativeCommand: true, ctrl: false },
+		{ name: "Ctrl", nativeCommand: false, ctrl: true },
+	])("opens a sent image with the default viewer on $name click", async ({ nativeCommand, ctrl }) => {
+		const entry = addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		const component = new UserMessageComponent("[Image #1] inspect this")
+		mockCommandModifierPressed.mockReturnValue(nativeCommand)
+
+		expect(clickMarker(component, "[Image #1]", 80, ctrl)).toMatchObject({ handled: true })
+		await vi.waitFor(() => expect(mockOpenImageInDefaultViewer).toHaveBeenCalledWith(entry.path))
+		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(false)
+
+		mockCommandModifierPressed.mockReturnValue(false)
+		clickMarker(component)
+		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(true)
+	})
+
+	it("warns when command-click cannot open a sent image in the default viewer", async () => {
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		const component = new UserMessageComponent("[Image #1] inspect this")
+		mockCommandModifierPressed.mockReturnValue(true)
+		mockOpenImageInDefaultViewer.mockRejectedValue(new Error("No image viewer available"))
+
+		expect(clickMarker(component)).toMatchObject({ handled: true })
+		await vi.waitFor(() =>
+			expect(context.ui.notify).toHaveBeenCalledWith(
+				"Could not open [Image #1] in the default viewer: No image viewer available",
+				"warning",
+			),
+		)
+	})
+
+	it("warns when a rendered sent-image marker is no longer registered", () => {
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		const component = new UserMessageComponent("[Image #1] inspect this")
+		component.render(80)
+		__resetImageRegistryForTest()
+		mockCommandModifierPressed.mockReturnValue(true)
+
+		expect(clickMarker(component)).toMatchObject({ handled: true })
+		expect(context.ui.notify).toHaveBeenCalledWith("[Image #1] is not available to open", "warning")
+	})
+
+	it("keeps the active TUI notifier through unrelated TUI and ACP shutdowns", async () => {
+		const previousContext = context
+		const otherSessionId = "other-image-open-warning-session"
+		const otherCacheDir = mkdtempSync(join(tmpdir(), "kimchi-image-open-warning-"))
+		try {
+			const otherContext = createContext({
+				sessionManager: { getSessionId: () => otherSessionId, getSessionDir: () => otherCacheDir },
+			})
+			await harness.emit("session_start", { reason: "start" }, otherContext)
+			context = otherContext
+			await harness.emit("session_shutdown", {}, previousContext)
+			const acpContext = createContext({
+				mode: "rpc",
+				sessionManager: { getSessionId: () => "acp-image-open-warning", getSessionDir: () => otherCacheDir },
+			})
+			await harness.emit("session_start", { reason: "start" }, acpContext)
+			await harness.emit("session_shutdown", {}, acpContext)
+			addImage(otherSessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+			const component = new UserMessageComponent("[Image #1] inspect this")
+			mockCommandModifierPressed.mockReturnValue(true)
+			mockOpenImageInDefaultViewer.mockRejectedValue(new Error("viewer failed"))
+
+			expect(clickMarker(component)).toMatchObject({ handled: true })
+			await vi.waitFor(() =>
+				expect(otherContext.ui.notify).toHaveBeenCalledWith(
+					"Could not open [Image #1] in the default viewer: viewer failed",
+					"warning",
+				),
+			)
+			expect(previousContext.ui.notify).not.toHaveBeenCalled()
+			expect(acpContext.ui.notify).not.toHaveBeenCalled()
+		} finally {
+			rmSync(otherCacheDir, { recursive: true, force: true })
+		}
+	})
+
+	it("refreshes non-PNG always previews when invalidate reports transcoder readiness", () => {
+		writeUserImagePreviewMode("always")
 		setImageTranscoder(undefined)
 		addImage(sessionId, 1, { type: "image", data: "/9j/4AAQSkZJRg==", mimeType: "image/jpeg" })
 		const component = new UserMessageComponent("[Image #1] inspect this")
@@ -725,6 +969,7 @@ describe("user image previews", () => {
 		addImage(sessionId, 1, { type: "image", data: jpeg, mimeType: "image/jpeg" })
 
 		const component = new UserMessageComponent("[Image #1] inspect this")
+		clickMarker(component)
 		const imageLine = component.render(80).find((line) => line.includes("\x1b_G"))
 
 		expect(transcoded).toEqual({ data: jpeg, mimeType: "image/jpeg" })
@@ -732,6 +977,7 @@ describe("user image previews", () => {
 	})
 
 	it("coalesces terminal reads per render pass and honors Show images changes promptly", async () => {
+		writeUserImagePreviewMode("always")
 		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
 		const terminal = { showImages: true }
 		const getSettings = vi.fn(() => ({ terminal }))
@@ -751,6 +997,61 @@ describe("user image previews", () => {
 		expect(lines.some((line) => line.includes("\x1b_G"))).toBe(false)
 		expect(stripSgr(lines.join("\n"))).toContain("[Image #1] inspect this")
 		expect(lines).toHaveLength(1)
+	})
+
+	it("transmits only new sizes when an older marker enters and leaves the expanded state", () => {
+		writeUserImagePreviewMode("always")
+		for (const id of [1, 2, 3, 4, 5]) {
+			addImage(sessionId, id, { type: "image", data: png, mimeType: "image/png" })
+		}
+		const component = new UserMessageComponent("[Image #1] [Image #2] [Image #3] [Image #4] [Image #5]")
+		const altScreen = new TuiAltScreen({ columns: 80, rows: 40, write: () => {} } as never, false)
+		const draw = () => {
+			const lines = Reflect.get(altScreen, "prepareKittyScreen").call(altScreen, component.render(80)).lines as string[]
+			const output = lines.join("\n")
+			return {
+				transmissions: output.match(/a=T/g)?.length ?? 0,
+				placements: output.match(/a=p/g)?.length ?? 0,
+			}
+		}
+		const counts = [draw()]
+		clickMarker(component, "[Image #1]")
+		counts.push(draw())
+		expect(component.render(80).find((line) => line.includes("\x1b_G"))).toContain("c=26")
+		clickMarker(component, "[Image #1]")
+		counts.push(draw())
+		clickMarker(component, "[Image #1]")
+		counts.push(draw())
+
+		expect(counts.map(({ transmissions }) => transmissions)).toEqual([3, 1, 1, 0])
+		expect(counts.map(({ placements }) => placements)).toEqual([0, 2, 2, 3])
+		clickMarker(component, "[Image #1]")
+		const selected = component.render(80).find((line) => line.includes("\x1b_G")) ?? ""
+		const ids = [...selected.matchAll(/,i=(\d+)(?:,|;)/g)].map((match) => match[1])
+		expect(new Set(ids).size).toBe(3)
+	})
+
+	it("selects markers independently and brings an older selected image into the three-image row", () => {
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		for (const id of [2, 3, 4, 5]) {
+			addImage(sessionId, id, { type: "image", data: secondPng, mimeType: "image/png" })
+		}
+		const component = new UserMessageComponent(
+			"[Image #2] then [Image #1] and repeat [Image #2] [Image #3] [Image #4] [Image #5]",
+		)
+
+		clickMarker(component, "[Image #2]")
+		expect(component.render(80).filter((line) => line.includes("\x1b_G"))).toHaveLength(1)
+		expect(component.render(80).join("\n")).toContain(secondPng)
+		writeUserImagePreviewMode("always")
+		clickMarker(component, "[Image #1]")
+		const imageLines = component.render(80).filter((line) => line.includes("\x1b_G"))
+
+		expect(imageLines).toHaveLength(1)
+		expect(imageLines[0]).toContain(`;${png}\x1b\\`)
+		expect(imageLines[0].split("\x1b_G")).toHaveLength(4)
+		const kittyIds = [...imageLines[0].matchAll(/,i=(\d+)(?:,|;)/g)].map((match) => match[1])
+		expect(new Set(kittyIds).size).toBe(3)
 	})
 
 	it.each([
@@ -794,9 +1095,10 @@ describe("user image previews", () => {
 			},
 		],
 	])("retains plain text without a preview when %s", (_scenario, setup) => {
-		const [text] = setup()
+		const [text, marker] = setup()
 		const component = new UserMessageComponent(text)
 
+		clickMarker(component, marker)
 		const lines = component.render(80)
 
 		expect(stripSgr(lines.join("\n"))).toContain(text)
@@ -804,10 +1106,12 @@ describe("user image previews", () => {
 		expect(lines).toHaveLength(1)
 	})
 
-	it("renders a referenced image without rendering unreferenced history", () => {
+	it("deliberately opens a reused marker without rendering unreferenced history", () => {
 		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
 		const reused = new UserMessageComponent("reuse [Image #1] deliberately")
 		const unrelated = new UserMessageComponent("later prose with no marker")
+
+		clickMarker(reused)
 
 		expect(reused.render(80).filter((line) => line.includes("\x1b_G"))).toHaveLength(1)
 		expect(unrelated.render(80).some((line) => line.includes("\x1b_G"))).toBe(false)
@@ -826,6 +1130,7 @@ describe("user image previews", () => {
 			addImage(otherSessionId, 1, { type: "image", data: secondPng, mimeType: "image/png" })
 
 			const otherComponent = new UserMessageComponent("[Image #1] scoped")
+			clickMarker(otherComponent)
 			expect(otherComponent.render(80).some((line) => line.includes(`;${secondPng}\x1b\\`))).toBe(true)
 
 			context = createContext({
@@ -833,6 +1138,7 @@ describe("user image previews", () => {
 			})
 			await harness.emit("session_start", { reason: "resume" }, context)
 			const resumedComponent = new UserMessageComponent("[Image #1] scoped")
+			clickMarker(resumedComponent)
 			expect(resumedComponent.render(80).some((line) => line.includes(`;${png}\x1b\\`))).toBe(true)
 		} finally {
 			rmSync(otherCacheDir, { recursive: true, force: true })
@@ -853,6 +1159,8 @@ describe("user image previews", () => {
 		await harness.emit("session_start", { reason: "resume" }, context)
 
 		const component = new UserMessageComponent("[Image #1] resumed")
+		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(false)
+		clickMarker(component)
 		const lines = component.render(80)
 		expect(stripSgr(lines.join("\n"))).toContain("[Image #1] resumed")
 		expect(lines.some((line) => line.includes(`;${png}\x1b\\`))).toBe(true)

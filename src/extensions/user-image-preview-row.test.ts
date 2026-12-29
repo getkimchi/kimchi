@@ -25,6 +25,8 @@ import { themeBgRgb } from "../utils/theme-rgb.js"
 import { installUserImagePreviewHarnessPatch } from "./user-image-preview-harness.js"
 import {
 	createUserImagePreviewGalleryRenderer,
+	cycleUserImagePreviewVisibility,
+	resolveUserImagePreviewVisibility,
 	type UserImagePreviewEntry,
 	type UserImagePreviewVisibility,
 	userImagePreviewFrameColor,
@@ -70,6 +72,7 @@ function gallery(
 		terminalColumns: 130,
 		terminalRows: 42,
 		availableWidth: 130,
+		selectedId: overrides.selectedId,
 		color: (text) => text,
 		borderColor: (text, hovered) => (hovered ? `<bright>${text}</bright>` : `<dim>${text}</dim>`),
 		...overrides,
@@ -523,5 +526,28 @@ describe("fullscreen Kitty lifecycle and jump label", () => {
 		Reflect.get(altScreen, "beforeTerminalStop").call(altScreen, { preserveScreen: true })
 		Reflect.get(altScreen, "afterTerminalStop").call(altScreen, { preserveScreen: true })
 		expect(getCapabilities().images).toBe(original.images)
+	})
+})
+
+describe("user image preview visibility", () => {
+	it.each([
+		{ mode: "on-click", count: 1, selection: undefined, shown: "collapsed", next: "small" },
+		{ mode: "on-click", count: 1, selection: "small", shown: "small", next: "expanded" },
+		{ mode: "on-click", count: 1, selection: "expanded", shown: "expanded", next: "collapsed" },
+		{ mode: "always", count: 1, selection: undefined, shown: "small", next: "expanded" },
+		{ mode: "on-click", count: 1, selection: "small", shown: "small", next: "expanded" },
+		{ mode: "always", count: 1, selection: "small", shown: "small", next: "expanded" },
+		{ mode: "always", count: 2, selection: undefined, shown: "small", next: "expanded" },
+		{ mode: "always", count: 2, selection: "expanded", shown: "expanded", next: "small" },
+		{ mode: "always", count: 2, selection: "collapsed", shown: "small", next: "expanded" },
+	] as const)("resolves and cycles $mode images from $selection", ({ mode, selection, shown, next }) => {
+		expect(resolveUserImagePreviewVisibility(selection, mode)).toBe(shown)
+		expect(cycleUserImagePreviewVisibility(selection, mode)).toBe(next)
+	})
+
+	it("collapses an on-click image again after its expanded state", () => {
+		const expanded = cycleUserImagePreviewVisibility("small", "on-click")
+		expect(expanded).toBe("expanded")
+		expect(cycleUserImagePreviewVisibility(expanded, "on-click")).toBe("collapsed")
 	})
 })

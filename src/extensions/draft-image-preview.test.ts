@@ -113,7 +113,7 @@ describe("draft image preview overlay", () => {
 			editor: () => editor,
 			editorContainer: () => container,
 			images: () => [{ id: 1, source: () => ({ type: "image", mimeType: "image/png", data: PNG }) }],
-			terminalSettings: () => ({ showImages: true }),
+			terminalSettings: () => ({ showImages: true, previewMode: "always" }),
 			sessionId: "draft-theme-switch",
 			color: (text) => userImagePreviewFrameColor(liveTheme(), text),
 		})
@@ -160,7 +160,7 @@ describe("draft image preview overlay", () => {
 			editor: () => editor,
 			editorContainer: () => container,
 			images: () => [{ id: 1, source: () => ({ type: "image", mimeType: "image/png", data: PNG }) }],
-			terminalSettings: () => ({ showImages: true }),
+			terminalSettings: () => ({ showImages: true, previewMode: "always" }),
 			sessionId: "draft-drawing-failure",
 			color,
 		})
@@ -202,7 +202,7 @@ describe("draft image preview overlay", () => {
 			Object.assign(host, { frame: () => next })
 		}
 		setFrame(frameOf(80, 24, [frameBox(layoutContainer, { x: 0, y: 18, width: 80, height: 6 })]))
-		const settings = { showImages: true }
+		const settings = { previewMode: "always" as const, showImages: true }
 		const preview = createDraftImagePreviewOverlay({
 			host: () => host,
 			editor: () => editor,
@@ -307,7 +307,7 @@ it("resolves the host's current editor when the mounted instance is replaced", (
 		editor: () => current.value,
 		editorContainer: () => host.mainEditorContainer(),
 		images: () => [{ id: 1, source: () => ({ type: "image", mimeType: "image/png", data: PNG }) }],
-		terminalSettings: () => ({ showImages: true }),
+		terminalSettings: () => ({ previewMode: "always", showImages: true }),
 		sessionId: "draft-editor-replacement",
 		color,
 	})
@@ -367,7 +367,7 @@ describe("draft preview settles against the current viewport", () => {
 			editor: () => editor,
 			editorContainer: () => wrappedEditor,
 			images: () => [{ id: 1, source: () => ({ type: "image", mimeType: "image/png", data: PNG }) }],
-			terminalSettings: () => ({ showImages: true }),
+			terminalSettings: () => ({ previewMode: "always", showImages: true }),
 			sessionId: "draft-relayout",
 			color,
 		})
