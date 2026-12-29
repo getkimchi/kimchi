@@ -93,6 +93,12 @@ type LoginModeLike = {
 	showSelector?: ShowSelector
 	showStatus?: (msg: string) => void
 	showLoginDialog?: (providerId: string, providerName: string, onBack?: () => void) => Promise<void>
+	completeProviderAuthentication?: (
+		providerId: string,
+		providerName: string,
+		authType: "oauth" | "api_key",
+		previousModel: unknown,
+	) => Promise<void>
 	showExtensionInput?: (title: string, placeholder?: string) => Promise<string | undefined>
 	getLoginProviderOptions?: (authType: "oauth" | "api_key") => AuthSelectorProvider[]
 	getLogoutProviderOptions?: () => Promise<AuthSelectorProvider[]>
@@ -506,7 +512,22 @@ function showSubscriptionLogin(im: InteractiveMode): void {
 					// subscription models are already discoverable through models.json.
 					await prePopulateSubscriptionModels(providerOption.id)
 
-					await modeLike.showLoginDialog?.(providerOption.id, providerOption.name)
+					// Upstream catches cancellation and login failures and resolves the dialog
+					// normally. Its completion hook is the only reliable success boundary,
+					// including when stale credentials survive a failed re-login.
+					const completeAuthentication = modeLike.completeProviderAuthentication
+					let loginCompleted = false
+					if (completeAuthentication) {
+						modeLike.completeProviderAuthentication = async (...args) => {
+							await completeAuthentication.apply(im, args)
+							loginCompleted = true
+						}
+					}
+					try {
+						await modeLike.showLoginDialog?.(providerOption.id, providerOption.name)
+					} finally {
+						modeLike.completeProviderAuthentication = completeAuthentication
+					}
 
 					// After upstream login returns, refresh the registry so the models
 					// from models.json become available without requiring a manual /reload.
@@ -520,7 +541,7 @@ function showSubscriptionLogin(im: InteractiveMode): void {
 						const providerModels = asLoginRegistry(registry)
 							.getAvailable()
 							.filter((model) => model.provider === providerOption.id)
-						if (providerModels.length === 0) {
+						if (loginCompleted && providerModels.length === 0) {
 							addLoginFeedback(im, formatSubscriptionNoModelsMessage(providerOption.name))
 						}
 					}

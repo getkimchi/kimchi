@@ -138,7 +138,8 @@ function makeFakeInteractiveMode(registry: ReturnType<typeof makeFakeModelRegist
 	const fakeIm: FakeIm = {
 		showError: vi.fn(),
 		showStatus: vi.fn(),
-		showLoginDialog: vi.fn().mockResolvedValue(undefined),
+		completeProviderAuthentication: vi.fn().mockResolvedValue(undefined),
+		showLoginDialog: vi.fn(),
 		showExtensionInput: vi.fn(),
 		getLoginProviderOptions: vi.fn().mockReturnValue([]),
 		getLogoutProviderOptions: vi.fn().mockResolvedValue([]),
@@ -163,6 +164,11 @@ function makeFakeInteractiveMode(registry: ReturnType<typeof makeFakeModelRegist
 			fakeIm.selectorFocus = result.focus
 		}),
 	}
+	// Upstream resolves the dialog after cancellation and failure too; only a
+	// successful login reaches completeProviderAuthentication.
+	fakeIm.showLoginDialog.mockImplementation(async (providerId: string, providerName: string) =>
+		fakeIm.completeProviderAuthentication(providerId, providerName, "oauth", fakeIm.session.model),
+	)
 	return fakeIm
 }
 
@@ -1138,6 +1144,36 @@ it("shows actionable account feedback after Codex login when the feed has no mod
 	await flushAsyncLogin()
 
 	expect(getFeedbackMessages(fakeIm)).toContain(
+		"OpenAI Codex login completed, but no models are available for your account. Check your subscription or contact your Kimchi administrator.",
+	)
+})
+
+it.each([
+	{ outcome: "cancelled", login: async () => undefined },
+	{
+		outcome: "failed",
+		login: async () => {
+			// Upstream reports the error internally and resolves without completing authentication.
+		},
+	},
+])("does not report a completed Codex login after a $outcome login", async ({ login }) => {
+	const registry = makeFakeModelRegistry()
+	const fakeIm = makeFakeInteractiveMode(registry)
+	fakeIm.showLoginDialog.mockImplementation(login)
+	fakeIm.getLoginProviderOptions.mockReturnValue([
+		{ id: "kimchi-dev/openai-codex", name: "OpenAI Codex", authType: "oauth" },
+	])
+
+	// biome-ignore lint/suspicious/noExplicitAny: not present in public type
+	const patched = (InteractiveMode.prototype as any).showOAuthSelector
+	await patched.call(fakeIm, "login")
+	await selectSubscriptionLoginOption(fakeIm)
+	fakeIm.selectorComponent.handleInput("\n")
+	await waitForMockCall(registry.refresh)
+	await flushAsyncLogin()
+
+	expect(fakeIm.completeProviderAuthentication).not.toHaveBeenCalled()
+	expect(getFeedbackMessages(fakeIm)).not.toContain(
 		"OpenAI Codex login completed, but no models are available for your account. Check your subscription or contact your Kimchi administrator.",
 	)
 })
