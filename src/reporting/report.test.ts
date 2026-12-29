@@ -28,6 +28,7 @@ import {
 	userReportGateState,
 } from "./report.js"
 import { noteRunEnded, type RunBucket } from "./run-counts.js"
+import { createSentryDestination } from "./sentry.js"
 import {
 	endSessionTrail,
 	recordStep,
@@ -558,6 +559,33 @@ describe("report routing", () => {
 		expect(readdirSync(pendingDir)).toEqual([])
 	})
 
+	it("keeps a waiting report after a 429 and a policy refresh", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response("{}", { status: 429 })),
+		)
+		try {
+			const pendingDir = join(temporaryDirectory("reporting-429-"), "pending-reports")
+			appendPending(pendingDir, [{ account: "AccountA", record: problemRecord() }], NOW)
+			const subject = fixture("allowed", pendingDir)
+			subject.loadDestination.mockResolvedValue(
+				createSentryDestination({
+					dsn: "http://public@localhost/1",
+					release: "1.2.3",
+					environment: "release",
+					canSend: () => true,
+				}),
+			)
+			await sendWaitingReports()
+			expect(readdirSync(pendingDir)).toHaveLength(1)
+			subject.setState("allowed")
+			await sendWaitingReports()
+			expect(readdirSync(pendingDir)).toHaveLength(1)
+		} finally {
+			vi.unstubAllGlobals()
+		}
+	})
+
 	it("continues before stalled waiting delivery finishes without shortening the destination flush", async () => {
 		const directory = temporaryDirectory("reporting-background-delivery-")
 		const pendingDir = join(directory, "pending-reports")
@@ -579,6 +607,22 @@ describe("report routing", () => {
 		expect(subject.flush).toHaveBeenCalledWith(30_000)
 		expect(readdirSync(pendingDir)).toHaveLength(1)
 		expect(readdirSync(pendingDir)[0]).toMatch(/\.json$/)
+	})
+
+	it("deletes every waiting report of a denied account", () => {
+		const pendingDir = join(temporaryDirectory("reporting-denied-all-"), "pending-reports")
+		const entry = { account: "AccountA", record: problemRecord() }
+		appendPending(pendingDir, Array(20).fill(entry), NOW)
+		appendPending(pendingDir, Array(5).fill(entry), NOW)
+		appendPending(pendingDir, [{ account: "AccountB", record: problemRecord() }], NOW)
+		fixture("denied", pendingDir)
+
+		const deniedReports = takePending(pendingDir, "AccountA", NOW)
+		expect(deniedReports.entries).toHaveLength(0)
+		deniedReports.done(true)
+		const remainingReports = takePending(pendingDir, "AccountB", NOW)
+		expect(remainingReports.entries).toHaveLength(1)
+		remainingReports.done(true)
 	})
 
 	it("drops pending reports under a denied gate", async () => {

@@ -71,6 +71,32 @@ describe("scrubSecrets", () => {
 		expect(scrubSecrets(input)).toBe(input)
 	})
 
+	it.each([
+		"https://github.com/getkimchi/kimchi/pull/2131",
+		"src/extensions/ferment-v2/verifier.ts",
+	])("keeps %s in a note", (input) => {
+		expect(scrubSecrets(input)).toBe(input)
+	})
+
+	it("still removes a 40-character run of letters and digits from a note", () => {
+		expect(scrubSecrets("a1".repeat(20))).toBe("<secret>")
+	})
+
+	it("removes a long base64-like run that contains plus signs from a note", () => {
+		const value = ["Ab1", "+", "Cd2"].join("").repeat(6) // 42 characters, a plus sign every seventh character
+		expect(scrubSecrets(`value ${value} end`)).toBe("value <secret> end")
+	})
+
+	it("removes a long run together with its padding from a note", () => {
+		const value = `${"a1".repeat(14)}==`
+		expect(scrubSecrets(`value ${value} end`)).toBe("value <secret> end")
+	})
+
+	it("removes only a token-like path segment from a note", () => {
+		const token = "a1".repeat(15)
+		expect(scrubSecrets(`https://example.test/${token}`)).toBe("https://example.test/<secret>")
+	})
+
 	it("is idempotent and capped at 4,000 characters", () => {
 		const once = scrubSecrets(`prefix ${"a".repeat(5000)}`)
 		expect(once).toHaveLength(4000)
@@ -105,6 +131,13 @@ describe("scrubSecrets", () => {
 })
 
 describe("scrubText", () => {
+	it.each([
+		["https://github.com/getkimchi/kimchi/pull/2131", "<url>"],
+		["src/extensions/ferment-v2/verifier.ts", "<secret>.ts"],
+	])("keeps its existing replacement for %s", (input, expected) => {
+		expect(scrubText(input)).toBe(expected)
+	})
+
 	it("removes terminated and unterminated PEM blocks", () => {
 		expect(scrubText("before\n-----BEGIN PRIVATE KEY-----\nabc123\n-----END PRIVATE KEY-----\nafter")).toBe(
 			"before\n<secret>\nafter",

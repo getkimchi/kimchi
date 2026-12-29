@@ -140,6 +140,31 @@ describe("report card display rules", () => {
 		current.dispose()
 	})
 
+	it("keeps a tool failure offer when the model answers after it", async () => {
+		const current = make({ idle: false })
+		await current.harness.emit("turn_start", { turnIndex: 2 }, current.ctx)
+		await current.offer({ kind: "tool_failures", sessionId: SESSION, tool: "read", count: 3 })
+		await current.harness.emit("turn_start", { turnIndex: 3 }, current.ctx)
+		vi.mocked(current.ctx.isIdle).mockReturnValue(true)
+		await current.harness.emit("agent_settled", { aborted: false }, current.ctx)
+		await flush()
+		expect(current.deps.writeDraft).toHaveBeenCalledOnce()
+		current.dispose()
+	})
+
+	it("drops a waiting offer when the next run starts", async () => {
+		const current = make({ idle: false })
+		await current.harness.emit("turn_start", { turnIndex: 0 }, current.ctx)
+		await current.offer({ kind: "tool_failures", sessionId: SESSION, tool: "read", count: 3 })
+		await current.harness.emit("agent_start", { type: "agent_start" }, current.ctx)
+		await current.harness.emit("turn_start", { turnIndex: 0 }, current.ctx)
+		vi.mocked(current.ctx.isIdle).mockReturnValue(true)
+		await current.harness.emit("agent_settled", { aborted: false }, current.ctx)
+		await flush()
+		expect(current.deps.writeDraft).not.toHaveBeenCalled()
+		current.dispose()
+	})
+
 	it("drops a waiting offer when the run was aborted", async () => {
 		const current = make({ idle: false })
 		await current.harness.emit("turn_start", { turnIndex: 0 }, current.ctx)

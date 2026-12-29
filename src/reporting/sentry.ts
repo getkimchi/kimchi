@@ -948,66 +948,86 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 				beforeSendLog: scrubLog,
 				stackParser: () => [],
 				transport: (transportOptions) =>
-					createTransport(transportOptions, async (request): Promise<TransportMakeRequestResponse> => {
-						let finish!: () => void
-						const done = new Promise<void>((resolve) => {
-							finish = resolve
-						})
-						const outcome: RequestOutcome = {
-							complete: false,
-							succeeded: false,
-							runCounts,
-							done,
-							finish,
-						}
-						outcomes.push(outcome)
-						if (runCounts) {
-							for (const collector of countOutcomeCollectors) collector.push(outcome)
-						}
-						const requestTimeout = runCounts
-							? REQUEST_TIMEOUT_MS
-							: activeConversationFeedback > 0
-								? CONVERSATION_REQUEST_TIMEOUT_MS
-								: activeFeedback > 0
-									? FEEDBACK_REQUEST_TIMEOUT_MS
-									: REQUEST_TIMEOUT_MS
-						const active = beginRequest(runCounts, requestTimeout)
-						try {
-							if (!options.canSend()) return {}
-							const plainBody = Buffer.from(request.body)
-							if (options.sinkPath !== undefined) {
-								appendFileSync(options.sinkPath, `${JSON.stringify({ body: plainBody.toString("utf8") })}\n`, {
-									mode: 0o600,
-								})
-								outcome.succeeded = true
-								return { statusCode: 200 }
-							}
-							const compressed = plainBody.length > 32 * 1024
-							const response = await globalThis.fetch(transportOptions.url, {
-								method: "POST",
-								headers: {
-									...transportOptions.headers,
-									...(compressed ? { "content-encoding": "gzip" } : {}),
-								},
-								body: compressed ? gzipSync(plainBody) : plainBody,
-								signal: AbortSignal.any([active.controller.signal, AbortSignal.timeout(requestTimeout)]),
+					createTransport(
+						{
+							...transportOptions,
+							recordDroppedEvent: (...dropped: Parameters<typeof transportOptions.recordDroppedEvent>) => {
+								// The SDK dropped this send without a request (rate limit, full buffer): it was not delivered.
+								const outcome: RequestOutcome = {
+									complete: true,
+									succeeded: false,
+									runCounts,
+									done: Promise.resolve(),
+									finish() {},
+								}
+								outcomes.push(outcome)
+								if (runCounts) {
+									for (const collector of countOutcomeCollectors) collector.push(outcome)
+								}
+								transportOptions.recordDroppedEvent(...dropped)
+							},
+						},
+						async (request): Promise<TransportMakeRequestResponse> => {
+							let finish!: () => void
+							const done = new Promise<void>((resolve) => {
+								finish = resolve
 							})
-							outcome.succeeded = response.status >= 200 && response.status < 300
-							return {
-								statusCode: response.status,
-								headers: {
-									"x-sentry-rate-limits": response.headers.get("x-sentry-rate-limits"),
-									"retry-after": response.headers.get("retry-after"),
-								},
+							const outcome: RequestOutcome = {
+								complete: false,
+								succeeded: false,
+								runCounts,
+								done,
+								finish,
 							}
-						} catch {
-							return {}
-						} finally {
-							outcome.complete = true
-							endRequest(active)
-							outcome.finish()
-						}
-					}),
+							outcomes.push(outcome)
+							if (runCounts) {
+								for (const collector of countOutcomeCollectors) collector.push(outcome)
+							}
+							const requestTimeout = runCounts
+								? REQUEST_TIMEOUT_MS
+								: activeConversationFeedback > 0
+									? CONVERSATION_REQUEST_TIMEOUT_MS
+									: activeFeedback > 0
+										? FEEDBACK_REQUEST_TIMEOUT_MS
+										: REQUEST_TIMEOUT_MS
+							const active = beginRequest(runCounts, requestTimeout)
+							try {
+								if (!options.canSend()) return {}
+								const plainBody = Buffer.from(request.body)
+								if (options.sinkPath !== undefined) {
+									appendFileSync(options.sinkPath, `${JSON.stringify({ body: plainBody.toString("utf8") })}\n`, {
+										mode: 0o600,
+									})
+									outcome.succeeded = true
+									return { statusCode: 200 }
+								}
+								const compressed = plainBody.length > 32 * 1024
+								const response = await globalThis.fetch(transportOptions.url, {
+									method: "POST",
+									headers: {
+										...transportOptions.headers,
+										...(compressed ? { "content-encoding": "gzip" } : {}),
+									},
+									body: compressed ? gzipSync(plainBody) : plainBody,
+									signal: AbortSignal.any([active.controller.signal, AbortSignal.timeout(requestTimeout)]),
+								})
+								outcome.succeeded = response.status >= 200 && response.status < 300
+								return {
+									statusCode: response.status,
+									headers: {
+										"x-sentry-rate-limits": response.headers.get("x-sentry-rate-limits"),
+										"retry-after": response.headers.get("retry-after"),
+									},
+								}
+							} catch {
+								return {}
+							} finally {
+								outcome.complete = true
+								endRequest(active)
+								outcome.finish()
+							}
+						},
+					),
 			})
 		const client = createClient(false)
 		const runCountClient = createClient(true)

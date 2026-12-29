@@ -70,6 +70,29 @@ describe("startup failure classification", () => {
 		expect(startupFailureClass(Object.assign(new Error("network"), { code }))).toBe("handled")
 	})
 
+	it.each([
+		"ECONNREFUSED",
+		"ENOTFOUND",
+		"ERR_INVALID_URL",
+	])("treats a TypeError with %s as an expected startup failure", (code) => {
+		expect(startupFailureClass(Object.assign(new TypeError("network"), { code }))).toBe("handled")
+	})
+
+	it("treats an expected network failure in a TypeError's cause chain as handled", () => {
+		const failure = Object.assign(new TypeError("network"), { code: "ECONNREFUSED" })
+		expect(startupFailureClass(new Error("wrapped", { cause: failure }))).toBe("handled")
+	})
+
+	it("treats an abort in a TypeError's cause chain as handled", () => {
+		const failure = Object.assign(new Error("stopped"), { name: "AbortError" })
+		expect(startupFailureClass(new TypeError("interrupted", { cause: failure }))).toBe("handled")
+	})
+
+	it("still treats programming errors without operational codes as issues", () => {
+		expect(startupFailureClass(new TypeError("x is not a function"))).toBe("issue")
+		expect(startupFailureClass(new Error("wrapped", { cause: new ReferenceError("missing") }))).toBe("issue")
+	})
+
 	it.each(["TimeoutError", "AbortError"])("treats %s as an expected startup failure", (name) => {
 		expect(startupFailureClass(Object.assign(new Error("stopped"), { name }))).toBe("handled")
 	})
@@ -266,13 +289,30 @@ describe("process crash reporting", () => {
 
 	it.each(["EPIPE", "ECONNRESET"])("does not report a swallowed %s rejection as a crash", (code) => {
 		const crashProcess = new FakeProcess()
+		crashProcess.on("uncaughtException", () => {})
+		const reject = vi.fn()
+		installCrashHooks({ process: crashProcess, reject })
+		const error = Object.assign(new Error("reader closed"), { code })
+
+		expect(() => crashProcess.emit("unhandledRejection", error)).toThrow(error)
+
+		expect(reportProblemMock).not.toHaveBeenCalled()
+		expect(reject).not.toHaveBeenCalled()
+		expect(crashProcess.listenerCount("unhandledRejection")).toBe(1)
+	})
+
+	it.each(["EPIPE", "ECONNRESET"])("reports a %s rejection when nothing can keep the process alive", (code) => {
+		const crashProcess = new FakeProcess()
 		const reject = vi.fn()
 		installCrashHooks({ process: crashProcess, reject })
 		const error = Object.assign(new Error("reader closed"), { code })
 
 		crashProcess.emit("unhandledRejection", error)
 
-		expect(reportProblemMock).not.toHaveBeenCalled()
+		expect(reportProblemMock).toHaveBeenCalledExactlyOnceWith(
+			{ site: "crash", reason: "unhandled_rejection", class: "issue", error },
+			{ persist: true },
+		)
 		expect(reject).toHaveBeenCalledExactlyOnceWith(error)
 		expect(crashProcess.listenerCount("unhandledRejection")).toBe(0)
 	})
