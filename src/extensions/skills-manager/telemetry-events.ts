@@ -9,6 +9,7 @@
  * compiled allowlist. Never add paths, descriptions, skill content or prompt
  * text to these payloads.
  */
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import type { SkillIssueKind } from "./skill-issues.js"
 import type { SkillSource } from "./skill-source.js"
 
@@ -22,7 +23,7 @@ export type SkillLoadTrigger = (typeof SKILL_LOAD_TRIGGERS)[number]
 /** The skills a session started with, by source, plus the size of the
  *  catalog the model sees. Published once per session start, at its first
  *  agent run. */
-export interface SkillsSessionStateTelemetry {
+interface SkillsSessionStateTelemetry {
 	event: "session_state"
 	counts: Record<SkillSource, number>
 	catalogChars: number
@@ -32,7 +33,7 @@ export interface SkillsSessionStateTelemetry {
 
 /** Skill load issues of one kind in a session, published with the session
  *  state, once per kind that has any. */
-export interface SkillIssueTelemetry {
+interface SkillIssueTelemetry {
 	event: "issue"
 	kind: SkillIssueKind
 	count: number
@@ -40,7 +41,7 @@ export interface SkillIssueTelemetry {
 
 /** One skill body entering the context (or failing to). `source` is absent
  *  on every failed load. */
-export interface SkillLoadedTelemetry {
+interface SkillLoadedTelemetry {
 	event: "loaded"
 	trigger: SkillLoadTrigger
 	name: string
@@ -49,3 +50,10 @@ export interface SkillLoadedTelemetry {
 }
 
 export type SkillsTelemetryEvent = SkillsSessionStateTelemetry | SkillIssueTelemetry | SkillLoadedTelemetry
+
+/** Best-effort: a failing subscriber must never break a load. */
+export function publishSkillsTelemetry(pi: ExtensionAPI, event: SkillsTelemetryEvent): void {
+	try {
+		pi.events.emit(SKILLS_TELEMETRY_CHANNEL, event)
+	} catch {}
+}

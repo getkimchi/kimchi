@@ -5,7 +5,7 @@ import type { Static } from "typebox"
 import { Type } from "typebox"
 import { getParsedCliArgs } from "../../cli-args.js"
 import { collectBundledDisabledSkillNames } from "../../shared/skill-discovery/resolve-skill-roots.js"
-import { SKILLS_TELEMETRY_CHANNEL, type SkillLoadedTelemetry } from "../skills-manager/telemetry-events.js"
+import { publishSkillsTelemetry } from "../skills-manager/telemetry-events.js"
 import {
 	discoverClaudeCodeSkillDirs,
 	getClaudeCodeSkillResourcePaths,
@@ -79,16 +79,13 @@ export default function claudeCodeSkillsExtension(pi: ExtensionAPI, getSkillPath
  * `external`; every failed load carries no source.
  */
 function reportSkillLoad(pi: ExtensionAPI, name: string, success: boolean): void {
-	const fact: SkillLoadedTelemetry = {
+	publishSkillsTelemetry(pi, {
 		event: "loaded",
 		trigger: "model",
 		name,
 		success,
 		...(success ? { source: "external" } : {}),
-	}
-	try {
-		pi.events.emit(SKILLS_TELEMETRY_CHANNEL, fact)
-	} catch {}
+	})
 }
 
 function registerSkillTool(pi: ExtensionAPI): void {

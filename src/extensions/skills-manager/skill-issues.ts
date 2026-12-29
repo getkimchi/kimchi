@@ -31,7 +31,7 @@ export const SKILL_ISSUE_KINDS = [
 export type SkillIssueKind = (typeof SKILL_ISSUE_KINDS)[number]
 
 /** Issue counts by kind; kinds with no issues are absent. */
-export type SkillIssueCounts = Partial<Record<SkillIssueKind, number>>
+type SkillIssueCounts = Partial<Record<SkillIssueKind, number>>
 
 /**
  * Sort one pi skill diagnostic into a kind. The kinds and messages follow
@@ -56,17 +56,6 @@ export function classifySkillDiagnostic(diagnostic: Pick<ResourceDiagnostic, "ty
 	return "other"
 }
 
-export function countSkillIssues(
-	diagnostics: readonly Pick<ResourceDiagnostic, "type" | "message">[],
-): SkillIssueCounts {
-	const counts: SkillIssueCounts = {}
-	for (const diagnostic of diagnostics) {
-		const kind = classifySkillDiagnostic(diagnostic)
-		counts[kind] = (counts[kind] ?? 0) + 1
-	}
-	return counts
-}
-
 // ---------------------------------------------------------------------------
 // Per-session store. The ACP server hosts many sessions in one process, so
 // the counts are keyed by session id. Bounded: the reader runs at the
@@ -76,14 +65,19 @@ export function countSkillIssues(
 
 const MAX_RETAINED_SESSIONS = 64
 
-let issuesBySession = new Map<string, SkillIssueCounts>()
+const issuesBySession = new Map<string, SkillIssueCounts>()
 
 export function recordSessionSkillIssues(
 	sessionId: string,
 	diagnostics: readonly Pick<ResourceDiagnostic, "type" | "message">[],
 ): void {
+	const counts: SkillIssueCounts = {}
+	for (const diagnostic of diagnostics) {
+		const kind = classifySkillDiagnostic(diagnostic)
+		counts[kind] = (counts[kind] ?? 0) + 1
+	}
 	issuesBySession.delete(sessionId)
-	issuesBySession.set(sessionId, countSkillIssues(diagnostics))
+	issuesBySession.set(sessionId, counts)
 	while (issuesBySession.size > MAX_RETAINED_SESSIONS) {
 		const oldest = issuesBySession.keys().next().value
 		if (oldest === undefined) break
@@ -104,7 +98,7 @@ export function clearSessionSkillIssues(sessionId: string): void {
 
 /** @internal Test helper. */
 export function _resetSessionSkillIssues(): void {
-	issuesBySession = new Map()
+	issuesBySession.clear()
 }
 
 /**

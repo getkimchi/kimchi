@@ -2,9 +2,9 @@ import type { ExtensionAPI, Skill } from "@earendil-works/pi-coding-agent"
 import { getSessionSystemPrompt } from "../../utils/session-system-prompt-store.js"
 import { measureSkillsCatalog } from "../prompt-construction/system-prompt.js"
 import { clearSessionSkillIssues, getSessionSkillIssues, SKILL_ISSUE_KINDS } from "./skill-issues.js"
-import { classifySkillPath, type SkillSource } from "./skill-source.js"
+import { classifySkillPath, type SkillSource, type SkillSourceRoots } from "./skill-source.js"
 import { parseSkillCommand } from "./skill-triggers.js"
-import { SKILLS_TELEMETRY_CHANNEL, type SkillLoadTrigger, type SkillsTelemetryEvent } from "./telemetry-events.js"
+import { publishSkillsTelemetry, type SkillLoadTrigger } from "./telemetry-events.js"
 
 /** One load attempt, as a load path sees it. `entryPath` is the skill file
  *  that was read; absent when the skill was not found. */
@@ -18,9 +18,7 @@ export interface SkillLoadFact {
 /** Publishes one load fact. */
 export type SkillLoadReporter = (fact: SkillLoadFact) => void
 
-export interface SkillsTelemetryOptions {
-	bundledDir: string | null
-	harnessDir: string
+interface SkillsTelemetryOptions extends SkillSourceRoots {
 	/** The skills pi resolved for the current run (before_agent_start). */
 	listSessionSkills: () => readonly Skill[]
 }
@@ -33,21 +31,10 @@ export interface SkillsTelemetryOptions {
  * so one delivery is counted once.
  */
 export function registerSkillsTelemetry(pi: ExtensionAPI, options: SkillsTelemetryOptions): SkillLoadReporter {
-	const sourceOf = (entryPath: string): SkillSource =>
-		classifySkillPath(entryPath, {
-			bundledDir: options.bundledDir,
-			harnessDir: options.harnessDir,
-		})
-
-	// Telemetry is best-effort: a failing subscriber must never break a load.
-	const publish = (event: SkillsTelemetryEvent): void => {
-		try {
-			pi.events.emit(SKILLS_TELEMETRY_CHANNEL, event)
-		} catch {}
-	}
+	const sourceOf = (entryPath: string): SkillSource => classifySkillPath(entryPath, options)
 
 	const reportLoad: SkillLoadReporter = (fact) => {
-		publish({
+		publishSkillsTelemetry(pi, {
 			event: "loaded",
 			trigger: fact.trigger,
 			name: fact.name,
@@ -81,8 +68,8 @@ export function registerSkillsTelemetry(pi: ExtensionAPI, options: SkillsTelemet
 		// Recorded when the session was prompted (skill-issues.ts); absent if
 		// this run did not start from a prompt, and then left out, not 0.
 		const issues = getSessionSkillIssues(sessionId)
-		const issueTotal = issues ? SKILL_ISSUE_KINDS.reduce((sum, kind) => sum + (issues[kind] ?? 0), 0) : undefined
-		publish({
+		const issueTotal = issues ? Object.values(issues).reduce((sum, count) => sum + (count ?? 0), 0) : undefined
+		publishSkillsTelemetry(pi, {
 			event: "session_state",
 			counts,
 			catalogChars: measureSkillsCatalog(systemPrompt),
@@ -90,7 +77,7 @@ export function registerSkillsTelemetry(pi: ExtensionAPI, options: SkillsTelemet
 		})
 		for (const kind of SKILL_ISSUE_KINDS) {
 			const count = issues?.[kind]
-			if (count) publish({ event: "issue", kind, count })
+			if (count) publishSkillsTelemetry(pi, { event: "issue", kind, count })
 		}
 	})
 
@@ -119,7 +106,8 @@ export function registerSkillsTelemetry(pi: ExtensionAPI, options: SkillsTelemet
  *  this name; the published name comes from the shared parser, so arguments
  *  after a newline never become prompt text in the telemetry payload. */
 function piSkillLookupName(text: string, parsedName: string): string {
-	if (!text.startsWith("/skill:")) return parsedName
+	const prefix = "/skill:"
+	if (!text.startsWith(prefix)) return parsedName
 	const spaceIndex = text.indexOf(" ")
-	return spaceIndex === -1 ? text.slice(7) : text.slice(7, spaceIndex)
+	return spaceIndex === -1 ? text.slice(prefix.length) : text.slice(prefix.length, spaceIndex)
 }
