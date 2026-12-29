@@ -16,6 +16,7 @@ import {
 	setImageTranscoder,
 	type TerminalCapabilities,
 	Text,
+	TuiAltScreen,
 	TuiMainScreen,
 	visibleWidth,
 } from "@earendil-works/pi-tui"
@@ -25,6 +26,7 @@ import { registerMcpCallLabelLookup } from "../shared/mcp-call-lookup.js"
 import { __resetImageRegistryForTest, addImage } from "../utils/image-registry.js"
 import { createContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
+import { createSideChatHost } from "./__mocks__/side-chat-host.js"
 import { createToolRenderContext } from "./__mocks__/tool-render-context.js"
 import clipboardImageExtension, { __resetClipboardImageForTest } from "./clipboard-image.js"
 import { FERMENT_V2_TOOL_NAMES } from "./ferment-v2/constants.js"
@@ -67,7 +69,7 @@ import toolRenderingExtension, {
 } from "./tool-rendering.js"
 import { __resetUserImagePreviewSettingsForTest } from "./user-image-preview-settings.js"
 
-const { mockPreviewTuiMode, mockPreviewAltScreenActive, previewAgentDir } = vi.hoisted(() => {
+const { mockPreviewTuiMode, mockPreviewAltScreenActive, previewAgentDir, getSideChatHostMock } = vi.hoisted(() => {
 	const previewAgentDir = `${process.env.TMPDIR ?? process.env.TEMP ?? "."}/kimchi-tool-rendering-preview-${process.pid}`
 	process.env.KIMCHI_CODING_AGENT_DIR = previewAgentDir
 	process.env.PI_CODING_AGENT_DIR = previewAgentDir
@@ -75,6 +77,7 @@ const { mockPreviewTuiMode, mockPreviewAltScreenActive, previewAgentDir } = vi.h
 		mockPreviewTuiMode: { value: "fullscreen" },
 		mockPreviewAltScreenActive: { value: true },
 		previewAgentDir,
+		getSideChatHostMock: vi.fn(),
 	}
 })
 
@@ -82,10 +85,7 @@ vi.mock("./side-chat/harness.js", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("./side-chat/harness.js")>()
 	return {
 		...actual,
-		getSideChatHost: () => ({
-			isFullscreen: () => mockPreviewTuiMode.value === "fullscreen",
-			isUserImagePreviewFullscreen: () => mockPreviewTuiMode.value === "fullscreen" && mockPreviewAltScreenActive.value,
-		}),
+		getSideChatHost: getSideChatHostMock,
 	}
 })
 
@@ -256,6 +256,12 @@ describe("user image previews", () => {
 		__resetUserImagePreviewSettingsForTest()
 		mockPreviewTuiMode.value = "fullscreen"
 		mockPreviewAltScreenActive.value = true
+		const { host } = createSideChatHost()
+		vi.mocked(host.isFullscreen).mockImplementation(() => mockPreviewTuiMode.value === "fullscreen")
+		vi.mocked(host.isUserImagePreviewFullscreen).mockImplementation(
+			() => mockPreviewTuiMode.value === "fullscreen" && mockPreviewAltScreenActive.value,
+		)
+		getSideChatHostMock.mockReturnValue(host)
 		harness = createExtensionApi()
 		clipboardImageExtension(harness.api)
 		toolRenderingExtension(harness.api)
@@ -336,6 +342,94 @@ describe("user image previews", () => {
 
 		expect(clickAt(component, 1, component.render(80).indexOf(expandedImage ?? ""))).toMatchObject({ handled: true })
 		expect(component.render(80).find((line) => line.includes("\x1b_G"))).toContain("c=60")
+	})
+
+	it("enlarges only the clicked gallery image and transfers or clears the expansion", () => {
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		addImage(sessionId, 2, { type: "image", data: secondPng, mimeType: "image/png" })
+		const component = new UserMessageComponent("[Image #1] [Image #2]")
+		const cells = () => {
+			const lines = component.render(80)
+			const row = lines.findIndex((line) => line.includes("┌"))
+			const topBorder = stripSgr(lines[row] ?? "")
+			return {
+				row,
+				cells: [...topBorder.matchAll(/┌(─*)┐/g)].map((match) => ({
+					start: match.index,
+					width: (match[1]?.length ?? 0) + 2,
+				})),
+			}
+		}
+		const clickCell = (index: number) => {
+			const rendered = cells()
+			const cell = rendered.cells[index]
+			if (!cell) throw new Error(`missing preview cell ${index}`)
+			expect(clickAt(component, cell.start + 1, rendered.row)).toMatchObject({ handled: true })
+			return cells().cells.map(({ width }) => width)
+		}
+
+		expect(cells().cells.map(({ width }) => width)).toEqual([22, 22])
+		expect(clickCell(0)).toEqual([55, 22])
+		expect(clickCell(1)).toEqual([22, 55])
+		expect(clickCell(1)).toEqual([22, 22])
+	})
+
+	it("reuses sent image uploads across repeated expansion clicks", () => {
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		addImage(sessionId, 2, { type: "image", data: secondPng, mimeType: "image/png" })
+		const component = new UserMessageComponent("[Image #1] [Image #2]")
+		const altScreen = new TuiAltScreen({ columns: 80, rows: 40, write: () => {} } as never, false)
+		const draw = () => {
+			const lines = Reflect.get(altScreen, "prepareKittyScreen").call(altScreen, component.render(80)).lines as string[]
+			const output = lines.join("\n")
+			return {
+				transmissions: output.match(/a=T/g)?.length ?? 0,
+				placements: output.match(/a=p/g)?.length ?? 0,
+			}
+		}
+		const clickFirst = () => {
+			const lines = component.render(80)
+			clickAt(
+				component,
+				1,
+				lines.findIndex((line) => line.includes("┌")),
+			)
+		}
+
+		const counts = [draw()]
+		clickFirst()
+		counts.push(draw())
+		clickFirst()
+		counts.push(draw())
+		clickFirst()
+		counts.push(draw())
+
+		expect(counts.map(({ transmissions }) => transmissions)).toEqual([2, 1, 0, 0])
+		expect(counts.map(({ placements }) => placements)).toEqual([0, 1, 2, 2])
+	})
+
+	it("rebuilds cached sent images for width and protocol changes and invalidation", () => {
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		const component = new UserMessageComponent("[Image #1] inspect this")
+		const kittyIds = (lines: readonly string[]) =>
+			[...lines.join("\n").matchAll(new RegExp(`${"\x1b"}_G[^;]*?i=(\\d+)(?:,|;)`, "g"))].map((match) => match[1])
+		const initialIds = kittyIds(component.render(80))
+		const resizedIds = kittyIds(component.render(100))
+		expect(initialIds).toHaveLength(1)
+		expect(resizedIds).toHaveLength(1)
+		expect(resizedIds).not.toEqual(initialIds)
+
+		setCapabilities({ images: "iterm2", trueColor: true, hyperlinks: false })
+		expect(component.render(100).join("\n")).toContain("\x1b]1337;File=")
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false })
+		const protocolIds = kittyIds(component.render(100))
+		expect(protocolIds).toHaveLength(1)
+		expect(protocolIds).not.toEqual(resizedIds)
+
+		component.invalidate()
+		const invalidatedIds = kittyIds(component.render(100))
+		expect(invalidatedIds).toHaveLength(1)
+		expect(invalidatedIds).not.toEqual(protocolIds)
 	})
 
 	it("leaves sent image markers as plain text", () => {

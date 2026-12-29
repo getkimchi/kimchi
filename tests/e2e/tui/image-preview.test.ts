@@ -29,7 +29,7 @@ function previewBorder(innerWidth: number): string {
 }
 
 function hasImagePreviewBorder(text: string): boolean {
-	return [30, 60, 96].some((width) => text.includes(previewBorder(width)))
+	return /[ \t]*┌─+┐\n(?:[ \t]*│[ \t]*│[ \t]*\n)+[ \t]*└─+┘/.test(text)
 }
 
 function clickText(terminal: Terminal, text: string): void {
@@ -54,8 +54,8 @@ test("fullscreen shows a display-only draft preview", async ({ terminal }) => {
 		async (fixture, trace) => {
 			terminal.write(`\x1b[200~${join(fixture.workDir, "cat.png")}\x1b[201~`)
 			await waitForText(terminal, "[Image #1]", { full: false })
-			await waitForText(terminal, previewBorder(60), { full: false })
-			trace.step("draft preview appears above the editor without mouse interaction")
+			await waitForText(terminal, hasImagePreviewBorder, { full: false })
+			trace.step("height-bounded draft preview appears above the editor without mouse interaction")
 		},
 	)
 })

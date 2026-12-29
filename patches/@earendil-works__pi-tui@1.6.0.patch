@@ -45,7 +45,8 @@
 #     iTerm.app 3.7.7+ because iTerm2 issue 13146 fixed vertical crops. Older
 #     or unknown versions and leaked ITERM_SESSION_ID contexts keep fullscreen
 #     images disabled; saved capabilities are restored on stop. Numeric parsing
-#     accepts beta suffixes and explicit protocol overrides keep working.
+#     accepts beta suffixes. Explicit kitty/none overrides are preserved; an
+#     explicit iterm2 on 3.7.7+ becomes Kitty for crop-safe fullscreen.
 #   - (Removed 2026-10-15: the KIMCHI_WHEEL_SCROLL_LINES env fallback matched
 #     upstream pi-tui's native WheelScrollAccelerator/"auto" mode plus the
 #     fullscreenWheelScrollLines setting, making the branch unreachable.)

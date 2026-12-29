@@ -381,11 +381,12 @@ function updateDraftPreviewMount(): void {
 	draftPreviewWidgetSessionId = sessionId
 	ctx.ui.setWidget(
 		DRAFT_PREVIEW_WIDGET_KEY,
-		(_tui, theme) =>
+		(tui, theme) =>
 			createDraftImagePreviewComponent({
 				sources: draftPreviewSources,
 				isFullscreen: () => getSideChatHost()?.isUserImagePreviewFullscreen() ?? false,
 				terminalSettings: () => readUserImagePreviewDisplaySettings(currentPi ?? undefined),
+				terminalRows: () => tui.terminal.rows,
 				theme,
 			}),
 		{ placement: "aboveEditor" },

@@ -23,6 +23,7 @@ const {
 	mockGetImagesByIds,
 	mockRemoveSessionScope,
 	mockRestoreSessionImages,
+	mockGetSideChatHost,
 	mockPreviewTuiMode,
 	mockPreviewAltScreenActive,
 } = vi.hoisted(() => ({
@@ -41,6 +42,7 @@ const {
 	mockGetImagesByIds: vi.fn(() => []),
 	mockRemoveSessionScope: vi.fn(),
 	mockRestoreSessionImages: vi.fn(() => 0),
+	mockGetSideChatHost: vi.fn(),
 	mockPreviewTuiMode: { value: "fullscreen" },
 	mockPreviewAltScreenActive: { value: true },
 }))
@@ -61,10 +63,7 @@ vi.mock("./side-chat/harness.js", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("./side-chat/harness.js")>()
 	return {
 		...actual,
-		getSideChatHost: () => ({
-			isFullscreen: () => mockPreviewTuiMode.value === "fullscreen",
-			isUserImagePreviewFullscreen: () => mockPreviewTuiMode.value === "fullscreen" && mockPreviewAltScreenActive.value,
-		}),
+		getSideChatHost: mockGetSideChatHost,
 	}
 })
 
@@ -114,6 +113,7 @@ import { makeBackspaceKeybindings, makeEditor } from "../components/__mocks__/ed
 import { PNG_SIGNATURE, RIFF_SIGNATURE, WEBP_SIGNATURE } from "../utils/image-utils.js"
 import { createContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
+import { createSideChatHost } from "./__mocks__/side-chat-host.js"
 import clipboardImageExtension, { __resetClipboardImageForTest } from "./clipboard-image.js"
 import { __resetVisionGateForTest } from "./vision-gate.js"
 
@@ -252,6 +252,12 @@ describe("clipboard-image extension", () => {
 	beforeEach(() => {
 		mockPreviewTuiMode.value = "fullscreen"
 		mockPreviewAltScreenActive.value = true
+		const { host } = createSideChatHost()
+		vi.mocked(host.isFullscreen).mockImplementation(() => mockPreviewTuiMode.value === "fullscreen")
+		vi.mocked(host.isUserImagePreviewFullscreen).mockImplementation(
+			() => mockPreviewTuiMode.value === "fullscreen" && mockPreviewAltScreenActive.value,
+		)
+		mockGetSideChatHost.mockReturnValue(host)
 		// session_start clears clipboardHasImage before the indicator paint. A Darwin
 		// start/shutdown drops a stale proactive hint without reading the clipboard.
 		Object.defineProperty(process, "platform", { value: "darwin" })
@@ -1069,6 +1075,13 @@ describe("clipboard-image extension", () => {
 	})
 
 	describe("paste", () => {
+		function createPreviewWidget(ctx: ReturnType<typeof makeMockCtx>) {
+			const content = vi.mocked(ctx.ui.setWidget).mock.calls.at(-1)?.[1]
+			expect(typeof content).toBe("function")
+			if (typeof content !== "function") throw new Error("preview widget factory missing")
+			return content({ requestRender: vi.fn(), terminal: { rows: 40 } } as never, ctx.ui.theme)
+		}
+
 		it("shows the above-editor preview without installing mouse handling", async () => {
 			const capabilities = { ...getCapabilities() }
 			try {
@@ -1080,10 +1093,7 @@ describe("clipboard-image extension", () => {
 				mockReadClipboardImage.mockResolvedValue({ bytes: Buffer.from([1, 2, 3, 4]), mimeType: "image/png" })
 				pasteHandler?.()
 				await settle()
-				const content = vi.mocked(ctx.ui.setWidget).mock.calls.at(-1)?.[1]
-				expect(typeof content).toBe("function")
-				if (typeof content !== "function") throw new Error("preview widget factory missing")
-				const widget = content({ requestRender: vi.fn() } as never, ctx.ui.theme)
+				const widget = createPreviewWidget(ctx)
 
 				expect(widget.render(80).some((line: string) => line.includes("\x1b_G"))).toBe(true)
 				expect(widget.handleMouse).toBeUndefined()
@@ -1103,9 +1113,7 @@ describe("clipboard-image extension", () => {
 				mockReadClipboardImage.mockResolvedValue({ bytes: Buffer.from([1, 2, 3, 4]), mimeType: "image/png" })
 				pasteHandler?.()
 				await settle()
-				const content = vi.mocked(ctx.ui.setWidget).mock.calls.at(-1)?.[1]
-				if (typeof content !== "function") throw new Error("preview widget factory missing")
-				const widget = content({ requestRender: vi.fn() } as never, ctx.ui.theme)
+				const widget = createPreviewWidget(ctx)
 
 				expect(widget.render(80).some((line: string) => line.includes("\x1b_G"))).toBe(true)
 				mockPreviewAltScreenActive.value = false
@@ -1128,9 +1136,7 @@ describe("clipboard-image extension", () => {
 				mockReadClipboardImage.mockResolvedValue({ bytes: Buffer.from([1, 2, 3, 4]), mimeType: "image/png" })
 				pasteHandler?.()
 				await settle()
-				const content = vi.mocked(ctx.ui.setWidget).mock.calls.at(-1)?.[1]
-				if (typeof content !== "function") throw new Error("preview widget factory missing")
-				const widget = content({ requestRender: vi.fn() } as never, ctx.ui.theme)
+				const widget = createPreviewWidget(ctx)
 
 				expect(widget.render(80).some((line: string) => line.includes("\x1b_G"))).toBe(true)
 				mockPreviewTuiMode.value = "regular"

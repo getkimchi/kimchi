@@ -22,8 +22,7 @@ import {
 import { compositeTuiLine } from "@earendil-works/pi-tui/dist/tui.js"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import {
-	cycleUserImagePreviewVisibility,
-	renderUserImagePreviewGallery,
+	createUserImagePreviewGalleryRenderer,
 	type UserImagePreviewEntry,
 	type UserImagePreviewVisibility,
 } from "./user-image-preview-row.js"
@@ -54,11 +53,10 @@ function landscapeEntry(id: number): UserImagePreviewEntry {
 	return entry(id, "small", { type: "image", mimeType: "image/png", data: data.toString("base64") })
 }
 
-function gallery(
-	images: UserImagePreviewEntry[],
-	overrides: Partial<Parameters<typeof renderUserImagePreviewGallery>[1]> = {},
-) {
-	return renderUserImagePreviewGallery(images, {
+type GalleryOptions = Parameters<ReturnType<typeof createUserImagePreviewGalleryRenderer>["render"]>
+
+function gallery(images: UserImagePreviewEntry[], overrides: Partial<GalleryOptions[1]> = {}) {
+	return createUserImagePreviewGalleryRenderer().render(images, {
 		width: overrides.width ?? 120,
 		availableWidth: overrides.availableWidth ?? 30,
 		configuredWidth: overrides.configuredWidth ?? 28,
@@ -204,21 +202,104 @@ describe("user image preview layout", () => {
 		expect(getKittyImagePlacement(imageLine)?.replacementLine).toContain(`${" ".repeat(28)}│`)
 	})
 
+	it("adds Kitty below-text layering only to the first command in each chunked transmission", () => {
+		const imageLine = gallery([chunkedEntry(1), chunkedEntry(2)], {
+			availableWidth: 120,
+			configuredWidth: 60,
+		}).lines.find((line) => line.includes("\x1b_G"))
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: Kitty fixture parser
+		const commands = [...(imageLine ?? "").matchAll(/\x1b_G([^;]*);/g)].map((match) => match[1] ?? "")
+		const firstCommands = commands.filter((controls) => controls.includes("a=T"))
+		const continuations = commands.filter((controls) => !controls.includes("a=T"))
+
+		expect(firstCommands).toHaveLength(2)
+		expect(firstCommands.every((controls) => controls.startsWith("z=-1,a=T"))).toBe(true)
+		expect(continuations.length).toBeGreaterThan(0)
+		expect(continuations.every((controls) => controls === "m=1" || controls === "m=0")).toBe(true)
+	})
+
 	it.each([
-		{ paneWidth: 100, startColumn: 0, expectedBorders: [32, 65, 98] },
+		{ width: 80, count: 2, expectedWidths: [22, 58] },
+		{ width: 80, count: 3, expectedWidths: [22, 36, 22] },
+		{ width: 160, count: 2, expectedWidths: [34, 122] },
+		{ width: 160, count: 3, expectedWidths: [34, 92, 34] },
+	])("fits one expanded image among small neighbours at width $width with $count images", ({
+		width,
+		count,
+		expectedWidths,
+	}) => {
+		for (const align of ["left", "right"] as const) {
+			const images = entries(count, "small")
+			images[Math.floor(count / 2)].visibility = "expanded"
+			const rendered = gallery(images, { width, availableWidth: width, configuredWidth: 60, align })
+			const topBorder = rendered.lines.find((line) => line.includes("┌")) ?? ""
+			const cells = [...topBorder.matchAll(/┌(─*)┐/g)].map((match) => ({
+				start: match.index ?? 0,
+				width: (match[1]?.length ?? 0) + 2,
+			}))
+
+			expect(cells.map(({ width }) => width)).toEqual(expectedWidths)
+			expect(rendered.regions).toEqual(
+				cells.map(({ start, width: end }) => ({
+					id: expect.any(Number),
+					startX: start,
+					endX: start + end,
+					startY: 0,
+					endY: rendered.lines.length,
+				})),
+			)
+			for (const line of rendered.lines) {
+				expect(visibleWidth(stripImageSequences(line))).toBeLessThanOrEqual(width)
+			}
+		}
+	})
+
+	it.each([
+		{ paneWidth: 100, startColumn: 0, expectedBorders: [39, 69, 99] },
 		{ paneWidth: 60, startColumn: 100, expectedBorders: [119, 139, 159] },
 	])("keeps expanded Kitty galleries inside a split pane at column $startColumn", ({
 		paneWidth,
 		startColumn,
 		expectedBorders,
 	}) => {
-		const row = gallery(entries(3, "expanded"), { width: 160, availableWidth: paneWidth }).lines.find((line) =>
-			line.includes("\x1b_G"),
-		)
+		const images = entries(3, "small")
+		images[0].visibility = "expanded"
+		const row = gallery(images, { width: 160, availableWidth: paneWidth }).lines.find((line) => line.includes("\x1b_G"))
 		const composited = compositeTuiLine("", row ?? "", startColumn, paneWidth, 160)
 
 		expect(rightBorderColumns(composited)).toEqual(expectedBorders)
 		expect(visibleWidth(composited)).toBeLessThanOrEqual(160)
+	})
+
+	it("does not reread image sources when shrinking and enlarging a cached image", () => {
+		const reads = [0, 0]
+		const images = entries(2, "small").map((item, index) => ({
+			...item,
+			source: () => {
+				reads[index] += 1
+				return item.source()
+			},
+		}))
+		const renderer = createUserImagePreviewGalleryRenderer()
+		const render = () =>
+			renderer.render(images, {
+				width: 80,
+				availableWidth: 77,
+				configuredWidth: 60,
+				align: "left",
+				color: (text) => text,
+			})
+
+		render()
+		expect(reads).toEqual([1, 1])
+		images[0].visibility = "expanded"
+		render()
+		reads.fill(0)
+		images[0].visibility = "small"
+		render()
+		images[0].visibility = "expanded"
+		render()
+		expect(reads).toEqual([0, 0])
 	})
 
 	it("keeps blank height-reservation rows compatible with scrollbar painting", () => {
@@ -241,7 +322,9 @@ describe("user image preview layout", () => {
 	})
 
 	it("caps the gallery at the latest three images and summarizes the unreachable remainder", () => {
-		const rendered = gallery(entries(5, "expanded", { ...source, data: SECOND_PNG }), {
+		const images = entries(5, "small", { ...source, data: SECOND_PNG })
+		images[2].visibility = "expanded"
+		const rendered = gallery(images, {
 			width: 160,
 			availableWidth: 157,
 			configuredWidth: 60,
@@ -250,8 +333,11 @@ describe("user image preview layout", () => {
 
 		expect(imageLine).not.toContain(SECOND_PNG)
 		expect(imageLine.split("\x1b_G")).toHaveLength(4)
-		expect(imageLine).toContain("c=50")
+		expect(
+			kittyImageControls(imageLine).map((controls) => Number(/(?:^|,)c=(\d+)(?:,|$)/.exec(controls)?.[1])),
+		).toEqual([87, 32, 32])
 		expect(rendered.regions.map((region) => region.id)).toEqual([3, 4, 5])
+		expect(rendered.regions.map((region) => region.endX - region.startX)).toEqual([89, 34, 34])
 		expect(rendered.lines.at(-1)).toBe("+2 images")
 	})
 
@@ -518,17 +604,5 @@ describe("fullscreen Kitty lifecycle and jump label", () => {
 		Reflect.get(altScreen, "beforeTerminalStop").call(altScreen, { preserveScreen: true })
 		Reflect.get(altScreen, "afterTerminalStop").call(altScreen, { preserveScreen: true })
 		expect(getCapabilities().images).toBe(original.images)
-	})
-})
-
-describe("user image preview visibility", () => {
-	it.each([
-		{ count: 1, selection: undefined, next: "expanded" },
-		{ count: 1, selection: "expanded", next: "configured" },
-		{ count: 2, selection: undefined, next: "expanded" },
-		{ count: 2, selection: "expanded", next: "small" },
-		{ count: 2, selection: "small", next: "expanded" },
-	] as const)("cycles $count images from $selection", ({ count, selection, next }) => {
-		expect(cycleUserImagePreviewVisibility(selection, count)).toBe(next)
 	})
 })

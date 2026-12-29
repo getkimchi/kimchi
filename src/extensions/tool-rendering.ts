@@ -71,12 +71,10 @@ import {
 } from "./pii-redaction/vault.js"
 import { getSideChatHost } from "./side-chat/harness.js"
 import {
-	cycleUserImagePreviewVisibility,
+	createUserImagePreviewGalleryRenderer,
 	defaultUserImagePreviewVisibility,
 	type ImagePreviewHitRegion,
 	imagePreviewRegionAt,
-	renderUserImagePreviewGallery,
-	type UserImagePreviewVisibility,
 } from "./user-image-preview-row.js"
 import { readUserImagePreviewDisplaySettings } from "./user-image-preview-settings.js"
 import { fetchErrorLine, uncheckedAddressLine } from "./web-fetch/fetch-error.js"
@@ -659,9 +657,9 @@ function getUserImagePreviewRenderState() {
 }
 
 interface UserImagePreviewComponentState {
-	visibility: Map<number, UserImagePreviewVisibility>
+	expandedId: number | undefined
 	regions: ImagePreviewHitRegion[]
-	imageCount: number
+	gallery: ReturnType<typeof createUserImagePreviewGalleryRenderer>
 }
 
 const USER_IMAGE_PREVIEW_COMPONENT_STATE = Symbol.for("pi-claude-style-tools:user-image-preview-state")
@@ -669,7 +667,7 @@ const USER_IMAGE_PREVIEW_COMPONENT_STATE = Symbol.for("pi-claude-style-tools:use
 function userImagePreviewComponentState(component: any): UserImagePreviewComponentState {
 	let state = component[USER_IMAGE_PREVIEW_COMPONENT_STATE] as UserImagePreviewComponentState | undefined
 	if (!state) {
-		state = { visibility: new Map(), regions: [], imageCount: 0 }
+		state = { expandedId: undefined, regions: [], gallery: createUserImagePreviewGalleryRenderer() }
 		component[USER_IMAGE_PREVIEW_COMPONENT_STATE] = state
 	}
 	return state
@@ -684,27 +682,30 @@ function appendUserImagePreviews(
 ): void {
 	const componentState = userImagePreviewComponentState(component)
 	componentState.regions = []
-	componentState.imageCount = 0
 	if (!state.fullscreen || !state.sessionId || !state.protocol || !state.showImages) return
 
 	const sessionId = state.sessionId
 	const registered = getImagesByIds(sessionId, parseImageReferences(component.text))
-	componentState.imageCount = registered.length
 	const entries = registered.map((entry) => ({
 		id: entry.id,
 		source: () => {
 			const resolved = resolveImageContentById(sessionId, entry.id)
 			return resolved.kind === "ok" ? resolved.image : undefined
 		},
-		visibility: componentState.visibility.get(entry.id) ?? defaultUserImagePreviewVisibility(registered.length),
+		visibility:
+			componentState.expandedId === entry.id ? "expanded" : defaultUserImagePreviewVisibility(registered.length),
 	}))
-	const gallery = renderUserImagePreviewGallery(entries, {
-		width,
-		availableWidth: Math.max(1, width - rightPaddingCells),
-		configuredWidth: state.imageWidthCells,
-		align: "left",
-		color: (text) => liveTheme()?.fg("userMessageText", text) ?? text,
-	})
+	const gallery = componentState.gallery.render(
+		entries,
+		{
+			width,
+			availableWidth: Math.max(1, width - rightPaddingCells),
+			configuredWidth: state.imageWidthCells,
+			align: "left",
+			color: (text) => liveTheme()?.fg("userMessageText", text) ?? text,
+		},
+		sessionId,
+	)
 	if (gallery.lines.length === 0) return
 
 	const startY = lines.length
@@ -720,7 +721,7 @@ function appendUserImagePreviews(
 
 function cycleUserImagePreview(component: any, id: number): { handled: true } {
 	const state = userImagePreviewComponentState(component)
-	state.visibility.set(id, cycleUserImagePreviewVisibility(state.visibility.get(id), state.imageCount))
+	state.expandedId = state.expandedId === id ? undefined : id
 	delete component[MESSAGE_RENDER_CACHE]
 	return { handled: true }
 }
@@ -814,6 +815,7 @@ export function patchUserMessageRender(): void {
 	}
 	proto.invalidate = function patchedUserImagePreviewInvalidate() {
 		delete this[MESSAGE_RENDER_CACHE]
+		userImagePreviewComponentState(this).gallery.invalidate()
 		originalInvalidate.call(this)
 	}
 	proto.handleMouse = function patchedUserImagePreviewMouse(event: TuiMouseEvent) {
