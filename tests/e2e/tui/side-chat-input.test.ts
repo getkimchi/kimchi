@@ -7,6 +7,10 @@ import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 test.use(TUI_TEST_CONFIG)
 
 const isSideRequest = (request: FakeResponseRequest) => JSON.stringify(request.body ?? null).includes("<side_chat>")
+const slowSideReply = {
+	match: isSideRequest,
+	rawDeltas: [{ delta: { content: "Partial reply…" } }, { delta: { content: " finished" }, delayMs: 3_000 }],
+}
 
 const CTRL_ALT_LEFT = "\x1b[1;7D"
 function sideEditorLines(terminal: Parameters<typeof viewText>[0]): string[] {
@@ -23,6 +27,18 @@ function awaitSideEditor(terminal: Parameters<typeof viewText>[0], needle: strin
 	return poll(() => sideEditorShows(terminal, needle), 50, 1_000)
 }
 
+async function queueOneSteeringAndOneFollowUp(
+	terminal: Parameters<typeof viewText>[0],
+	steering: string,
+	followUp: string,
+) {
+	terminal.submit(steering)
+	await waitForText(terminal, `Steering: ${steering}`, { full: false })
+	terminal.write(followUp)
+	terminal.keyPress(Key.Enter, { alt: true })
+	await waitForText(terminal, `Follow-up: ${followUp}`, { full: false })
+}
+
 test("Escape cancels queued side follow-ups without delivering them after a new prompt", async ({ terminal }) => {
 	await runKimchiSession(
 		terminal,
@@ -31,10 +47,7 @@ test("Escape cancels queued side follow-ups without delivering them after a new 
 			extraArgs: ["--plan=false"],
 			sessionTuiMode: "fullscreen",
 			responses: [
-				{
-					match: isSideRequest,
-					rawDeltas: [{ delta: { content: "Partial reply…" } }, { delta: { content: " finished" }, delayMs: 3_000 }],
-				},
+				slowSideReply,
 				{ match: isSideRequest, stream: ["Fresh answer."] },
 				{ match: isSideRequest, stream: ["Unexpected cancelled answer."] },
 			],
@@ -42,12 +55,8 @@ test("Escape cancels queued side follow-ups without delivering them after a new 
 		async (fixture, trace) => {
 			terminal.submit("/btw First question")
 			await waitForText(terminal, "Partial reply…", { full: false })
-			terminal.submit("Cancelled first")
-			await waitForText(terminal, "Steering: Cancelled first", { full: false })
+			await queueOneSteeringAndOneFollowUp(terminal, "Cancelled first", "Cancelled second")
 			expect(sideEditorShows(terminal, "Cancelled first")).toBe(false)
-			terminal.write("Cancelled second")
-			terminal.keyPress(Key.Enter, { alt: true })
-			await waitForText(terminal, "Follow-up: Cancelled second", { full: false })
 			trace.step("one steering message and one follow-up are queued behind the active side reply")
 
 			terminal.keyPress(Key.Escape)
@@ -75,38 +84,6 @@ test("Escape cancels queued side follow-ups without delivering them after a new 
 	)
 })
 
-test("side chat lists steering and follow-up queues above an empty editor", async ({ terminal }) => {
-	await runKimchiSession(
-		terminal,
-		{
-			artifactName: "side-chat-queue-display",
-			extraArgs: ["--plan=false"],
-			sessionTuiMode: "fullscreen",
-			responses: [
-				{
-					match: isSideRequest,
-					rawDeltas: [{ delta: { content: "Partial reply…" } }, { delta: { content: " finished" }, delayMs: 3_000 }],
-				},
-			],
-		},
-		async (_fixture, trace) => {
-			terminal.submit("/btw First question")
-			await waitForText(terminal, "Partial reply…", { full: false })
-			terminal.submit("Steer queued")
-			await waitForText(terminal, "Steering: Steer queued", { full: false })
-			expect(sideEditorShows(terminal, "Steer queued")).toBe(false)
-
-			terminal.write("Follow queued")
-			terminal.keyPress(Key.Enter, { alt: true })
-			await waitForText(terminal, "Follow-up: Follow queued", { full: false })
-			await waitForText(terminal, "edit all queued messages", { full: false })
-			expect(sideEditorShows(terminal, "Steer queued")).toBe(false)
-			expect(sideEditorShows(terminal, "Follow queued")).toBe(false)
-			trace.step("both queue types are listed above the side editor, which stays empty after each submit")
-		},
-	)
-})
-
 test("queued side inputs are delivered, answered, and removed from the pending display", async ({ terminal }) => {
 	await runKimchiSession(
 		terminal,
@@ -115,10 +92,7 @@ test("queued side inputs are delivered, answered, and removed from the pending d
 			extraArgs: ["--plan=false"],
 			sessionTuiMode: "fullscreen",
 			responses: [
-				{
-					match: isSideRequest,
-					rawDeltas: [{ delta: { content: "Partial reply…" } }, { delta: { content: " finished" }, delayMs: 3_000 }],
-				},
+				slowSideReply,
 				{ match: isSideRequest, stream: ["Steering answer."] },
 				{ match: isSideRequest, stream: ["Follow-up answer."] },
 			],
@@ -126,11 +100,11 @@ test("queued side inputs are delivered, answered, and removed from the pending d
 		async (fixture, trace) => {
 			terminal.submit("/btw First question")
 			await waitForText(terminal, "Partial reply…", { full: false })
-			terminal.submit("Deliver steering")
-			await waitForText(terminal, "Steering: Deliver steering", { full: false })
-			terminal.write("Deliver follow-up")
-			terminal.keyPress(Key.Enter, { alt: true })
-			await waitForText(terminal, "Follow-up: Deliver follow-up", { full: false })
+			await queueOneSteeringAndOneFollowUp(terminal, "Deliver steering", "Deliver follow-up")
+			await waitForText(terminal, "edit all queued messages", { full: false })
+			expect(sideEditorShows(terminal, "Deliver steering")).toBe(false)
+			expect(sideEditorShows(terminal, "Deliver follow-up")).toBe(false)
+			trace.step("both queue types are listed above the side editor, which stays empty after each submit")
 
 			await waitForText(terminal, "Steering answer.", { full: false })
 			await waitForText(terminal, "Follow-up answer.", { full: false })
@@ -156,21 +130,12 @@ test("Alt+Up restores every queued side message into the editor", async ({ termi
 			artifactName: "side-chat-edit-queued-input",
 			extraArgs: ["--plan=false"],
 			sessionTuiMode: "fullscreen",
-			responses: [
-				{
-					match: isSideRequest,
-					rawDeltas: [{ delta: { content: "Partial reply…" } }, { delta: { content: " finished" }, delayMs: 3_000 }],
-				},
-			],
+			responses: [slowSideReply],
 		},
 		async (_fixture, trace) => {
 			terminal.submit("/btw First question")
 			await waitForText(terminal, "Partial reply…", { full: false })
-			terminal.submit("Restore steering")
-			await waitForText(terminal, "Steering: Restore steering", { full: false })
-			terminal.write("Restore follow-up")
-			terminal.keyPress(Key.Enter, { alt: true })
-			await waitForText(terminal, "Follow-up: Restore follow-up", { full: false })
+			await queueOneSteeringAndOneFollowUp(terminal, "Restore steering", "Restore follow-up")
 
 			terminal.write("\x1b[1;3A")
 			expect(await awaitSideEditor(terminal, "Restore follow-up")).toBe(true)

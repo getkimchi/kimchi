@@ -50,26 +50,18 @@ describe("SideChatPanel keyboard routing", () => {
 		return { host, panel, lastFocus, transcriptScroll, historyScroll }
 	}
 
-	it("pages a focused transcript in both directions with the upstream overlap and a one-line minimum", () => {
-		const { panel, transcriptScroll } = keyboardSetup()
+	it.each([
+		{ viewportHeight: 14, pageLines: 10 },
+		{ viewportHeight: 2, pageLines: 1 },
+	])("pages a focused transcript $viewportHeight-line viewport by $pageLines lines in both directions", ({
+		viewportHeight,
+		pageLines,
+	}) => {
+		const { panel, transcriptScroll } = keyboardSetup(viewportHeight)
 
 		expect(panel.handleKeyboard("tui.altScreen.pageUp")).toBe(true)
 		expect(panel.handleKeyboard("tui.altScreen.pageDown")).toBe(true)
-		expect(transcriptScroll.mock.calls).toEqual([[-10], [10]])
-
-		vi.restoreAllMocks()
-		const small = keyboardSetup(2)
-		expect(small.panel.handleKeyboard("tui.altScreen.pageUp")).toBe(true)
-		expect(small.transcriptScroll).toHaveBeenCalledWith(-1)
-	})
-
-	it("routes history paging to the history list instead of the transcript", () => {
-		const { panel, transcriptScroll, historyScroll } = keyboardSetup()
-		panel.showHistory([{ id: "1", label: "older chat", current: false }])
-
-		expect(panel.handleKeyboard("tui.altScreen.pageDown")).toBe(true)
-		expect(historyScroll).toHaveBeenCalledWith(10)
-		expect(transcriptScroll).not.toHaveBeenCalled()
+		expect(transcriptScroll.mock.calls).toEqual([[-pageLines], [pageLines]])
 	})
 
 	it("pages history when the unfocused editor still has autocomplete open", () => {

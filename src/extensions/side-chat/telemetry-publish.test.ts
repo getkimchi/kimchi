@@ -2,6 +2,7 @@
  * Publish tests for the side-chat lifecycle facts (side-chat-events.ts):
  * opening, asking, reopening from history, and wrapping up must each put
  * their fact on the pi.events bus, with booleans/counts only (no text).
+ * The streaming, dequeue, and Escape tests cover the corresponding queued-message behavior.
  */
 
 import type { ExtensionCommandContext, SessionEntry } from "@earendil-works/pi-coding-agent"
@@ -277,6 +278,14 @@ describe("side-chat lifecycle fact publishing", () => {
 		return ctx
 	}
 
+	async function openIdleSideChat() {
+		const pi = setup()
+		const ctx = makeContext()
+		await pi.getRegisteredCommand("btw").handler("", ctx)
+		await vi.waitFor(() => expect(sideState.listener).toBeDefined())
+		return { pi, ctx }
+	}
+
 	/** Records emitted on the bus: [channel, payload] tuples. */
 	function published(pi: ReturnType<typeof createExtensionApi>): Array<[string, unknown]> {
 		return (pi.api.events.emit as unknown as { mock: { calls: Array<[string, unknown]> } }).mock.calls
@@ -377,136 +386,117 @@ describe("side-chat lifecycle fact publishing", () => {
 		expect(published(pi).some(([channel]) => channel === SIDE_CHAT_EVENTS.MESSAGE_SENT)).toBe(false)
 	})
 
-	it("steers with Enter, queues Alt+Enter while streaming, and submits Alt+Enter normally when idle", async () => {
-		const pi = setup()
-		const ctx = makeContext()
-		await pi.getRegisteredCommand("btw").handler("", ctx)
-		await vi.waitFor(() => expect(sideState.listener).toBeDefined())
-		sideState.streaming = true
+	describe("queued and streaming submissions", () => {
+		it("steers with Enter, queues Alt+Enter while streaming, and submits Alt+Enter normally when idle", async () => {
+			await openIdleSideChat()
+			sideState.streaming = true
 
-		openPanel().submit("steer this")
-		openPanel().submit("queue this", "followUp")
-		await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(2))
-		sideState.streaming = false
-		openPanel().submit("idle Alt+Enter", "followUp")
-		await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(3))
+			openPanel().submit("steer this")
+			openPanel().submit("queue this", "followUp")
+			await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(2))
+			sideState.streaming = false
+			openPanel().submit("idle Alt+Enter", "followUp")
+			await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(3))
 
-		expect(
-			sideState.promptCalls.map(({ text, options }) => ({ text, streamingBehavior: options?.streamingBehavior })),
-		).toEqual([
-			{ text: "steer this", streamingBehavior: "steer" },
-			{ text: "queue this", streamingBehavior: "followUp" },
-			{ text: "idle Alt+Enter", streamingBehavior: undefined },
-		])
-	})
-
-	it("keeps an unsent side draft when /btw submits a question while idle and streaming", async () => {
-		const pi = setup()
-		const ctx = makeContext()
-		await pi.getRegisteredCommand("btw").handler("", ctx)
-		await vi.waitFor(() => expect(sideState.listener).toBeDefined())
-		openPanel().editorText = "unsent draft"
-
-		await pi.getRegisteredCommand("btw").handler("idle question", ctx)
-		await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(1))
-		expect(openPanel().editorText).toBe("unsent draft")
-		sideState.streaming = true
-		await pi.getRegisteredCommand("btw").handler("streaming question", ctx)
-		await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(2))
-		expect(openPanel().editorText).toBe("unsent draft")
-	})
-
-	it("refreshes the panel from the side session on queue_update", async () => {
-		const pi = setup()
-		const ctx = makeContext()
-		await pi.getRegisteredCommand("btw").handler("", ctx)
-		await vi.waitFor(() => expect(sideState.listener).toBeDefined())
-		sideState.steering = ["steer queued"]
-		sideState.followUp = ["follow queued"]
-
-		sideState.listener?.({ type: "queue_update" })
-		expect(openPanel().pendingMessages).toEqual(["steer queued", "follow queued"])
-	})
-
-	it("dequeues every message ahead of the expanded draft and reports an empty queue", async () => {
-		const pi = setup()
-		const ctx = makeContext()
-		await pi.getRegisteredCommand("btw").handler("", ctx)
-		await vi.waitFor(() => expect(sideState.listener).toBeDefined())
-		sideState.steering = ["steer this"]
-		sideState.followUp = ["then follow up"]
-		openPanel().editorText = "collapsed paste"
-		openPanel().editorExpandedText = "expanded pasted draft"
-
-		openPanel().dequeue()
-		expect(openPanel().editorText).toBe("steer this\n\nthen follow up\n\nexpanded pasted draft")
-		expect(sideState.steering).toEqual([])
-		expect(sideState.followUp).toEqual([])
-		expect(openPanel().pendingMessages).toEqual([])
-		expect(openPanel().notice).toBe("Restored 2 queued messages to editor")
-		openPanel().dequeue()
-		expect(openPanel().notice).toBe("No queued messages to restore")
-	})
-
-	it("restores queued messages and the expanded draft before Escape aborts streaming", async () => {
-		const pi = setup()
-		const ctx = makeContext()
-		await pi.getRegisteredCommand("btw").handler("", ctx)
-		await vi.waitFor(() => expect(sideState.listener).toBeDefined())
-		sideState.streaming = true
-		sideState.steering = ["steer once"]
-		sideState.followUp = ["follow once", "follow twice"]
-		openPanel().editorText = "collapsed paste"
-		openPanel().editorExpandedText = "expanded pasted draft"
-
-		openPanel().escape()
-		expect(openPanel().editorText).toBe("steer once\n\nfollow once\n\nfollow twice\n\nexpanded pasted draft")
-		expect(sideState.aborts).toBe(1)
-	})
-
-	it("waits for a delayed Escape abort before submitting normally", async () => {
-		const pi = setup()
-		const ctx = makeContext()
-		await pi.getRegisteredCommand("btw").handler("", ctx)
-		await vi.waitFor(() => expect(sideState.listener).toBeDefined())
-		let finishAbort!: () => void
-		const abortFinished = new Promise<void>((resolve) => {
-			finishAbort = resolve
+			expect(
+				sideState.promptCalls.map(({ text, options }) => ({ text, streamingBehavior: options?.streamingBehavior })),
+			).toEqual([
+				{ text: "steer this", streamingBehavior: "steer" },
+				{ text: "queue this", streamingBehavior: "followUp" },
+				{ text: "idle Alt+Enter", streamingBehavior: undefined },
+			])
 		})
-		sideState.abortImplementation = async () => {
-			await abortFinished
-			sideState.streaming = false
-		}
-		sideState.streaming = true
 
-		openPanel().escape()
-		openPanel().submit("right after escape")
-		await flush()
-		expect(sideState.promptCalls).toHaveLength(0)
+		it("keeps an unsent side draft when /btw submits a question while idle and streaming", async () => {
+			const { pi, ctx } = await openIdleSideChat()
+			openPanel().editorText = "unsent draft"
 
-		finishAbort()
-		await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(1))
-		expect(sideState.promptCalls[0]?.text).toBe("right after escape")
-		expect(sideState.promptCalls[0]?.options).not.toHaveProperty("streamingBehavior")
-	})
+			await pi.getRegisteredCommand("btw").handler("idle question", ctx)
+			await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(1))
+			expect(openPanel().editorText).toBe("unsent draft")
+			sideState.streaming = true
+			await pi.getRegisteredCommand("btw").handler("streaming question", ctx)
+			await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(2))
+			expect(openPanel().editorText).toBe("unsent draft")
+		})
 
-	it("submits normally when the Escape abort rejects", async () => {
-		const pi = setup()
-		const ctx = makeContext()
-		await pi.getRegisteredCommand("btw").handler("", ctx)
-		await vi.waitFor(() => expect(sideState.listener).toBeDefined())
-		sideState.abortImplementation = async () => {
-			sideState.streaming = false
-			throw new Error("abort failed")
-		}
-		sideState.streaming = true
+		it("refreshes the panel from the side session on queue_update", async () => {
+			await openIdleSideChat()
+			sideState.steering = ["steer queued"]
+			sideState.followUp = ["follow queued"]
 
-		openPanel().escape()
-		openPanel().submit("after failed abort")
+			sideState.listener?.({ type: "queue_update" })
+			expect(openPanel().pendingMessages).toEqual(["steer queued", "follow queued"])
+		})
 
-		await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(1))
-		expect(sideState.promptCalls[0]?.text).toBe("after failed abort")
-		expect(sideState.promptCalls[0]?.options).not.toHaveProperty("streamingBehavior")
+		it("dequeues every message ahead of the expanded draft and reports an empty queue", async () => {
+			await openIdleSideChat()
+			sideState.steering = ["steer this"]
+			sideState.followUp = ["then follow up"]
+			openPanel().editorText = "collapsed paste"
+			openPanel().editorExpandedText = "expanded pasted draft"
+
+			openPanel().dequeue()
+			expect(openPanel().editorText).toBe("steer this\n\nthen follow up\n\nexpanded pasted draft")
+			expect(sideState.steering).toEqual([])
+			expect(sideState.followUp).toEqual([])
+			expect(openPanel().pendingMessages).toEqual([])
+			expect(openPanel().notice).toBe("Restored 2 queued messages to editor")
+			openPanel().dequeue()
+			expect(openPanel().notice).toBe("No queued messages to restore")
+		})
+
+		it("restores queued messages and the expanded draft before Escape aborts streaming", async () => {
+			await openIdleSideChat()
+			sideState.streaming = true
+			sideState.steering = ["steer once"]
+			sideState.followUp = ["follow once", "follow twice"]
+			openPanel().editorText = "collapsed paste"
+			openPanel().editorExpandedText = "expanded pasted draft"
+
+			openPanel().escape()
+			expect(openPanel().editorText).toBe("steer once\n\nfollow once\n\nfollow twice\n\nexpanded pasted draft")
+			expect(sideState.aborts).toBe(1)
+		})
+
+		it("waits for a delayed Escape abort before submitting normally", async () => {
+			await openIdleSideChat()
+			let finishAbort!: () => void
+			const abortFinished = new Promise<void>((resolve) => {
+				finishAbort = resolve
+			})
+			sideState.abortImplementation = async () => {
+				await abortFinished
+				sideState.streaming = false
+			}
+			sideState.streaming = true
+
+			openPanel().escape()
+			openPanel().submit("right after escape")
+			await flush()
+			expect(sideState.promptCalls).toHaveLength(0)
+
+			finishAbort()
+			await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(1))
+			expect(sideState.promptCalls[0]?.text).toBe("right after escape")
+			expect(sideState.promptCalls[0]?.options).not.toHaveProperty("streamingBehavior")
+		})
+
+		it("submits normally when the Escape abort rejects", async () => {
+			await openIdleSideChat()
+			sideState.abortImplementation = async () => {
+				sideState.streaming = false
+				throw new Error("abort failed")
+			}
+			sideState.streaming = true
+
+			openPanel().escape()
+			openPanel().submit("after failed abort")
+
+			await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(1))
+			expect(sideState.promptCalls[0]?.text).toBe("after failed abort")
+			expect(sideState.promptCalls[0]?.options).not.toHaveProperty("streamingBehavior")
+		})
 	})
 
 	it("rolls the message index back when the prompt rejects before persisting", async () => {
@@ -535,9 +525,8 @@ describe("side-chat lifecycle fact publishing", () => {
 		"Escape",
 		"dequeue",
 	] as const)("keeps message_index unique after a restored queue and reopen via %s", async (restore) => {
-		const pi = setup()
-		const ctx = makeContext()
-		await pi.getRegisteredCommand("btw").handler("first question", ctx)
+		const { pi, ctx } = await openIdleSideChat()
+		openPanel().submit("first question")
 		await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(1))
 
 		sideState.streaming = true
@@ -575,7 +564,7 @@ describe("side-chat lifecycle fact publishing", () => {
 		const ctx = makeContext()
 
 		await pi.getRegisteredCommand("btw").handler("", ctx)
-		openPanel().submit("/close", "followUp")
+		openPanel().submit("/close")
 		await flush()
 
 		expect(published(pi).some(([channel]) => channel === SIDE_CHAT_EVENTS.MESSAGE_SENT)).toBe(false)
@@ -713,10 +702,10 @@ describe("side-chat lifecycle fact publishing", () => {
 
 		await pi.getRegisteredCommand("btw").handler("", ctx)
 		const panel = openPanel()
-		panel.submit("/wrap", "followUp")
+		panel.submit("/wrap")
 		// The wrap draft resolves asynchronously; wait for review mode before sending.
 		await vi.waitFor(() => expect(panel.currentMode).toBe("review"))
-		panel.submit("final steering text", "followUp")
+		panel.submit("final steering text")
 		// The wrap fact is published after the send is enqueued — asynchronously.
 		await vi.waitFor(() => expect(published(pi).some(([channel]) => channel === SIDE_CHAT_EVENTS.WRAPPED)).toBe(true))
 
