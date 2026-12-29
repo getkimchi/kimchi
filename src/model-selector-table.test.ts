@@ -124,16 +124,8 @@ function normalizedLayout(lines: string[]): string {
 	return lines.join(" ").replace(/\s+/g, " ")
 }
 
-function expectDescriptionReachable(component: ModelSelectorComponent, height: number, description: string): void {
-	let lines = renderSelectorFrame(component, 80, height)
-	expect(normalizedLayout(lines)).toContain(`Description: ${description.slice(0, 40)}`)
-	expect(normalizedLayout(lines)).toContain("Enter to select")
-	const ending = description.slice(-50)
-	for (let attempt = 0; attempt < 20 && !normalizedLayout(lines).includes(ending); attempt++) {
-		component.handleInput("\x1b[1;2B")
-		lines = renderSelectorFrame(component, 80, height)
-	}
-	expect(normalizedLayout(lines)).toContain(ending)
+function makeNumberedModels(): Model<Api>[] {
+	return Array.from({ length: 12 }, (_, index) => makeModel({ id: `model-${index}`, name: `Model ${index}` }))
 }
 
 function modelRows(lines: string[]): string[] {
@@ -542,7 +534,7 @@ describe("/model selector capability table (installed patch)", () => {
 	})
 
 	it("preserves ten-row pagination and page navigation with the description footer", () => {
-		const models = Array.from({ length: 12 }, (_, index) => makeModel({ id: `model-${index}`, name: `Model ${index}` }))
+		const models = makeNumberedModels()
 		const descriptions = Object.fromEntries(
 			models.map((model, index) => [`${model.provider}/${model.id}`, `Description for model ${index}.`]),
 		)
@@ -575,47 +567,54 @@ describe("/model selector capability table (installed patch)", () => {
 		})
 	})
 
-	it("keeps the description visible and scrollable in an 80x22 fullscreen layout", () => {
-		const description =
-			"Use for architecture, hard debugging and long tasks with enough detail to wrap beyond the available footer rows."
-		const models = Array.from({ length: 12 }, (_, index) => makeModel({ id: `model-${index}`, name: `Model ${index}` }))
+	it("keeps the one-line description and selection hint visible in short layouts", () => {
+		const models = makeNumberedModels()
+		const description = "A concise description for the first model."
 		withDescriptions({ "kimchi-dev/model-0": description }, () => {
-			const { component } = makeSelector({ models, cols: 80, availableRows: () => 22 })
-			expectDescriptionReachable(component, 22, description)
+			for (const height of [22, 24]) {
+				const { component } = makeSelector({ models, cols: 80, availableRows: () => height })
+				let layout = normalizedLayout(renderSelectorFrame(component, 80, height))
+				expect(layout).toContain("Model Name: Model 0")
+				expect(layout).toContain(`Description: ${description}`)
+				expect(layout).toContain("Enter to select")
+				expect(layout).not.toContain("to scroll")
+
+				component.handleInput("\x1b[B")
+				layout = normalizedLayout(renderSelectorFrame(component, 80, height))
+				expect(layout).toContain("Model Name: Model 1")
+				expect(layout).not.toContain("Description:")
+				expect(layout).toContain("Enter to select")
+			}
 		})
 	})
 
-	it("keeps long description endings reachable in an 80x24 fullscreen layout", () => {
-		const description =
-			"This selected-model description intentionally wraps across many rows in a short fullscreen terminal. "
-				.repeat(4)
-				.trim()
-		const models = Array.from({ length: 12 }, (_, index) => makeModel({ id: `model-${index}`, name: `Model ${index}` }))
-		withDescriptions({ "kimchi-dev/model-0": description, "kimchi-dev/model-10": "Description for model 10." }, () => {
-			const { component } = makeSelector({ models, cols: 80, availableRows: () => 24 })
-			expectDescriptionReachable(component, 24, description)
-			component.handleInput("\x1b[6~")
-			const lines = normalizedLayout(renderSelectorFrame(component, 80, 24))
-			expect(lines).toContain("Model Name: Model 10")
-			expect(lines).toContain("Description: Description for model 10.")
-			expect(lines).toContain("(11/12)")
-			expect(lines).toContain("Enter to select")
-		})
-	})
-
-	it("restores the ten-row model window after filtering clears a short layout", () => {
-		const models = Array.from({ length: 12 }, (_, index) => makeModel({ id: `model-${index}`, name: `Model ${index}` }))
+	it("restores ten model rows on a roomy render without an intervening key", () => {
+		const models = makeNumberedModels()
 		const description = "Long selected-model description that forces a smaller list window. ".repeat(4)
 		withDescriptions({ "kimchi-dev/model-0": description }, () => {
-			const { component, renderPlain } = makeSelector({
+			const { component } = makeSelector({
 				models,
 				cols: 80,
 				availableRows: (width) => (width >= 120 ? 40 : 24),
 			})
-			renderSelectorFrame(component, 80, 24)
-			component.handleInput("z")
-			component.handleInput("\x7f")
-			expect(modelRows(renderPlain(120))).toHaveLength(10)
+			const shortRows = modelRows(renderSelectorFrame(component, 80, 24))
+			expect(shortRows.length).toBeGreaterThan(0)
+			expect(shortRows.length).toBeLessThan(10)
+			expect(modelRows(renderSelectorFrame(component, 120, 40))).toHaveLength(10)
+		})
+	})
+
+	it("keeps the selection hint visible with a wrapping description at 80x24", () => {
+		const models = makeNumberedModels()
+		const description = "A wrapping selected-model description that exercises the real rendered height. "
+			.repeat(8)
+			.slice(0, 520)
+		withDescriptions({ "kimchi-dev/model-0": description }, () => {
+			const { component } = makeSelector({ models, cols: 80, availableRows: () => 24 })
+			const layout = normalizedLayout(renderSelectorFrame(component, 80, 24))
+			expect(layout).toContain(`Description: ${description.slice(0, 40)}`)
+			expect(layout).toContain("Enter to select")
+			expect(layout).not.toContain("to scroll")
 		})
 	})
 
