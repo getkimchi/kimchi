@@ -193,7 +193,10 @@ export interface RefreshAwareCredentialHooks {
 }
 
 /** Same schema as ReadOnlyAuthStorage, but deliberately scoped to Kimchi's
- * canonical entry: unrelated provider records must not block a valid login. */
+ * canonical entry: unrelated provider records must not block a valid login.
+ * ReadOnlyAuthStorage validates the whole file and exposes no single-entry
+ * hook; refresh-aware-credential.contract.test.ts pins this compatibility
+ * copy against every shape accepted by the pinned upstream reader. */
 function isStoredCredential(value: unknown): value is StoredCredential {
 	if (typeof value !== "object" || value === null || Array.isArray(value)) return false
 	const credential = value as Record<string, unknown>
