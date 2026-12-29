@@ -1060,6 +1060,17 @@ it("clears an applied query with Esc before Esc closes the panel", async () => {
 	expect(f.done).toHaveBeenCalledOnce()
 })
 
+it("closes on one Esc after applying a whitespace-only query", async () => {
+	const f = fixture([waiting, stopped])
+	await f.view.refresh()
+	f.view.handleInput("/")
+	f.view.handleInput(" ")
+	f.view.handleInput("\r")
+	expect(f.text()).toContain("Esc  Close")
+	f.view.handleInput("\x1b")
+	expect(f.done).toHaveBeenCalledOnce()
+})
+
 it("moves the selection with the arrows while the search is open", async () => {
 	const f = fixture([waiting, stopped])
 	await f.view.refresh()

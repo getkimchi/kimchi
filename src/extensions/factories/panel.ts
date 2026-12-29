@@ -404,7 +404,7 @@ export class FactoriesPanel {
 		}
 		const back = matchesKey(key, "escape") || matchesKey(key, "q")
 		// An applied query is cleared before Esc closes the panel, so the panel never closes on a hidden filter.
-		if (back && !this.submitting && this.tab === "runs" && this.query) {
+		if (back && !this.submitting && this.tab === "runs" && this.query.trim()) {
 			this.applyQuery("")
 			return
 		}
