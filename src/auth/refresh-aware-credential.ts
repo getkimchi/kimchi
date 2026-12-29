@@ -2,7 +2,10 @@ import { createHash } from "node:crypto"
 import { type CredentialStore, InMemoryModelsStore, type OAuthCredentials } from "@earendil-works/pi-ai"
 import { ModelsError } from "@earendil-works/pi-ai/utils/models-error"
 import { ModelRuntime, type ModelRuntimeAuthOverrides, readStoredCredential } from "@earendil-works/pi-coding-agent"
-import { AuthStorage } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js"
+import {
+	AuthStorage,
+	ReadOnlyAuthStorage,
+} from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js"
 import { effectiveStoredOAuthExpiryMs } from "../cli-auth/oauth.js"
 import { KIMCHI_PROVIDER_ID } from "../kimchi-provider.js"
 
@@ -188,6 +191,16 @@ export interface RefreshAwareCredentialHooks {
 	 * `CredentialCommitRefusedError` and nothing is committed.
 	 */
 	shouldCommit?: () => boolean
+}
+
+/**
+ * Read and validate the canonical credential without resolving provider fallbacks.
+ * A missing store or missing entry returns undefined; malformed JSON, schema
+ * mismatches, and I/O failures reject so ACP callers can distinguish repairable
+ * store damage from an ordinary signed-out state.
+ */
+export async function readCanonicalKimchiCredential(authPath: string): Promise<StoredCredential | undefined> {
+	return new ReadOnlyAuthStorage(authPath).read(KIMCHI_PROVIDER_ID)
 }
 
 function readCanonicalCredential(authPath: string): StoredCredential | undefined {

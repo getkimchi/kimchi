@@ -5,7 +5,7 @@
 // refresh handler (no network): an expiring stored token must be refreshed
 // under the store lock and the refreshed credential persisted to auth.json.
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { RequestError } from "@agentclientprotocol/sdk/unstable"
@@ -16,6 +16,8 @@ import { writeApiKey } from "../../../config.js"
 import { KIMCHI_PROVIDER_ID } from "../../../kimchi-provider.js"
 import { fakeOAuthDeps } from "./oauth-test-utils.js"
 import { handleSsoCredential, type SsoCredentialPaths } from "./sso-credential.js"
+
+const itStorePermissions = process.platform === "win32" || process.geteuid?.() === 0 ? it.skip : it
 
 describe("handleSsoCredential", () => {
 	let dir: string
@@ -31,7 +33,16 @@ describe("handleSsoCredential", () => {
 		}
 		writeFileSync(
 			paths.modelsPath,
-			JSON.stringify({ providers: { [KIMCHI_PROVIDER_ID]: { baseUrl: "https://api.cast.ai/v1" } } }),
+			JSON.stringify({
+				providers: {
+					[KIMCHI_PROVIDER_ID]: {
+						baseUrl: "https://api.cast.ai/v1",
+						api: "openai-completions",
+						apiKey: "$KIMCHI_API_KEY",
+						models: [],
+					},
+				},
+			}),
 		)
 	})
 
@@ -144,6 +155,16 @@ describe("handleSsoCredential", () => {
 		expect(error.data).toMatchObject({ code: "SSO_NOT_AUTHENTICATED" })
 	})
 
+	it("rejects an empty auth store with SSO_NOT_AUTHENTICATED even when provider auth uses the environment", async () => {
+		writeFileSync(paths.authPath, "{}")
+		const error = await errorFrom(() => handleSsoCredential(fakeOAuthDeps(), paths))
+		expect(error).toMatchObject({
+			code: -32000,
+			data: { code: "SSO_NOT_AUTHENTICATED" },
+		})
+		expect(error.message).not.toContain("KIMCHI_API_KEY")
+	})
+
 	it("rejects an auth.json api_key entry (the key-login fan-out shape) with SSO_NOT_AUTHENTICATED", async () => {
 		writeFileSync(paths.authPath, JSON.stringify({ [KIMCHI_PROVIDER_ID]: { type: "api_key", key: "castai_v1_token" } }))
 		const error = await errorFrom(() => handleSsoCredential(fakeOAuthDeps(), paths))
@@ -170,20 +191,40 @@ describe("handleSsoCredential", () => {
 	// as ModelsError("auth") ("Credential store read failed"), which maps to
 	// SSO_STORE_UNAVAILABLE — NOT SSO_REFRESH_FAILED, which would send the
 	// client into a refresh-retry loop against an unreadable store.
-	it("maps a corrupt auth.json to SSO_STORE_UNAVAILABLE", async () => {
-		writeFileSync(paths.authPath, "{corrupt")
+	it("maps a corrupt auth.json to SSO_STORE_UNAVAILABLE without leaking the file contents", async () => {
+		writeFileSync(paths.authPath, '{"kimchi-dev":{"type":"oauth","access":"secret-bearer"')
+		const error = await errorFrom(() => handleSsoCredential(fakeOAuthDeps(), paths))
+		expect(error).toMatchObject({
+			code: -32000,
+			data: { code: "SSO_STORE_UNAVAILABLE" },
+		})
+		expect(error.message).not.toContain("KIMCHI_API_KEY")
+		expect(JSON.stringify(error)).not.toContain("secret-bearer")
+	})
+
+	it("maps an invalid credential schema to SSO_STORE_UNAVAILABLE", async () => {
+		writeFileSync(paths.authPath, JSON.stringify({ [KIMCHI_PROVIDER_ID]: { type: "oauth", access: 42 } }))
 		const error = await errorFrom(() => handleSsoCredential(fakeOAuthDeps(), paths))
 		expect(error.data).toMatchObject({ code: "SSO_STORE_UNAVAILABLE" })
 	})
 
-	it("maps ModelRuntime.create failures to SSO_STORE_UNAVAILABLE", async () => {
-		const create = vi.spyOn(ModelRuntime, "create").mockRejectedValueOnce(new Error("runtime construction failed"))
+	itStorePermissions("maps an unreadable auth.json to SSO_STORE_UNAVAILABLE", async () => {
+		writeSsoEntry()
+		chmodSync(paths.authPath, 0o000)
+		const error = await errorFrom(() => handleSsoCredential(fakeOAuthDeps(), paths))
+		expect(error.data).toMatchObject({ code: "SSO_STORE_UNAVAILABLE" })
+	})
+
+	it("maps ModelRuntime.create failures to SSO_STORE_UNAVAILABLE without exposing raw error details", async () => {
+		writeSsoEntry()
+		const create = vi.spyOn(ModelRuntime, "create").mockRejectedValueOnce(new Error("secret runtime failure"))
 		const deps = { installOAuth: vi.fn() }
 
 		try {
 			const error = await errorFrom(() => handleSsoCredential(deps, paths))
 
-			expect(error.data).toMatchObject({ code: "SSO_STORE_UNAVAILABLE", detail: "runtime construction failed" })
+			expect(error.data).toMatchObject({ code: "SSO_STORE_UNAVAILABLE" })
+			expect(JSON.stringify(error)).not.toContain("secret runtime failure")
 			expect(deps.installOAuth).not.toHaveBeenCalled()
 		} finally {
 			create.mockRestore()

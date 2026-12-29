@@ -93,14 +93,11 @@ describe("ACP integration — agent logout revokes the fan-out token and detache
 		expect(stored["kimchi-dev/openai"]).toBeUndefined()
 		expect(stored[NON_KIMCHI_PROVIDER]).toEqual(NON_KIMCHI_CREDENTIAL)
 
-		// Unauthenticated after-state through the real ext-method surface: with
-		// no Kimchi credential left in the shared store (and no config API
-		// key), the status resolution rejects with the existing internal error
-		// naming the missing kimchi-dev credential — the documented post-logout
-		// wire behavior, not a stable `authenticated:false` object.
-		await expect(fixture.conn.request("_kimchi.dev/auth_status", {})).rejects.toMatchObject({
-			code: -32603,
-			data: { details: expect.stringContaining("kimchi-dev") },
+		// Unauthenticated after-state through the real ext-method surface: a
+		// valid store with no Kimchi credential is a normal signed-out state,
+		// not a store failure or an env-backed provider resolution error.
+		await expect(fixture.conn.request("_kimchi.dev/auth_status", {})).resolves.toEqual({
+			authenticated: false,
 		})
 
 		// A NEW session after logout follows the existing auth-required path at
@@ -119,5 +116,16 @@ describe("ACP integration — agent logout revokes the fan-out token and detache
 		).rejects.toMatchObject({ code: -32000, message: expect.stringContaining("auth required") })
 		// No model request ever left with a credential.
 		expect(fixture.fake.requests.map(chatAuthorization).filter((value) => value !== undefined)).toEqual([])
+	})
+
+	it("returns a typed store-unavailable error for corrupt auth.json", async () => {
+		writeFileSync(authPath, "{corrupt")
+		await expect(fixture.conn.request("_kimchi.dev/auth_status", {})).rejects.toMatchObject({
+			code: -32000,
+			data: {
+				code: "SSO_STORE_UNAVAILABLE",
+				message: expect.stringContaining("credential store is unavailable"),
+			},
+		})
 	})
 })

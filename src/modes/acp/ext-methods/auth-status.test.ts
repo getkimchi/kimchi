@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import type { RequestError } from "@agentclientprotocol/sdk/unstable"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
 	FAKE_NOW,
@@ -69,6 +70,15 @@ describe("handleAuthStatus", () => {
 	})
 
 	it("reports unauthenticated when neither store holds credentials", async () => {
+		await expect(handleAuthStatus(paths)).resolves.toEqual({ authenticated: false })
+	})
+
+	it.each([
+		{ state: "missing", content: undefined },
+		{ state: "empty", content: "{}" },
+	])("reports unauthenticated for a $state auth store with environment-backed provider auth", async ({ content }) => {
+		seedEnvironmentAuthFallback()
+		if (content !== undefined) writeFileSync(paths.authPath, content)
 		await expect(handleAuthStatus(paths)).resolves.toEqual({ authenticated: false })
 	})
 
@@ -269,7 +279,10 @@ describe("handleAuthStatus", () => {
 			useIdToken: false,
 		})
 
-		await expect(handleAuthStatus(paths)).rejects.toMatchObject({ code: "oauth" })
+		await expect(handleAuthStatus(paths)).rejects.toMatchObject({
+			code: -32000,
+			data: { code: "SSO_REFRESH_FAILED" },
+		})
 		expect(isCredentialStale("expiring-token", KIMCHI_PROVIDER_ID)).toBe(false)
 	})
 
@@ -282,7 +295,10 @@ describe("handleAuthStatus", () => {
 			useIdToken: false,
 		})
 
-		await expect(handleAuthStatus(paths)).rejects.toMatchObject({ code: "oauth" })
+		await expect(handleAuthStatus(paths)).rejects.toMatchObject({
+			code: -32000,
+			data: { code: "SSO_REFRESH_FAILED" },
+		})
 		expect(tokenRequests).toHaveLength(1)
 		expect(isCredentialStale("expiring-token", KIMCHI_PROVIDER_ID)).toBe(false)
 	})
@@ -297,7 +313,10 @@ describe("handleAuthStatus", () => {
 			useIdToken: false,
 		})
 
-		await expect(handleAuthStatus(paths)).rejects.toMatchObject({ code: "oauth" })
+		await expect(handleAuthStatus(paths)).rejects.toMatchObject({
+			code: -32000,
+			data: { code: "SSO_REFRESH_FAILED" },
+		})
 		expect(diagnostics).toHaveBeenCalledWith({ event: "kimchi.oauth.refresh", outcome: "failed", category: "timeout" })
 		expect(tokenRequests).toHaveLength(1)
 		expect(isCredentialStale("expiring-token", KIMCHI_PROVIDER_ID)).toBe(false)
@@ -310,7 +329,10 @@ describe("handleAuthStatus", () => {
 			throw new Error("offline")
 		})
 
-		await expect(handleAuthStatus(paths, deps)).rejects.toMatchObject({ code: "oauth" })
+		await expect(handleAuthStatus(paths, deps)).rejects.toMatchObject({
+			code: -32000,
+			data: { code: "SSO_REFRESH_FAILED" },
+		})
 	})
 
 	it("preserves a previously rejected API key across local OAuth resolution", async () => {
@@ -322,12 +344,39 @@ describe("handleAuthStatus", () => {
 		await expect(handleAuthStatus(paths, fakeOAuthDeps())).resolves.toEqual({ authenticated: false })
 	})
 
-	it("reports credential-store read failures instead of credential presence", async () => {
-		const diagnostics = vi.spyOn(console, "error").mockImplementation(() => {})
-		writeFileSync(paths.authPath, "{corrupt")
+	it("rejects a corrupt auth.json with a typed store error without leaking file contents", async () => {
+		seedEnvironmentAuthFallback()
+		writeFileSync(paths.authPath, '{"kimchi-dev":{"type":"oauth","access":"secret-bearer"')
 
-		await expect(handleAuthStatus(paths, fakeOAuthDeps())).rejects.toMatchObject({ code: "auth" })
-		expect(diagnostics).toHaveBeenCalledWith({ event: "kimchi.oauth.refresh", outcome: "store_failed" })
+		const error = await handleAuthStatus(paths, fakeOAuthDeps()).then(
+			() => {
+				throw new Error("expected auth status to reject")
+			},
+			(reason: unknown) => reason as RequestError,
+		)
+		expect(error).toMatchObject({
+			code: -32000,
+			data: { code: "SSO_STORE_UNAVAILABLE" },
+		})
+		expect(error.message).not.toContain("KIMCHI_API_KEY")
+		expect(`${error.message} ${JSON.stringify(error.data)}`).not.toContain("secret-bearer")
+	})
+
+	it("rejects an invalid credential schema with SSO_STORE_UNAVAILABLE", async () => {
+		writeFileSync(paths.authPath, JSON.stringify({ [KIMCHI_PROVIDER_ID]: { type: "oauth", access: 42 } }))
+		await expect(handleAuthStatus(paths, fakeOAuthDeps())).rejects.toMatchObject({
+			code: -32000,
+			data: { code: "SSO_STORE_UNAVAILABLE" },
+		})
+	})
+
+	itStorePermissions("rejects an unreadable auth.json with SSO_STORE_UNAVAILABLE", async () => {
+		writeOAuthCredential("token")
+		chmodSync(paths.authPath, 0o000)
+		await expect(handleAuthStatus(paths, fakeOAuthDeps())).rejects.toMatchObject({
+			code: -32000,
+			data: { code: "SSO_STORE_UNAVAILABLE" },
+		})
 	})
 
 	itStorePermissions("rejects when a refreshed credential cannot be persisted", async () => {
@@ -340,7 +389,10 @@ describe("handleAuthStatus", () => {
 		})
 
 		try {
-			await expect(handleAuthStatus(paths, deps)).rejects.toMatchObject({ code: "auth" })
+			await expect(handleAuthStatus(paths, deps)).rejects.toMatchObject({
+				code: -32000,
+				data: { code: "SSO_STORE_UNAVAILABLE" },
+			})
 		} finally {
 			chmodSync(dir, 0o700)
 			chmodSync(paths.authPath, 0o600)
@@ -624,6 +676,22 @@ handleAuthStatus(JSON.parse(process.argv[2])).then((result) => process.stdout.wr
 		await new Promise<void>((resolve) => server.close(() => resolve()))
 		tokenServer = undefined
 		return tokenUrl
+	}
+
+	function seedEnvironmentAuthFallback(): void {
+		writeFileSync(
+			paths.modelsPath,
+			JSON.stringify({
+				providers: {
+					[KIMCHI_PROVIDER_ID]: {
+						baseUrl: "https://api.cast.ai/v1",
+						api: "openai-completions",
+						apiKey: "$KIMCHI_API_KEY",
+						models: [],
+					},
+				},
+			}),
+		)
 	}
 
 	function writeOAuthCredential(access: string, overrides: Record<string, unknown> = {}): void {

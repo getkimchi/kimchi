@@ -9,6 +9,7 @@ import { ModelsError } from "@earendil-works/pi-ai/utils/models-error"
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent"
 import {
 	type RefreshAwareCredentialResolution,
+	readCanonicalKimchiCredential,
 	resolveRefreshAwareKimchiAuth,
 } from "../../../auth/refresh-aware-credential.js"
 import { isInvalidGrantError } from "../../../cli-auth/oauth.js"
@@ -17,6 +18,7 @@ import { clearRefreshedCredentialStale, isCredentialStale } from "../../../crede
 import { installKimchiOAuth } from "../../../extensions/login/flow.js"
 import { KIMCHI_PROVIDER_ID } from "../../../kimchi-provider.js"
 import { syncOAuthCredentialToKimchiProviders } from "../../../pi-auth.js"
+import { refreshFailed, storeUnavailable } from "./sso-credential.js"
 
 export type AuthStatusResponse = {
 	authenticated: boolean
@@ -65,10 +67,21 @@ export async function handleAuthStatus(
 		installOAuth: (runtime) => installKimchiOAuth(runtime, paths.authPath),
 	},
 ): Promise<AuthStatusResponse> {
-	const apiKey = loadConfig(paths.configPath ? { configPath: paths.configPath } : undefined).apiKey
+	let apiKey: string | undefined
+	try {
+		apiKey = loadConfig(paths.configPath ? { configPath: paths.configPath } : undefined).apiKey
+	} catch {
+		throw storeUnavailable("Reading the Kimchi config failed")
+	}
 	if (apiKey) {
 		// API-key precedence also preserves its observed-rejection behavior.
 		return { authenticated: !isCredentialStale(apiKey, KIMCHI_PROVIDER_ID) }
+	}
+	try {
+		const stored = await readCanonicalKimchiCredential(paths.authPath)
+		if (!stored) return { authenticated: false }
+	} catch {
+		throw storeUnavailable("Reading the Kimchi credential store failed")
 	}
 	let resolution: RefreshAwareCredentialResolution
 	try {
@@ -77,12 +90,13 @@ export async function handleAuthStatus(
 		// is still rejected after resolution below.
 		resolution = await resolveRefreshAwareKimchiAuth(paths, deps.installOAuth)
 	} catch (error) {
-		if (error instanceof ModelsError && error.code === "oauth" && isInvalidGrantError(error.cause)) {
-			return { authenticated: false }
+		if (error instanceof ModelsError && error.code === "oauth") {
+			if (isInvalidGrantError(error.cause)) return { authenticated: false }
+			throw refreshFailed(error)
 		}
 		// Transient refresh and store failures reject as unknown; an older 401
 		// mark cannot turn this new failed operation into a definitive sign-out.
-		throw error
+		throw storeUnavailable("Resolving the Kimchi credential failed")
 	}
 	const { auth } = resolution
 	if (!auth) return { authenticated: false }
