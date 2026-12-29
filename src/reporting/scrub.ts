@@ -34,6 +34,8 @@ const SENSITIVE_ASSIGNMENT =
 const IPV4 = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g
 const IPV6 = /(?<![\w.])(?:[A-Fa-f0-9]{0,4}:){2,}[A-Fa-f0-9]{0,4}(?![\w.])/g
 const LONG_TOKEN = /[A-Za-z0-9+/_=-]{24,}/g
+// No "/" here: a long link or path in a note would look like a token.
+const NOTE_LONG_TOKEN = /[A-Za-z0-9+_=-]{24,}/g
 const SENSITIVE_KEY = /password|passwd|secret|token|api_key|apikey|api-key|access_key|credential/i
 
 function scrubCredentials(value: string): string {
@@ -61,7 +63,9 @@ function scrubLongTokens(value: string): string {
 /** Remove secrets while preserving paths, URLs, addresses, and slash commands in a user's note. */
 export function scrubSecrets(value: string): string {
 	const result = value.slice(0, 4000).replace(PEM, "<secret>")
-	return scrubLongTokens(scrubCredentials(result))
+	return scrubCredentials(result).replace(NOTE_LONG_TOKEN, (candidate) =>
+		/[A-Za-z]/.test(candidate) && /\d/.test(candidate) ? "<secret>" : candidate,
+	)
 }
 
 /** Remove common containers for user content, credentials, and machine identifiers. */

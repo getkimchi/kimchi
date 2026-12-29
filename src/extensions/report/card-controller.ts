@@ -324,10 +324,18 @@ export function registerReportCardController(pi: ExtensionAPI, deps: ReportCardC
 
 	const unsubscribe = (deps.onOffer ?? onReportOffer)(receive)
 
-	pi.on("turn_start", (_event, ctx) => {
+	pi.on("agent_start", (_event, ctx) => {
 		try {
 			currentCtx = ctx
 			reset(true)
+		} catch {
+			// Lifecycle cleanup is reporting-only.
+		}
+	})
+	pi.on("turn_start", (_event, ctx) => {
+		try {
+			currentCtx = ctx
+			reset(false)
 		} catch {
 			// Lifecycle cleanup is reporting-only.
 		}

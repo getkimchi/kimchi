@@ -148,6 +148,51 @@ test("User reviews and sends a prepared failure report without sending conversat
 	)
 })
 
+test("A report card appears after the same tool fails three times", async ({ terminal }) => {
+	const sinkPath = join(tmpdir(), `kimchi-report-command-tool-failures-${process.pid}-${Date.now()}.ndjson`)
+	const script = [
+		"// @description: Fail deliberately for the report card regression",
+		'throw new Error("intentional report failure")',
+	].join("\n")
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "report-command-tool-failures",
+			providerId: "kimchi-dev",
+			builtinGateway: true,
+			models: [{ slug: "basic", displayName: "Fake Basic", provider: "ai-enabler" }],
+			policy: { modes: undefined, usageReporting: "USER_CHOICE" },
+			env: {
+				KIMCHI_TEST_HARNESS: "1",
+				KIMCHI_TELEMETRY_ENABLED: "true",
+				KIMCHI_ERROR_REPORTING: "1",
+				KIMCHI_E2E_REPORT_SINK: sinkPath,
+			},
+			extraArgs: ["--plan=false"],
+			responses: [
+				...[0, 1, 2].map((index) => ({
+					toolCalls: [
+						{
+							id: `codemode-failure-${index}`,
+							function: { name: "codemode", arguments: JSON.stringify({ code: script }) },
+						},
+					],
+				})),
+				{ stream: ["Repeated tool failure scenario complete."] },
+			],
+		},
+		async (_fixture, trace) => {
+			terminal.submit("Run the repeated tool failure scenario")
+			await waitForText(terminal, "Repeated tool failure scenario complete.", {
+				timeoutMs: STREAM_TIMEOUT_MS,
+			})
+			await waitForText(terminal, "Ctrl+N to review", { timeoutMs: STREAM_TIMEOUT_MS })
+			expect(viewText(terminal)).toContain("Ctrl+N to review")
+			trace.step("tool failure card remained available after the final model answer")
+		},
+	)
+})
+
 test("Typing /report hides its card and sends the prepared draft only once", async ({ terminal }) => {
 	const sinkPath = join(tmpdir(), `kimchi-report-command-typed-${process.pid}-${Date.now()}.ndjson`)
 	await runKimchiSession(
