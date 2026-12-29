@@ -1,11 +1,10 @@
 import { createHash } from "node:crypto"
+import { readFileSync } from "node:fs"
+import { setTimeout as sleep } from "node:timers/promises"
 import { type CredentialStore, InMemoryModelsStore, type OAuthCredentials } from "@earendil-works/pi-ai"
 import { ModelsError } from "@earendil-works/pi-ai/utils/models-error"
 import { ModelRuntime, type ModelRuntimeAuthOverrides, readStoredCredential } from "@earendil-works/pi-coding-agent"
-import {
-	AuthStorage,
-	ReadOnlyAuthStorage,
-} from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js"
+import { AuthStorage } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js"
 import { effectiveStoredOAuthExpiryMs } from "../cli-auth/oauth.js"
 import { KIMCHI_PROVIDER_ID } from "../kimchi-provider.js"
 
@@ -193,14 +192,69 @@ export interface RefreshAwareCredentialHooks {
 	shouldCommit?: () => boolean
 }
 
+/** Same schema as ReadOnlyAuthStorage, but deliberately scoped to Kimchi's
+ * canonical entry: unrelated provider records must not block a valid login. */
+function isStoredCredential(value: unknown): value is StoredCredential {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return false
+	const credential = value as Record<string, unknown>
+	if (credential.type === "api_key") {
+		const validKey = credential.key === undefined || typeof credential.key === "string"
+		const validEnv =
+			credential.env === undefined ||
+			(typeof credential.env === "object" &&
+				credential.env !== null &&
+				!Array.isArray(credential.env) &&
+				Object.values(credential.env).every((entry) => typeof entry === "string"))
+		return validKey && validEnv
+	}
+	return (
+		credential.type === "oauth" &&
+		typeof credential.access === "string" &&
+		typeof credential.refresh === "string" &&
+		typeof credential.expires === "number" &&
+		Number.isFinite(credential.expires)
+	)
+}
+
 /**
  * Read and validate the canonical credential without resolving provider fallbacks.
  * A missing store or missing entry returns undefined; malformed JSON, schema
  * mismatches, and I/O failures reject so ACP callers can distinguish repairable
- * store damage from an ordinary signed-out state.
+ * store damage from an ordinary signed-out state. Match AuthStorage's bounded
+ * torn-read tolerance so an overlapping truncate-then-write refresh does not
+ * look like persistent corruption. If the content remains empty or malformed
+ * after all retries, it is store damage rather than a signed-out empty store.
+ * Validation never retries: only JSON parse failures can heal when a writer
+ * finishes. Exported errors are fixed and secret-free, with no raw cause.
  */
 export async function readCanonicalKimchiCredential(authPath: string): Promise<StoredCredential | undefined> {
-	return new ReadOnlyAuthStorage(authPath).read(KIMCHI_PROVIDER_ID)
+	for (let attempt = 0; ; attempt++) {
+		let content: string
+		try {
+			content = readFileSync(authPath, "utf8")
+		} catch (error) {
+			if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined
+			throw new Error("Failed to read auth.json")
+		}
+
+		let parsed: unknown
+		try {
+			parsed = JSON.parse(content.startsWith("\uFEFF") ? content.slice(1) : content)
+		} catch {
+			if (attempt >= 3) throw new Error("Invalid auth.json: malformed JSON")
+			await sleep(10)
+			continue
+		}
+		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+			throw new Error("Invalid auth.json: expected an object")
+		}
+		const credential = (parsed as Record<string, unknown>)[KIMCHI_PROVIDER_ID]
+		if (credential === undefined) return undefined
+		if (!isStoredCredential(credential)) {
+			throw new Error(`Invalid auth.json credential for provider "${KIMCHI_PROVIDER_ID}"`)
+		}
+		return credential
+	}
 }
 
 function readCanonicalCredential(authPath: string): StoredCredential | undefined {

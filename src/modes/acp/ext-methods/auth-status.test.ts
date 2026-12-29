@@ -6,6 +6,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { RequestError } from "@agentclientprotocol/sdk/unstable"
+import { ModelRuntime } from "@earendil-works/pi-coding-agent"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
 	FAKE_NOW,
@@ -17,6 +18,7 @@ import {
 	STORED_EXPIRES,
 	writeLegacyIdTokenCredential,
 } from "../../../auth/oauth-legacy-test-utils.js"
+import { OAuthTokenError } from "../../../cli-auth/oauth.js"
 import { clearApiKey, writeApiKey } from "../../../config.js"
 import {
 	isCredentialStale,
@@ -82,6 +84,18 @@ describe("handleAuthStatus", () => {
 		await expect(handleAuthStatus(paths)).resolves.toEqual({ authenticated: false })
 	})
 
+	it("treats a logout during credential resolution as unauthenticated", async () => {
+		seedEnvironmentAuthFallback()
+		writeOAuthCredential("token")
+		const create = ModelRuntime.create
+		vi.spyOn(ModelRuntime, "create").mockImplementationOnce(async (options) => {
+			rmSync(paths.authPath)
+			return create(options)
+		})
+
+		await expect(handleAuthStatus(paths, fakeOAuthDeps())).resolves.toEqual({ authenticated: false })
+	})
+
 	it("reports authenticated when config.json holds an API key without resolving OAuth", async () => {
 		writeApiKey("castai_v1_token", configPath)
 		writeOAuthCredential("expiring-token", { expires: Date.now() + 60_000 })
@@ -117,6 +131,14 @@ describe("handleAuthStatus", () => {
 	// dropped by the credential reader.
 	it("reports authenticated when only auth.json holds OAuth credentials", async () => {
 		writeOAuthCredential("token")
+		await expect(handleAuthStatus(paths)).resolves.toEqual({ authenticated: true })
+	})
+
+	it("ignores an invalid credential for an unrelated provider", async () => {
+		writeOAuthCredential("token")
+		const stored = JSON.parse(readFileSync(paths.authPath, "utf8")) as Record<string, unknown>
+		stored.other = { type: "oauth", access: 42 }
+		writeFileSync(paths.authPath, JSON.stringify(stored))
 		await expect(handleAuthStatus(paths)).resolves.toEqual({ authenticated: true })
 	})
 
@@ -321,6 +343,25 @@ describe("handleAuthStatus", () => {
 		expect(tokenRequests).toHaveLength(1)
 		expect(isCredentialStale("expiring-token", KIMCHI_PROVIDER_ID)).toBe(false)
 	}, 20_000)
+
+	it("treats an invalid_grant refresh rejection as unauthenticated", async () => {
+		writeOAuthCredential("revoked-token", { expires: Date.now() + 60_000 })
+		const deps = fakeOAuthDeps(() => {
+			throw new OAuthTokenError("Token request failed (400): invalid_grant", { code: "invalid_grant", status: 400 })
+		})
+
+		await expect(handleAuthStatus(paths, deps)).resolves.toEqual({ authenticated: false })
+	})
+
+	it("treats a logout during another refresh failure as unauthenticated", async () => {
+		writeOAuthCredential("expiring-token", { expires: Date.now() + 60_000 })
+		const deps = fakeOAuthDeps(() => {
+			rmSync(paths.authPath)
+			throw new Error("offline")
+		})
+
+		await expect(handleAuthStatus(paths, deps)).resolves.toEqual({ authenticated: false })
+	})
 
 	it("does not treat another credential's stale mark as a transient-refresh sign-out", async () => {
 		writeOAuthCredential("current-token", { expires: Date.now() + 60_000 })

@@ -251,6 +251,7 @@ import { AcpCredentialLifecycle, AUTH_REQUIRED_HINT, sessionCredentialEpochStale
 import { handleAuthStatus } from "./ext-methods/auth-status.js"
 import { compactOutcomeText, handleCompact } from "./ext-methods/compact.js"
 import { handleCompactAbort } from "./ext-methods/compact-abort.js"
+import { ssoCredentialError } from "./ext-methods/credential-errors.js"
 import { handleFeedback } from "./ext-methods/feedback.js"
 import { handleImportApply } from "./ext-methods/import-apply.js"
 import { importDiscover } from "./ext-methods/import-discover.js"
@@ -269,7 +270,7 @@ import { handleSetProjectTrust } from "./ext-methods/project-trust.js"
 import { handleListResources, handleSetResourceEnabled } from "./ext-methods/resources.js"
 import { handleSetOnboardingFlag } from "./ext-methods/set-onboarding-flag.js"
 import { type SsoAwaitResponse, SsoFlowManager, type SsoFlowManagerDeps, ssoError } from "./ext-methods/sso.js"
-import { handleSsoCredential, ssoCredentialError } from "./ext-methods/sso-credential.js"
+import { handleSsoCredential } from "./ext-methods/sso-credential.js"
 import { handleSteering } from "./ext-methods/steering.js"
 import {
 	type NoteTextBlock,

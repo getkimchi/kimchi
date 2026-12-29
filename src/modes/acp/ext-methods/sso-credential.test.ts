@@ -12,6 +12,8 @@ import type { RequestError } from "@agentclientprotocol/sdk/unstable"
 import { InMemoryModelsStore } from "@earendil-works/pi-ai"
 import { ModelRuntime } from "@earendil-works/pi-coding-agent"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import * as refreshAwareCredential from "../../../auth/refresh-aware-credential.js"
+import { OAuthTokenError } from "../../../cli-auth/oauth.js"
 import { writeApiKey } from "../../../config.js"
 import { KIMCHI_PROVIDER_ID } from "../../../kimchi-provider.js"
 import { fakeOAuthDeps } from "./oauth-test-utils.js"
@@ -106,6 +108,29 @@ describe("handleSsoCredential", () => {
 		})
 	})
 
+	it("ignores an invalid credential for an unrelated provider", async () => {
+		writeSsoEntry()
+		const stored = JSON.parse(readFileSync(paths.authPath, "utf8")) as Record<string, unknown>
+		stored.other = { type: "oauth", access: 42 }
+		writeFileSync(paths.authPath, JSON.stringify(stored))
+		await expect(handleSsoCredential(fakeOAuthDeps(), paths)).resolves.toMatchObject({ credential: "id-token" })
+	})
+
+	it("retries a torn read while a concurrent writer completes the store", async () => {
+		writeFileSync(paths.authPath, '{"kimchi-dev":')
+		const repaired = new Promise<void>((resolve) => {
+			setTimeout(() => {
+				writeSsoEntry()
+				resolve()
+			}, 5)
+		})
+		try {
+			await expect(handleSsoCredential(fakeOAuthDeps(), paths)).resolves.toMatchObject({ credential: "id-token" })
+		} finally {
+			await repaired
+		}
+	})
+
 	it("exposes the same bearer the harness sends for its own users-API calls (credential.access, not the raw accessToken extra)", async () => {
 		writeSsoEntry({ access: "id-token", accessToken: "raw-access-token" })
 		const result = await handleSsoCredential(fakeOAuthDeps(), paths)
@@ -165,6 +190,18 @@ describe("handleSsoCredential", () => {
 		expect(error.message).not.toContain("KIMCHI_API_KEY")
 	})
 
+	it("treats a logout during credential resolution as SSO_NOT_AUTHENTICATED", async () => {
+		writeSsoEntry()
+		const create = ModelRuntime.create
+		vi.spyOn(ModelRuntime, "create").mockImplementationOnce(async (options) => {
+			rmSync(paths.authPath)
+			return create(options)
+		})
+
+		const error = await errorFrom(() => handleSsoCredential(fakeOAuthDeps(), paths))
+		expect(error.data).toMatchObject({ code: "SSO_NOT_AUTHENTICATED" })
+	})
+
 	it("rejects an auth.json api_key entry (the key-login fan-out shape) with SSO_NOT_AUTHENTICATED", async () => {
 		writeFileSync(paths.authPath, JSON.stringify({ [KIMCHI_PROVIDER_ID]: { type: "api_key", key: "castai_v1_token" } }))
 		const error = await errorFrom(() => handleSsoCredential(fakeOAuthDeps(), paths))
@@ -180,10 +217,39 @@ describe("handleSsoCredential", () => {
 	it("maps a failed refresh to SSO_REFRESH_FAILED with the cause detail", async () => {
 		writeSsoEntry({ expires: Date.now() + 60_000 })
 		const deps = fakeOAuthDeps(() => {
-			throw new Error("invalid_grant")
+			throw new OAuthTokenError("Token request failed (400): invalid_grant", { code: "invalid_grant", status: 400 })
 		})
 		const error = await errorFrom(() => handleSsoCredential(deps, paths))
 		expect(error.data).toMatchObject({ code: "SSO_REFRESH_FAILED", detail: "invalid_grant" })
+	})
+
+	it("treats a logout during another refresh failure as SSO_NOT_AUTHENTICATED", async () => {
+		writeSsoEntry({ expires: Date.now() + 60_000 })
+		const deps = fakeOAuthDeps(() => {
+			rmSync(paths.authPath)
+			throw new Error("offline")
+		})
+
+		const error = await errorFrom(() => handleSsoCredential(deps, paths))
+		expect(error.data).toMatchObject({ code: "SSO_NOT_AUTHENTICATED" })
+	})
+
+	it("maps corruption between resolution and the export snapshot to SSO_STORE_UNAVAILABLE", async () => {
+		writeSsoEntry()
+		const getAuth = ModelRuntime.prototype.getAuth
+		const getAuthSpy = vi.spyOn(ModelRuntime.prototype, "getAuth").mockImplementationOnce(async function (
+			this: ModelRuntime,
+			providerOrModel: Parameters<ModelRuntime["getAuth"]>[0],
+			overrides?: Parameters<ModelRuntime["getAuth"]>[1],
+		) {
+			const auth = await getAuth.call(this, providerOrModel, overrides)
+			writeFileSync(paths.authPath, "{corrupt")
+			return auth
+		})
+
+		const error = await errorFrom(() => handleSsoCredential(fakeOAuthDeps(), paths))
+		expect(error.data).toMatchObject({ code: "SSO_STORE_UNAVAILABLE" })
+		expect(getAuthSpy).toHaveBeenCalledTimes(1)
 	})
 
 	// Store failures must never escape as raw errors — the typed contract says
@@ -200,6 +266,19 @@ describe("handleSsoCredential", () => {
 		})
 		expect(error.message).not.toContain("KIMCHI_API_KEY")
 		expect(JSON.stringify(error)).not.toContain("secret-bearer")
+	})
+
+	it("treats a persistently empty auth.json as store damage", async () => {
+		writeFileSync(paths.authPath, "")
+		const error = await errorFrom(() => handleSsoCredential(fakeOAuthDeps(), paths))
+		expect(error.data).toMatchObject({ code: "SSO_STORE_UNAVAILABLE" })
+	})
+
+	it("uses fixed errors at the canonical reader boundary", async () => {
+		writeFileSync(paths.authPath, '{"kimchi-dev":{"type":"oauth","access":"secret-bearer"')
+		await expect(refreshAwareCredential.readCanonicalKimchiCredential(paths.authPath)).rejects.toMatchObject({
+			message: "Invalid auth.json: malformed JSON",
+		})
 	})
 
 	it("maps an invalid credential schema to SSO_STORE_UNAVAILABLE", async () => {

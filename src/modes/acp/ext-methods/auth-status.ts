@@ -12,13 +12,12 @@ import {
 	readCanonicalKimchiCredential,
 	resolveRefreshAwareKimchiAuth,
 } from "../../../auth/refresh-aware-credential.js"
-import { isInvalidGrantError } from "../../../cli-auth/oauth.js"
 import { loadConfig } from "../../../config.js"
 import { clearRefreshedCredentialStale, isCredentialStale } from "../../../credential-staleness.js"
 import { installKimchiOAuth } from "../../../extensions/login/flow.js"
 import { KIMCHI_PROVIDER_ID } from "../../../kimchi-provider.js"
 import { syncOAuthCredentialToKimchiProviders } from "../../../pi-auth.js"
-import { refreshFailed, storeUnavailable } from "./sso-credential.js"
+import { hasInvalidGrantCause, refreshFailed, storeUnavailable } from "./credential-errors.js"
 
 export type AuthStatusResponse = {
 	authenticated: boolean
@@ -90,10 +89,17 @@ export async function handleAuthStatus(
 		// is still rejected after resolution below.
 		resolution = await resolveRefreshAwareKimchiAuth(paths, deps.installOAuth)
 	} catch (error) {
-		if (error instanceof ModelsError && error.code === "oauth") {
-			if (isInvalidGrantError(error.cause)) return { authenticated: false }
-			throw refreshFailed(error)
+		if (error instanceof ModelsError && error.code === "oauth" && hasInvalidGrantCause(error)) {
+			return { authenticated: false }
 		}
+		let storedAfterFailure: Awaited<ReturnType<typeof readCanonicalKimchiCredential>>
+		try {
+			storedAfterFailure = await readCanonicalKimchiCredential(paths.authPath)
+		} catch {
+			throw storeUnavailable("Reading the Kimchi credential store failed")
+		}
+		if (!storedAfterFailure) return { authenticated: false }
+		if (error instanceof ModelsError && error.code === "oauth") throw refreshFailed(error)
 		// Transient refresh and store failures reject as unknown; an older 401
 		// mark cannot turn this new failed operation into a definitive sign-out.
 		throw storeUnavailable("Resolving the Kimchi credential failed")
