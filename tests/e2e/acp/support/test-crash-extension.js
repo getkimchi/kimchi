@@ -6,7 +6,9 @@ export default (pi) => {
 	pi.on("session_start", async () => {
 		setTimeout(() => {
 			const error = new Error("privateE2eCrashSeed-23b815")
-			if (process.env.KIMCHI_E2E_CRASH_MODE === "rejection") Promise.reject(error)
+			if (process.env.KIMCHI_E2E_CRASH_MODE === "broken-pipe-rejection") {
+				Promise.reject(Object.assign(new Error("privateE2eCrashSeed-23b815"), { code: "ECONNRESET" }))
+			} else if (process.env.KIMCHI_E2E_CRASH_MODE === "rejection") Promise.reject(error)
 			else throw error
 		}, 1500)
 	})

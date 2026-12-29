@@ -8,6 +8,7 @@ const EXPECTED_STARTUP_CODES = new Set([
 	"ECONNREFUSED",
 	"ECONNRESET",
 	"ENOTFOUND",
+	"ERR_INVALID_URL",
 	"ETIMEDOUT",
 	"EAI_AGAIN",
 	"ENETUNREACH",
@@ -23,7 +24,6 @@ export function startupFailureClass(error: unknown): ReportClass {
 		try {
 			const code = (current as { code?: unknown }).code
 			const name = (current as { name?: unknown }).name
-			if (typeof name === "string" && PROGRAMMING_ERROR_TYPES.has(name)) return "issue"
 			if (
 				(typeof code === "string" &&
 					(EXPECTED_STARTUP_CODES.has(code) || code.startsWith("CERT_") || code.startsWith("ERR_TLS_"))) ||
@@ -32,6 +32,18 @@ export function startupFailureClass(error: unknown): ReportClass {
 			) {
 				return "handled"
 			}
+			current = (current as { cause?: unknown }).cause
+		} catch {
+			break
+		}
+	}
+
+	current = error
+	for (let depth = 0; depth < 5; depth++) {
+		if ((typeof current !== "object" && typeof current !== "function") || current === null) break
+		try {
+			const name = (current as { name?: unknown }).name
+			if (typeof name === "string" && PROGRAMMING_ERROR_TYPES.has(name)) return "issue"
 			current = (current as { cause?: unknown }).cause
 		} catch {
 			break
@@ -121,7 +133,9 @@ function installProcessHooks(crashProcess: CrashProcess, reject: (reason: unknow
 	const onUnhandledRejection = (error: unknown): void => {
 		try {
 			const ownedByAnotherListener = crashProcess.listenerCount("unhandledRejection") > 1
-			if (!isBrokenPipeError(error) && !ownedByAnotherListener) reportCrash("unhandled_rejection", error)
+			// A broken pipe is only survivable where an uncaughtException listener (the terminal UI's guard) takes it.
+			const survives = isBrokenPipeError(error) && crashProcess.listenerCount("uncaughtException") > 0
+			if (!survives && !ownedByAnotherListener) reportCrash("unhandled_rejection", error)
 			if (ownedByAnotherListener) return
 			if (crashProcess.listenerCount("uncaughtException") > 0) {
 				rethrownRejection = { reason: error }
