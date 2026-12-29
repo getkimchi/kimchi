@@ -31,7 +31,7 @@
  */
 
 import { randomUUID } from "node:crypto"
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
+import type { ExtensionAPI, ExtensionContext, PromptOptions } from "@earendil-works/pi-coding-agent"
 import { IS_ACP_MODE } from "../../modes/acp/state.js"
 import { isResourceEnabled } from "../../resources/store.js"
 import { parseSideChatCommand } from "./autocomplete.js"
@@ -101,6 +101,8 @@ interface OpenOptions {
 	prompt?: string
 	resume?: SideChatRecord
 }
+
+type StreamingBehavior = NonNullable<PromptOptions["streamingBehavior"]>
 
 export default function sideChatExtension(pi: ExtensionAPI) {
 	// ACP has no split view and no InteractiveMode to patch, so nothing here
@@ -232,7 +234,7 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 		await closeSideChat("sent")
 	}
 
-	async function prompt(chat: ActiveSideChat, text: string, streamingBehavior: "steer" | "followUp"): Promise<void> {
+	async function prompt(chat: ActiveSideChat, text: string, streamingBehavior: StreamingBehavior): Promise<void> {
 		const side = await chat.ready
 		if (!side || active !== chat) return
 		await chat.pendingAbort
@@ -307,7 +309,7 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 		panel.focus()
 	}
 
-	function handleSubmit(chat: ActiveSideChat, raw: string, streamingBehavior: "steer" | "followUp" = "steer"): void {
+	function handleSubmit(chat: ActiveSideChat, raw: string, streamingBehavior: StreamingBehavior = "steer"): void {
 		const text = raw.trim()
 		if (!text) return
 		const { panel } = chat
@@ -340,6 +342,7 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 		if (!side) return 0
 		const { steering, followUp } = side.session.clearQueue()
 		const allQueued = [...steering, ...followUp]
+		chat.userMessageCount -= allQueued.length
 		if (allQueued.length > 0) {
 			const currentText = panel.editor.getExpandedText()
 			const combined = [allQueued.join("\n\n"), currentText].filter((text) => text.trim()).join("\n\n")

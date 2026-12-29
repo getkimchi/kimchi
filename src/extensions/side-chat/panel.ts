@@ -14,6 +14,7 @@ import {
 	AssistantMessageComponent,
 	CustomEditor,
 	keyText,
+	type PromptOptions,
 	type Theme,
 	ToolExecutionComponent,
 	UserMessageComponent,
@@ -43,6 +44,8 @@ import { sideChatFocusHint } from "./shortcuts.js"
 
 export type SidePanelMode = "chat" | "wrapping" | "review"
 
+type StreamingBehavior = NonNullable<PromptOptions["streamingBehavior"]>
+
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 // Mirror PAGE_SCROLL_OVERLAP in pi-tui/dist/tui-alt-screen.js so both panes move by the same amount.
 // The co-located upstream-canary test fails when this value drifts on a pi-tui upgrade.
@@ -62,7 +65,7 @@ export interface SidePanelOptions {
 	theme: Theme
 	cwd: string
 	title: string
-	onSubmit(text: string, streamingBehavior: "steer" | "followUp"): void
+	onSubmit(text: string, streamingBehavior: StreamingBehavior): void
 	onDequeue(): void
 	onEscape(): void
 	onShortcut(data: string): boolean

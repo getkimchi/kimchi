@@ -530,6 +530,45 @@ describe("side-chat lifecycle fact publishing", () => {
 		])
 	})
 
+	it.each([
+		"Escape",
+		"dequeue",
+	] as const)("keeps message_index unique after a restored queue and reopen via %s", async (restore) => {
+		const pi = setup()
+		const ctx = makeContext()
+		await pi.getRegisteredCommand("btw").handler("first question", ctx)
+		await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(1))
+
+		sideState.streaming = true
+		openPanel().submit("queued question", "followUp")
+		await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(2))
+		sideState.followUp = ["queued question"]
+		if (restore === "Escape") openPanel().escape()
+		else openPanel().dequeue()
+		sideState.streaming = false
+		expect(openPanel().editorText).toBe("queued question")
+
+		openPanel().submit("fresh question")
+		await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(3))
+		sideState.storedThread = [user("first question"), assistant("answer"), user("fresh question")]
+		sideState.thread = sideState.storedThread
+		await pi.getRegisteredCommand("btw").handler("close", ctx)
+
+		const record = pi.getAppendedEntries<SideChatRecord>("kimchi-side-chat").at(-1)
+		expect(record?.questions).toBe(2)
+		if (!record) throw new Error("side chat record was not persisted")
+		const entries = [{ type: "custom", customType: "kimchi-side-chat", data: record }] as unknown as SessionEntry[]
+		const reopenCtx = makeContext(entries, (labels) => labels[0] ?? "")
+		await pi.getRegisteredCommand("btw").handler("history", reopenCtx)
+		openPanel().submit("after reopen")
+		await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(4))
+
+		const indices = published(pi)
+			.filter(([channel]) => channel === SIDE_CHAT_EVENTS.MESSAGE_SENT)
+			.map(([, payload]) => (payload as { messageIndex: number }).messageIndex)
+		expect(indices).toEqual([1, 2, 2, 3])
+	})
+
 	it("does not publish message_sent for /wrap and /close commands", async () => {
 		const pi = setup()
 		const ctx = makeContext()
