@@ -17,9 +17,11 @@ import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { Api, Model } from "@earendil-works/pi-ai"
 import { initTheme } from "@earendil-works/pi-coding-agent"
-import { visibleWidth } from "@earendil-works/pi-tui"
+import { Container, visibleWidth } from "@earendil-works/pi-tui"
 import { beforeAll, describe, expect, it, vi } from "vitest"
+import { createChatViewport } from "../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/chat-viewport.js"
 import { ModelSelectorComponent } from "../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/components/model-selector.js"
+import { renderLayoutFrame } from "../node_modules/@earendil-works/pi-tui/dist/layout.js"
 import { installModelTableRenderer, renderModelTable } from "./model-selector-table.js"
 
 beforeAll(() => {
@@ -65,7 +67,7 @@ function makeSelector(options: {
 	scopedModels?: Model<Api>[]
 	cols?: number
 	defaultModel?: { provider: string; id: string }
-	sessionId?: string
+	availableRows?: (width: number) => number
 }): Harness {
 	const models = options.models ?? [KIMI, GLM, CLAUDE]
 	const current = options.current ?? KIMI
@@ -83,8 +85,8 @@ function makeSelector(options: {
 		terminal: { columns: options.cols ?? 120, rows: 40 },
 	}
 	const scopedModels = (options.scopedModels ?? []).map((model) => ({ model }))
-	// The sessionId parameter is a kimchi-patch addition the package's .d.ts
-	// does not declare, so the patched constructor is invoked untyped.
+	// The host-allocation parameter is a kimchi-patch addition the package's
+	// .d.ts does not declare, so the patched constructor is invoked untyped.
 	const SelectorCtor = ModelSelectorComponent as unknown as new (...args: unknown[]) => ModelSelectorComponent
 	const component = new SelectorCtor(
 		tui,
@@ -96,12 +98,42 @@ function makeSelector(options: {
 		undefined,
 		() => {},
 		options.defaultModel,
-		options.sessionId ?? "test-session",
+		options.availableRows,
 	)
 	return {
 		component,
 		renderPlain: (width = 100) => component.render(width).map(stripAnsi),
 	}
+}
+
+function renderSelectorFrame(component: ModelSelectorComponent, width: number, height: number): string[] {
+	const empty = () => new Container()
+	const viewport = createChatViewport({
+		document: empty(),
+		pendingMessages: empty(),
+		status: empty(),
+		widgetsAbove: empty(),
+		editor: component,
+		widgetsBelow: empty(),
+		footer: empty(),
+	})
+	return renderLayoutFrame(viewport.root, width, height, () => {}).lines.map(stripAnsi)
+}
+
+function normalizedLayout(lines: string[]): string {
+	return lines.join(" ").replace(/\s+/g, " ")
+}
+
+function expectDescriptionReachable(component: ModelSelectorComponent, height: number, description: string): void {
+	let lines = renderSelectorFrame(component, 80, height)
+	expect(normalizedLayout(lines)).toContain(`Description: ${description.slice(0, 40)}`)
+	expect(normalizedLayout(lines)).toContain("Enter to select")
+	const ending = description.slice(-50)
+	for (let attempt = 0; attempt < 20 && !normalizedLayout(lines).includes(ending); attempt++) {
+		component.handleInput("\x1b[1;2B")
+		lines = renderSelectorFrame(component, 80, height)
+	}
+	expect(normalizedLayout(lines)).toContain(ending)
 }
 
 function modelRows(lines: string[]): string[] {
@@ -500,6 +532,15 @@ describe("/model selector capability table (installed patch)", () => {
 		)
 	})
 
+	it("keeps only the Model Name footer when the selected model has no description", () => {
+		withDescriptions({}, () => {
+			const { renderPlain } = makeSelector({})
+			const lines = renderPlain(120)
+			expect(lines.some((line) => line.trimEnd() === "  Model Name:  Model")).toBe(true)
+			expect(lines.some((line) => line.startsWith("  Description:"))).toBe(false)
+		})
+	})
+
 	it("preserves ten-row pagination and page navigation with the description footer", () => {
 		const models = Array.from({ length: 12 }, (_, index) => makeModel({ id: `model-${index}`, name: `Model ${index}` }))
 		const descriptions = Object.fromEntries(
@@ -531,6 +572,50 @@ describe("/model selector capability table (installed patch)", () => {
 			expect(rows[0]).toContain("model-0")
 			expect(lines.some((line) => line.trimEnd() === "  (1/12)")).toBe(true)
 			expect(lines.some((line) => line.trimEnd() === "  Description: Description for model 0.")).toBe(true)
+		})
+	})
+
+	it("keeps the description visible and scrollable in an 80x22 fullscreen layout", () => {
+		const description =
+			"Use for architecture, hard debugging and long tasks with enough detail to wrap beyond the available footer rows."
+		const models = Array.from({ length: 12 }, (_, index) => makeModel({ id: `model-${index}`, name: `Model ${index}` }))
+		withDescriptions({ "kimchi-dev/model-0": description }, () => {
+			const { component } = makeSelector({ models, cols: 80, availableRows: () => 22 })
+			expectDescriptionReachable(component, 22, description)
+		})
+	})
+
+	it("keeps long description endings reachable in an 80x24 fullscreen layout", () => {
+		const description =
+			"This selected-model description intentionally wraps across many rows in a short fullscreen terminal. "
+				.repeat(4)
+				.trim()
+		const models = Array.from({ length: 12 }, (_, index) => makeModel({ id: `model-${index}`, name: `Model ${index}` }))
+		withDescriptions({ "kimchi-dev/model-0": description, "kimchi-dev/model-10": "Description for model 10." }, () => {
+			const { component } = makeSelector({ models, cols: 80, availableRows: () => 24 })
+			expectDescriptionReachable(component, 24, description)
+			component.handleInput("\x1b[6~")
+			const lines = normalizedLayout(renderSelectorFrame(component, 80, 24))
+			expect(lines).toContain("Model Name: Model 10")
+			expect(lines).toContain("Description: Description for model 10.")
+			expect(lines).toContain("(11/12)")
+			expect(lines).toContain("Enter to select")
+		})
+	})
+
+	it("restores the ten-row model window after filtering clears a short layout", () => {
+		const models = Array.from({ length: 12 }, (_, index) => makeModel({ id: `model-${index}`, name: `Model ${index}` }))
+		const description = "Long selected-model description that forces a smaller list window. ".repeat(4)
+		withDescriptions({ "kimchi-dev/model-0": description }, () => {
+			const { component, renderPlain } = makeSelector({
+				models,
+				cols: 80,
+				availableRows: (width) => (width >= 120 ? 40 : 24),
+			})
+			renderSelectorFrame(component, 80, 24)
+			component.handleInput("z")
+			component.handleInput("\x7f")
+			expect(modelRows(renderPlain(120))).toHaveLength(10)
 		})
 	})
 
