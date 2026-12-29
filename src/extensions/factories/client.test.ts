@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import * as credentials from "../../auth/gateway-credentials.js"
 import { createCommandContext } from "../__mocks__/context.js"
-import { type Detail, factoryClient } from "./client.js"
+import { type Detail, factoryClient, NotAPersonError } from "./client.js"
 import { shortTime } from "./results.js"
 
 const BASE = "https://api.example.test"
@@ -141,7 +141,7 @@ describe("factory client (direct REST API)", () => {
 		vi.stubGlobal("fetch", fetchMock)
 		const client = factoryClient(session())
 
-		const page = await client.list()
+		const page = await client.list(undefined, "everyone")
 		expect(page.nextCursor).toBe("")
 		expect(page.runs).toEqual([
 			{
@@ -371,25 +371,27 @@ describe("factory client (direct REST API)", () => {
 	})
 
 	it("reports HTTP refusals without exposing server wording or treating every bad request as a disabled organization", async () => {
-		const fetchMock = vi.fn<typeof fetch>()
+		// The list reads two pages in parallel, so every call answers with the same refusal.
+		let status = 500
+		const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse({ message: "opaque test data" }, status))
 		vi.stubGlobal("fetch", fetchMock)
 		const client = factoryClient(session())
-		for (const [status, message] of [
+		for (const [code, message] of [
 			[401, "Sign in with `kimchi login` to inspect factory runs."],
 			[403, "You do not have permission to access these factory runs."],
 			[400, "The factory server rejected the request. Refresh the run and try again."],
 		] as const) {
-			fetchMock.mockResolvedValueOnce(jsonResponse({ message: "opaque test data" }, status))
-			await expect(client.list()).rejects.toMatchObject({ message })
+			status = code
+			await expect(client.list(undefined, "everyone")).rejects.toMatchObject({ message })
 		}
-		fetchMock.mockResolvedValueOnce(jsonResponse({}, 409))
+		status = 409
 		await expect(client.answer("approve", selected)).rejects.toThrow("Refresh")
-		fetchMock.mockResolvedValueOnce(jsonResponse({}, 500))
+		status = 500
 		await expect(client.answer("restart", selected)).rejects.toThrow("Refresh the run to verify")
-		fetchMock.mockResolvedValueOnce(jsonResponse({}, 408))
+		status = 408
 		await expect(client.answer("decline", selected)).rejects.toThrow("Refresh the run to verify")
 		fetchMock.mockRejectedValueOnce(new TypeError("fetch failed"))
-		await expect(client.list()).rejects.toThrow("Could not reach")
+		await expect(client.list(undefined, "everyone")).rejects.toThrow("Could not reach")
 	})
 
 	it("requires SSO before sending a write with an API key", async () => {
@@ -421,7 +423,7 @@ describe("factory client (direct REST API)", () => {
 		const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse({ items: [] }))
 		vi.stubGlobal("fetch", fetchMock)
 		const client = factoryClient(ctx)
-		expect((await client.list()).runs).toEqual([])
+		expect((await client.list(undefined, "everyone")).runs).toEqual([])
 		expect(fetchMock).toHaveBeenCalledTimes(2)
 		const [url, init] = fetchMock.mock.calls[0]
 		expect(String(url)).toContain(
@@ -430,7 +432,7 @@ describe("factory client (direct REST API)", () => {
 		expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer refreshed")
 		expect(new Headers(init?.headers).get("X-CastAi-Organization-Id")).toBe(ORG)
 		vi.stubEnv("KIMCHI_REMOTE_ENDPOINT", "http://example.test")
-		await expect(client.list()).rejects.toThrow("endpoint is not configured")
+		await expect(client.list(undefined, "everyone")).rejects.toThrow("endpoint is not configured")
 	})
 
 	it("keeps a running run visible with 30 older failures", async () => {
@@ -455,7 +457,7 @@ describe("factory client (direct REST API)", () => {
 			return jsonResponse({ items: rows.slice(0, Number(query.get("page.limit"))) })
 		})
 		vi.stubGlobal("fetch", fetchMock)
-		const page = await factoryClient(session()).list()
+		const page = await factoryClient(session()).list(undefined, "everyone")
 		expect(page.runs.map((r) => r.id)).toEqual(["waiting", "running", "queued", ...failures.map((r) => r.id)])
 		expect(fetchMock).toHaveBeenCalledTimes(2)
 		expect(page.nextCursor).toBe("")
@@ -495,14 +497,14 @@ describe("factory client (direct REST API)", () => {
 		})
 		vi.stubGlobal("fetch", fetchMock)
 		const client = factoryClient(session())
-		const first = await client.list()
+		const first = await client.list(undefined, "everyone")
 		const waitingIds = waiting.map((r) => r.id)
 		const finishedIds = finished.map((r) => r.id)
 		expect(first.runs.map((r) => r.id)).toEqual([...waitingIds, ...finishedIds])
 		expect(fetchMock).toHaveBeenCalledTimes(2)
 		expect(first.nextCursor).toBe("next+/=")
 		fetchMock.mockClear()
-		const rest = await client.list(first)
+		const rest = await client.list(first, "everyone")
 		const more = fetchMock.mock.calls.map(([url]) => new URL(String(url)).searchParams)
 		expect(more).toHaveLength(1)
 		expect(more[0].get("page.cursor")).toBe("next+/=")
@@ -551,7 +553,7 @@ describe("factory client (direct REST API)", () => {
 		)
 		vi.stubGlobal("fetch", fetchMock)
 		const client = factoryClient(session())
-		const result = operation === "list" ? client.list() : client.answer(operation, selected)
+		const result = operation === "list" ? client.list(undefined, "everyone") : client.answer(operation, selected)
 		await expect(result).rejects.toMatchObject({
 			message:
 				operation === "list"
@@ -801,5 +803,117 @@ describe("factory client (direct REST API)", () => {
 		)
 		fetchMock.mockResolvedValueOnce(jsonResponse({ factories: [] }))
 		expect((await factoryClient(session()).listFactories()).factories[0].sources).toEqual([])
+	})
+
+	it("asks the server for the caller's own runs when the scope is mine", async () => {
+		const fetchMock = vi
+			.fn<typeof globalThis.fetch>()
+			.mockResolvedValueOnce(jsonResponse({ items: [] }))
+			.mockResolvedValueOnce(jsonResponse({ items: [] }))
+		vi.stubGlobal("fetch", fetchMock)
+		const client = factoryClient(session())
+		await client.list(undefined, "mine")
+		const queries = fetchMock.mock.calls.map(([url]) => new URL(String(url)).searchParams)
+		expect(queries).toHaveLength(2)
+		for (const query of queries) expect(query.get("mine")).toBe("true")
+	})
+
+	it("does not send the personal scope for everyone", async () => {
+		const fetchMock = vi
+			.fn<typeof globalThis.fetch>()
+			.mockResolvedValueOnce(jsonResponse({ items: [] }))
+			.mockResolvedValueOnce(jsonResponse({ items: [] }))
+		vi.stubGlobal("fetch", fetchMock)
+		const client = factoryClient(session())
+		await client.list(undefined, "everyone")
+		for (const [url] of fetchMock.mock.calls) {
+			expect(new URL(String(url)).searchParams.get("mine")).toBeNull()
+		}
+	})
+
+	it("keeps the personal scope when older runs are loaded", async () => {
+		const fetchMock = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => jsonResponse({ items: [] }))
+		vi.stubGlobal("fetch", fetchMock)
+		const client = factoryClient(session())
+		const first = await client.list(undefined, "mine")
+		await client.list(first, "mine")
+		expect(fetchMock).toHaveBeenCalled()
+		for (const [url] of fetchMock.mock.calls) {
+			expect(new URL(String(url)).searchParams.get("mine")).toBe("true")
+		}
+	})
+
+	it("reports a caller that is not a person", async () => {
+		// The list issues two pages in parallel, so every call needs its own response.
+		const fetchMock = vi
+			.fn<typeof globalThis.fetch>()
+			.mockImplementation(async () =>
+				jsonResponse({ code: 3, message: "Sign in as a person to list your own work." }, 400),
+			)
+		vi.stubGlobal("fetch", fetchMock)
+		const client = factoryClient(session())
+		await expect(client.list(undefined, "mine")).rejects.toBeInstanceOf(NotAPersonError)
+	})
+
+	it("reports an ordinary refusal as a rejected request", async () => {
+		const fetchMock = vi
+			.fn<typeof globalThis.fetch>()
+			.mockImplementation(async () =>
+				jsonResponse({ code: 9, message: "Choose either retrospective executions or grouped tickets." }, 400),
+			)
+		vi.stubGlobal("fetch", fetchMock)
+		const client = factoryClient(session())
+		await expect(client.list(undefined, "mine")).rejects.toThrow("The factory server rejected the request")
+	})
+
+	it("reports an invalid-argument refusal of an Everyone or detail request as a rejected request", async () => {
+		const fetchMock = vi
+			.fn<typeof globalThis.fetch>()
+			.mockImplementation(async () => jsonResponse({ code: 3, message: "A different argument is invalid." }, 400))
+		vi.stubGlobal("fetch", fetchMock)
+		const client = factoryClient(session())
+		for (const request of [client.list(undefined, "everyone"), client.count("everyone"), client.get("run-1")]) {
+			const error = await request.catch((e: unknown) => e)
+			expect(error).not.toBeInstanceOf(NotAPersonError)
+			expect(error).toMatchObject({ message: expect.stringContaining("The factory server rejected the request") })
+		}
+	})
+
+	it("reports a refused older page of the caller's own runs as a rejected request", async () => {
+		const fetchMock = vi
+			.fn<typeof globalThis.fetch>()
+			.mockImplementation(async () => jsonResponse({ code: 3, message: "The page cursor is invalid." }, 400))
+		vi.stubGlobal("fetch", fetchMock)
+		const client = factoryClient(session())
+		const error = await client.list({ runs: [], nextCursor: "older" }, "mine").catch((e: unknown) => e)
+		expect(error).not.toBeInstanceOf(NotAPersonError)
+		expect(error).toMatchObject({ message: expect.stringContaining("The factory server rejected the request") })
+	})
+
+	it("does not read an oversized refusal to classify it", async () => {
+		const fetchMock = vi
+			.fn<typeof globalThis.fetch>()
+			.mockImplementation(async () => jsonResponse({ code: 3, message: "x".repeat(64 * 1024) }, 400))
+		vi.stubGlobal("fetch", fetchMock)
+		const client = factoryClient(session())
+		const error = await client.list(undefined, "mine").catch((e: unknown) => e)
+		expect(error).not.toBeInstanceOf(NotAPersonError)
+		expect(error).toMatchObject({ message: expect.stringContaining("The factory server rejected the request") })
+	})
+
+	it("reports a caller that is not a person when counting their own runs", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn<typeof globalThis.fetch>().mockImplementation(async () => jsonResponse({ code: 3 }, 400)),
+		)
+		await expect(factoryClient(session()).count("mine")).rejects.toBeInstanceOf(NotAPersonError)
+	})
+
+	it("counts nothing when the server answers with null", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn<typeof globalThis.fetch>().mockImplementation(async () => jsonResponse(null)),
+		)
+		await expect(factoryClient(session()).count("everyone")).resolves.toBeUndefined()
 	})
 })
