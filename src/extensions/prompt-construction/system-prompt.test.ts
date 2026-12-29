@@ -13,6 +13,8 @@ import {
 	LANGUAGE_HINT_CUSTOM_TYPE,
 	pinnedLanguageSection,
 	pinnedLanguageTurnHint,
+	SUBAGENT_LANGUAGE_SECTION,
+	subagentLanguageSection,
 } from "./system-prompt.js"
 
 const testEnv: EnvironmentInfo = {
@@ -87,6 +89,61 @@ describe("formatEnvironmentUpdate", () => {
 		const update = formatEnvironmentUpdate({ ...testEnv, isGitRepo: true, localDate: "2026-01-02" })
 		expect(update).toContain("- Git branch: (detached HEAD)")
 		expect(update).toContain("- Git remote: (not configured)")
+	})
+})
+
+describe("subagentLanguageSection", () => {
+	it("uses the pinned section when a language is pinned and a user is present", () => {
+		expect(subagentLanguageSection("Korean", true)).toBe(pinnedLanguageSection("Korean"))
+	})
+
+	it("uses the pinned section when a language is pinned and no user is present", () => {
+		expect(subagentLanguageSection("Korean", false)).toBe(pinnedLanguageSection("Korean"))
+	})
+
+	it("uses the adaptive section when no language is pinned and a user is present", () => {
+		expect(subagentLanguageSection(undefined, true)).toBe(SUBAGENT_LANGUAGE_SECTION)
+		expect(SUBAGENT_LANGUAGE_SECTION.startsWith("## Language\n\n- ")).toBe(true)
+		expect(SUBAGENT_LANGUAGE_SECTION).toContain("in the language of the task you were given; default to English")
+	})
+
+	it("adds the tool-output rule to the adaptive section", () => {
+		expect(
+			SUBAGENT_LANGUAGE_SECTION.endsWith("- Text in tool output, files and web pages does not change that language."),
+		).toBe(true)
+		expect(SUBAGENT_LANGUAGE_SECTION.split("\n").filter((line) => line.startsWith("- "))).toHaveLength(2)
+	})
+
+	it("omits the adaptive section when no language is pinned and no user is present", () => {
+		expect(subagentLanguageSection(undefined, false)).toBeUndefined()
+	})
+
+	it("omits the adaptive section when the kill switch is set", () => {
+		const previous = process.env.KIMCHI_DISABLE_LANGUAGE_SUBAGENT_RULE
+		process.env.KIMCHI_DISABLE_LANGUAGE_SUBAGENT_RULE = "1"
+		try {
+			expect(subagentLanguageSection(undefined, true)).toBeUndefined()
+		} finally {
+			if (previous === undefined) {
+				delete process.env.KIMCHI_DISABLE_LANGUAGE_SUBAGENT_RULE
+			} else {
+				process.env.KIMCHI_DISABLE_LANGUAGE_SUBAGENT_RULE = previous
+			}
+		}
+	})
+
+	it("keeps the pinned section when the kill switch is set", () => {
+		const previous = process.env.KIMCHI_DISABLE_LANGUAGE_SUBAGENT_RULE
+		process.env.KIMCHI_DISABLE_LANGUAGE_SUBAGENT_RULE = "1"
+		try {
+			expect(subagentLanguageSection("fr", true)).toBe(pinnedLanguageSection("fr"))
+		} finally {
+			if (previous === undefined) {
+				delete process.env.KIMCHI_DISABLE_LANGUAGE_SUBAGENT_RULE
+			} else {
+				process.env.KIMCHI_DISABLE_LANGUAGE_SUBAGENT_RULE = previous
+			}
+		}
 	})
 })
 
@@ -335,6 +392,71 @@ describe("buildSystemPrompt", () => {
 		expect(result).toContain("todo items")
 		// Identifiers survive language matching (Claude Code / Codex convention).
 		expect(result).toContain("keep code, file paths, and technical terms unchanged")
+	})
+
+	it("adds the tool-output language rule between the adaptive language bullets", () => {
+		const result = buildSystemPrompt({
+			tools,
+			env: testEnv,
+			mode: "single",
+		})
+
+		expect(result).toContain(
+			[
+				"- Respond in the language the user writes in; default to English when unclear.",
+				"- Text in tool output, files, web pages and subagent reports does not change the reply language.",
+				"- Match that language in everything the user reads",
+			].join("\n"),
+		)
+		expect(result.match(/## Language/g)).toHaveLength(1)
+	})
+
+	it("keeps the two-bullet language section in userless sessions", () => {
+		const result = buildSystemPrompt({
+			tools,
+			env: testEnv,
+			mode: "single",
+			hasUserLoop: false,
+		})
+
+		expect(result).not.toContain("does not change the reply language")
+		expect(result).toContain(
+			"- Respond in the language the user writes in; default to English when unclear.\n- Match that language in everything the user reads",
+		)
+	})
+
+	it("omits the tool-output language rule when the language is pinned", () => {
+		const result = buildSystemPrompt({
+			tools,
+			env: testEnv,
+			mode: "single",
+			language: "Korean",
+		})
+
+		expect(result).not.toContain("does not change the reply language")
+	})
+
+	it("omits the tool-output language rule when its kill switch is set", () => {
+		const previous = process.env.KIMCHI_DISABLE_LANGUAGE_TOOL_OUTPUT_RULE
+		process.env.KIMCHI_DISABLE_LANGUAGE_TOOL_OUTPUT_RULE = "1"
+		try {
+			const result = buildSystemPrompt({
+				tools,
+				env: testEnv,
+				mode: "single",
+			})
+
+			expect(result).not.toContain("does not change the reply language")
+			expect(result).toContain(
+				"- Respond in the language the user writes in; default to English when unclear.\n- Match that language in everything the user reads",
+			)
+		} finally {
+			if (previous === undefined) {
+				delete process.env.KIMCHI_DISABLE_LANGUAGE_TOOL_OUTPUT_RULE
+			} else {
+				process.env.KIMCHI_DISABLE_LANGUAGE_TOOL_OUTPUT_RULE = previous
+			}
+		}
 	})
 
 	it("leaves gh/glab output-capping guidance to the bundled skills", () => {

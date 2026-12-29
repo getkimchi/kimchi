@@ -55,9 +55,10 @@ const BUDGET = {
 	 *  interactive sessions always carried that payload: before phases were
 	 *  removed it rode the set_phase-gated Phase Management section, which
 	 *  this fixture (no set_phase tool) never measured — the same fixture
-	 *  with set_phase measured 3493 then. Measured 3361 — near-cap by
-	 *  design, trim before growing further. */
-	systemPromptInteractive: 3400,
+	 *  with set_phase measured 3493 then. Measured 3407 after the
+	 *  reply-language tool-output line — near-cap by design, trim before
+	 *  growing further. */
+	systemPromptInteractive: 3410,
 	/** buildSystemPrompt, headless variant (hasUserLoop: false — --print, json,
 	 *  piped IO; what TB2.1 exercises). Frozen-environment labels add 56
 	 *  characters (14 estimated tokens) to the two date/repository fields;
@@ -70,10 +71,11 @@ const BUDGET = {
 	 * authored lengths, capped only at render time. The bundled factories skill
 	 * (~31 est) brought the catalog from 300 to 331; budgeted at 340. */
 	skillsCatalog: 340,
-	/** Total canonical system-prompt + skills surface (measured 3699: the
-	 *  interactive prompt above plus the bundled skills catalog — includes
-	 *  the ## Language section and ## Working Practices). */
-	total: 3720,
+	/** Total canonical system-prompt + skills surface (measured 3738 after
+	 *  the reply-language tool-output line: the interactive prompt above
+	 *  plus the bundled skills catalog — includes the ## Language section
+	 *  and ## Working Practices). */
+	total: 3740,
 	/** Total canonical tool surface (17 tools after the DAP entry/session and
 	 *  Agent-continuation deferrals, the Skill resource gate, the mcp
 	 *  zero-server registration gate, and the lsp no-server detection gate;

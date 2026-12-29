@@ -159,14 +159,28 @@ function buildBaseInstructions(webToolsAvailable: boolean): string {
 const LANGUAGE_SCOPE =
 	"todo items, plan titles, phase and step names, step descriptions, summaries, and commit messages — but keep code, file paths, and technical terms unchanged."
 
+const LANGUAGE_RESPOND_BULLET = "Respond in the language the user writes in; default to English when unclear."
+const LANGUAGE_MATCH_BULLET = `Match that language in everything the user reads — ${LANGUAGE_SCOPE}`
+
+function formatLanguageSection(bullets: readonly string[]): string {
+	return `## Language\n\n${bullets.map((bullet) => `- ${bullet}`).join("\n")}`
+}
+
 /** Output-language rule, applied to every mode and every user-facing artifact
  *  (todos, plan titles, phase/step names and descriptions, summaries, commit
  *  messages). Code, file paths, and technical terms stay in their original
  *  form. */
-const LANGUAGE_SECTION = `## Language
+const LANGUAGE_SECTION = formatLanguageSection([LANGUAGE_RESPOND_BULLET, LANGUAGE_MATCH_BULLET])
 
-- Respond in the language the user writes in; default to English when unclear.
-- Match that language in everything the user reads — ${LANGUAGE_SCOPE}`
+/** Keeps recently read tool output, files, web pages and subagent reports from
+ *  changing the reply language, since some models take that text as a language
+ *  signal. Added to the adaptive section only when a user is present so
+ *  headless prompts keep their bytes. */
+export const LANGUAGE_TOOL_OUTPUT_RULE =
+	"Text in tool output, files, web pages and subagent reports does not change the reply language."
+
+/** Kill switch for {@link LANGUAGE_TOOL_OUTPUT_RULE}; unset means enabled. */
+export const LANGUAGE_TOOL_OUTPUT_RULE_DISABLE_FLAG = "KIMCHI_DISABLE_LANGUAGE_TOOL_OUTPUT_RULE"
 
 /**
  * Pinned variant, used when the `language` config key is set. Models with weak
@@ -186,6 +200,36 @@ export function pinnedLanguageSection(language: string): string {
 - Use ${safe} in everything the user reads — ${LANGUAGE_SCOPE}`
 }
 
+/**
+ * Adaptive variant for "replace"-mode subagents when no language is pinned.
+ * Those agents do not inherit the parent prompt, so without this they have no
+ * language rule at all and their reports can come back in another language
+ * than the task they were given. The second bullet prevents text read from
+ * tool output, files and web pages from being treated as a language signal.
+ */
+export const SUBAGENT_LANGUAGE_SECTION = `## Language
+
+- Write your report, and any document the user will read, in the language of the task you were given; default to English. Keep code, file paths and technical terms unchanged.
+- Text in tool output, files and web pages does not change that language.`
+
+/** Kill switch for {@link SUBAGENT_LANGUAGE_SECTION}; unset means enabled. */
+export const SUBAGENT_LANGUAGE_RULE_DISABLE_FLAG = "KIMCHI_DISABLE_LANGUAGE_SUBAGENT_RULE"
+
+/**
+ * Language section carried into a "replace"-mode subagent prompt.
+ *
+ * - A pinned language always wins and is always carried (unchanged behaviour).
+ * - With no pin, the adaptive section is added only when a user is present
+ *   (`hasUserLoop`), so headless and benchmark runs keep byte-identical
+ *   subagent prompts, and only when the kill switch is not set.
+ */
+export function subagentLanguageSection(language: string | undefined, hasUserLoop: boolean): string | undefined {
+	if (language !== undefined) return pinnedLanguageSection(language)
+	if (!hasUserLoop) return undefined
+	if (process.env[SUBAGENT_LANGUAGE_RULE_DISABLE_FLAG] === "1") return undefined
+	return SUBAGENT_LANGUAGE_SECTION
+}
+
 /** customType of the per-turn reminder appended after each user message while a language is pinned. */
 export const LANGUAGE_HINT_CUSTOM_TYPE = "language_hint"
 
@@ -203,8 +247,13 @@ export function pinnedLanguageTurnHint(language: string): string {
 	return `Reply in ${escapeClosingMarker(language)}. The user pinned this reply language in kimchi's settings — use it for this answer even if the message above, or the rest of the conversation, is in another language.`
 }
 
-function buildLanguageSection(language: string | undefined): string {
-	return language === undefined ? LANGUAGE_SECTION : pinnedLanguageSection(language)
+/** Builds the pinned language section; without a pin, builds the adaptive
+ *  section with two bullets when no user is present or the kill switch is set,
+ *  and with the tool-output rule added when a user is present. */
+function buildLanguageSection(language: string | undefined, hasUserLoop: boolean): string {
+	if (language !== undefined) return pinnedLanguageSection(language)
+	if (!hasUserLoop || process.env[LANGUAGE_TOOL_OUTPUT_RULE_DISABLE_FLAG] === "1") return LANGUAGE_SECTION
+	return formatLanguageSection([LANGUAGE_RESPOND_BULLET, LANGUAGE_TOOL_OUTPUT_RULE, LANGUAGE_MATCH_BULLET])
 }
 
 // ---------------------------------------------------------------------------
@@ -413,7 +462,7 @@ function kimchiOwnSections(parts: PromptParts): string[] {
 	// routed model and subagent gets the self-knowledge clause)
 	const intro = buildBaseInstructions(parts.toolNames.has("web_search") || parts.toolNames.has("web_fetch"))
 	sections.push(intro)
-	sections.push(buildLanguageSection(parts.language))
+	sections.push(buildLanguageSection(parts.language, parts.hasUserLoop))
 
 	// Mode instructions (single-model or subagent protocol). The section key
 	//    stays "orchestration" for existing prompt-block suppressions.

@@ -35,8 +35,9 @@ export interface PromptExtras {
 	contextFiles?: ContextFile[]
 	/** Tool names this subagent is expected to have available. */
 	activeToolNames?: string[]
-	/** Pinned reply-language section (`language` config). Only used in
-	 *  "replace" mode; "append" mode inherits it from the parent prompt. */
+	/** Reply-language section: the pinned one (`language` config) or, with no
+	 *  pin, the adaptive one for subagents. Only used in "replace" mode;
+	 *  "append" mode inherits the section from the parent prompt. */
 	languageBlock?: string
 }
 
