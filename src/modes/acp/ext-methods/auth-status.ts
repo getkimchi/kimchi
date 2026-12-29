@@ -80,6 +80,7 @@ export async function handleAuthStatus(
 		const stored = await readCanonicalKimchiCredential(paths.authPath)
 		if (!stored) return { authenticated: false }
 	} catch {
+		console.error({ event: "kimchi.oauth.refresh", outcome: "store_failed" })
 		throw storeUnavailable("Reading the Kimchi credential store failed")
 	}
 	let resolution: RefreshAwareCredentialResolution

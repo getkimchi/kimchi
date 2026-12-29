@@ -258,6 +258,7 @@ describe("handleSsoCredential", () => {
 	// SSO_STORE_UNAVAILABLE — NOT SSO_REFRESH_FAILED, which would send the
 	// client into a refresh-retry loop against an unreadable store.
 	it("maps a corrupt auth.json to SSO_STORE_UNAVAILABLE without leaking the file contents", async () => {
+		const diagnostics = vi.spyOn(console, "error").mockImplementation(() => {})
 		writeFileSync(paths.authPath, '{"kimchi-dev":{"type":"oauth","access":"secret-bearer"')
 		const error = await errorFrom(() => handleSsoCredential(fakeOAuthDeps(), paths))
 		expect(error).toMatchObject({
@@ -266,6 +267,8 @@ describe("handleSsoCredential", () => {
 		})
 		expect(error.message).not.toContain("KIMCHI_API_KEY")
 		expect(JSON.stringify(error)).not.toContain("secret-bearer")
+		expect(diagnostics).toHaveBeenCalledTimes(1)
+		expect(diagnostics).toHaveBeenCalledWith({ event: "kimchi.oauth.refresh", outcome: "store_failed" })
 	})
 
 	it("treats a persistently empty auth.json as store damage", async () => {

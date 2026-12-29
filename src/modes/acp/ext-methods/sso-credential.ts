@@ -128,6 +128,7 @@ export async function handleSsoCredential(
 	try {
 		storedBeforeResolution = await readCanonicalKimchiCredential(paths.authPath)
 	} catch {
+		console.error({ event: "kimchi.oauth.refresh", outcome: "store_failed" })
 		throw storeUnavailable("Reading the Kimchi credential store failed")
 	}
 	if (!storedBeforeResolution) {

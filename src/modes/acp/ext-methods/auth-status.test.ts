@@ -386,6 +386,7 @@ describe("handleAuthStatus", () => {
 	})
 
 	it("rejects a corrupt auth.json with a typed store error without leaking file contents", async () => {
+		const diagnostics = vi.spyOn(console, "error").mockImplementation(() => {})
 		seedEnvironmentAuthFallback()
 		writeFileSync(paths.authPath, '{"kimchi-dev":{"type":"oauth","access":"secret-bearer"')
 
@@ -401,6 +402,8 @@ describe("handleAuthStatus", () => {
 		})
 		expect(error.message).not.toContain("KIMCHI_API_KEY")
 		expect(`${error.message} ${JSON.stringify(error.data)}`).not.toContain("secret-bearer")
+		expect(diagnostics).toHaveBeenCalledTimes(1)
+		expect(diagnostics).toHaveBeenCalledWith({ event: "kimchi.oauth.refresh", outcome: "store_failed" })
 	})
 
 	it("rejects an invalid credential schema with SSO_STORE_UNAVAILABLE", async () => {
