@@ -172,6 +172,43 @@ describe("withGatewayOptions", () => {
 		const given: StreamOptions = { sessionId: "s1", headers: { "x-extra": "1" } }
 		expect(withGatewayOptions({ baseUrl: GATEWAY }, given)).toBe(given)
 	})
+
+	it.each([
+		"api-key",
+		"sso",
+	] as const)("adds no credentials or correlation to non-exact URLs for %s sessions", (source) => {
+		const nonGatewayUrls = [
+			"https://gw.example.evil.test/openai/v1",
+			"https://chatgpt.com.evil.test/backend-api",
+			"https://gw.example:444/openai/v1",
+			"https://user@gw.example/openai/v1",
+			"https://gw.example/openai/v1/chat/completions",
+		]
+		if (source === "api-key") useApiKey()
+		else useSso()
+		for (const baseUrl of nonGatewayUrls) {
+			const onPayload = vi.fn()
+			const given: StreamOptions = {
+				sessionId: "s1",
+				onPayload,
+				headers: { Authorization: "Bearer chatgpt-login", "x-extra": "1" },
+			}
+
+			const result = withGatewayOptions({ baseUrl }, given)
+
+			expect(result).toBe(given)
+			expect(result).toEqual({
+				sessionId: "s1",
+				onPayload,
+				headers: { Authorization: "Bearer chatgpt-login", "x-extra": "1" },
+			})
+			expect(result?.headers).not.toHaveProperty("X-API-Key")
+			expect(result?.headers).not.toHaveProperty("X-Kimchi-Authorization")
+			expect(result?.headers).not.toHaveProperty("X-Kimchi-Organization-Id")
+			expect(result?.headers).not.toHaveProperty("originator")
+			expect(result?.headers).not.toHaveProperty("thread-id")
+		}
+	})
 })
 
 describe("withGatewayOptions correlation", () => {

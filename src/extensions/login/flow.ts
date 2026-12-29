@@ -399,6 +399,10 @@ export function formatSubscriptionNoModelsMessage(providerName: string): string 
 	return `${providerName} login completed, but no models are available for your account. Check your subscription or contact your Kimchi administrator.`
 }
 
+export function formatSubscriptionCatalogRefreshMessage(providerName: string): string {
+	return `${providerName} login completed, but its model catalog could not be refreshed. Retry or run /reload.`
+}
+
 export async function prePopulateSubscriptionModels(providerId: string): Promise<void> {
 	// Codex models come from the gateway feed, never pi's hardcoded list.
 	if (providerId === CODEX_PROVIDER_ID) return
@@ -1242,12 +1246,14 @@ export async function showSubscriptionLoginWithExtensionUI(
 		const success = await showOAuthLoginDialogWithExtensionUI(ctx, providerOption.id, providerOption.name)
 		if (!success) return false
 
-		await ctx.modelRegistry.refresh()
+		const refreshResult = await ctx.modelRegistry.refresh()
 		const providerModels = ctx.modelRegistry.getAvailable().filter((model) => model.provider === providerOption.id)
 		const selectedModel = providerModels[0]
 		if (selectedModel) {
 			await setModel?.(selectedModel)
 			ctx.ui.notify(`Logged in to ${providerOption.name}. Model: ${selectedModel.id}`, "info")
+		} else if (refreshResult.aborted || refreshResult.errors.size > 0) {
+			ctx.ui.notify(formatSubscriptionCatalogRefreshMessage(providerOption.name), "warning")
 		} else {
 			ctx.ui.notify(formatSubscriptionNoModelsMessage(providerOption.name), "warning")
 		}

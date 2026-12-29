@@ -38,6 +38,7 @@ import {
 	createLoginChoiceSelector,
 	createRegionSelector,
 	formatBrowserLoginMessage,
+	formatSubscriptionCatalogRefreshMessage,
 	formatSubscriptionNoModelsMessage,
 	getKimchiAuthPath,
 	performKimchiApiKeyLogin,
@@ -477,6 +478,8 @@ async function runKimchiApiKeyLogin(im: InteractiveMode, region: RegionId): Prom
 	)
 }
 
+const activeSubscriptionLogins = new WeakSet<InteractiveMode>()
+
 function showSubscriptionLogin(im: InteractiveMode): void {
 	const modeLike = im as unknown as LoginModeLike
 	if (
@@ -503,10 +506,15 @@ function showSubscriptionLogin(im: InteractiveMode): void {
 			providerOptions,
 			async (providerId) => {
 				done()
-				const providerOption = providerOptions.find((provider) => provider.id === providerId)
-				if (!providerOption) return
-
+				// One instance shares completeProviderAuthentication across providers.
+				// Serialize the entire dialog/post-processing tail so nested flows
+				// cannot capture and restore another attempt's temporary wrapper.
+				if (activeSubscriptionLogins.has(im)) return
+				activeSubscriptionLogins.add(im)
 				try {
+					const providerOption = providerOptions.find((provider) => provider.id === providerId)
+					if (!providerOption) return
+
 					// Pre-populate models.json before upstream login so that when
 					// upstream calls completeProviderAuthentication → refresh() the
 					// subscription models are already discoverable through models.json.
@@ -517,36 +525,51 @@ function showSubscriptionLogin(im: InteractiveMode): void {
 					// including when stale credentials survive a failed re-login.
 					const completeAuthentication = modeLike.completeProviderAuthentication
 					let loginCompleted = false
-					if (completeAuthentication) {
-						modeLike.completeProviderAuthentication = async (...args) => {
-							await completeAuthentication.apply(im, args)
-							loginCompleted = true
-						}
+					const trackCompletedAuthentication = completeAuthentication
+						? async (...args: Parameters<NonNullable<LoginModeLike["completeProviderAuthentication"]>>) => {
+								await completeAuthentication.apply(im, args)
+								if (args[0] === providerOption.id) loginCompleted = true
+							}
+						: undefined
+					if (trackCompletedAuthentication) {
+						modeLike.completeProviderAuthentication = trackCompletedAuthentication
 					}
 					try {
 						await modeLike.showLoginDialog?.(providerOption.id, providerOption.name)
 					} finally {
-						modeLike.completeProviderAuthentication = completeAuthentication
+						if (modeLike.completeProviderAuthentication === trackCompletedAuthentication) {
+							modeLike.completeProviderAuthentication = completeAuthentication
+						}
 					}
 
 					// After upstream login returns, refresh the registry so the models
 					// from models.json become available without requiring a manual /reload.
 					const registry = modeLike.session?.modelRuntime
 					if (registry && typeof registry.refresh === "function") {
+						let refreshFailed = false
+						let refreshResult: Awaited<ReturnType<ModelRuntime["refresh"]>> | undefined
 						try {
-							await registry.refresh()
+							refreshResult = await registry.refresh()
 						} catch {
-							// Silent — the next manual /reload or restart will pick up the models.
+							refreshFailed = true
 						}
 						const providerModels = asLoginRegistry(registry)
 							.getAvailable()
 							.filter((model) => model.provider === providerOption.id)
+						refreshFailed ||= Boolean(refreshResult?.aborted || (refreshResult?.errors.size ?? 0) > 0)
 						if (loginCompleted && providerModels.length === 0) {
-							addLoginFeedback(im, formatSubscriptionNoModelsMessage(providerOption.name))
+							addLoginFeedback(
+								im,
+								refreshFailed
+									? formatSubscriptionCatalogRefreshMessage(providerOption.name)
+									: formatSubscriptionNoModelsMessage(providerOption.name),
+							)
 						}
 					}
 				} catch (error) {
 					im.showError(`Subscription login failed: ${error instanceof Error ? error.message : String(error)}`)
+				} finally {
+					activeSubscriptionLogins.delete(im)
 				}
 			},
 			() => {

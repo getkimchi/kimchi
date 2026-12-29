@@ -5419,6 +5419,29 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 		expect(messageChunks(updates).filter((chunk) => chunk.text.includes("does not accept image input"))).toHaveLength(0)
 	})
 
+	it("runs Kimchi credential preparation for a Codex prompt", async () => {
+		const {
+			agent: localAgent,
+			fake: localFake,
+			sessionId: sid,
+		} = await startRecordingSession({
+			provider: "kimchi-dev/openai-codex",
+			id: "gpt-test",
+			input: ["text"],
+		})
+		vi.mocked(prepareActivePromptKimchiCredential).mockResolvedValueOnce("ready")
+
+		await localAgent.prompt({ sessionId: sid, prompt: [{ type: "text", text: "hello" }] })
+
+		expect(prepareActivePromptKimchiCredential).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.any(Function),
+			"kimchi-dev/openai-codex",
+			localFake.modelRuntime,
+			expect.anything(),
+		)
+	})
+
 	it("stops a Kimi prompt on credential-sync failure without requesting sign-in", async () => {
 		const {
 			agent: localAgent,

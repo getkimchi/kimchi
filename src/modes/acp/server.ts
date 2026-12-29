@@ -177,7 +177,7 @@ import { getPerfLane, type LoadEndSource } from "../../extensions/telemetry/perf
 import type { StartMark } from "../../extensions/telemetry/perf/marks.js"
 import { modelSupportsImages } from "../../extensions/vision-support.js"
 import { configureHttpIdleTimeout } from "../../http/proxy.js"
-import { isKimchiProvider, KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
+import { isKimchiGatewayBlock, isKimchiProvider, KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
 import { classifyLLMGatewayError, parseRateLimitRetryAt } from "../../llm-gateway-error.js"
 import { collectDeprecationMarkers } from "../../model-deprecation.js"
 import {
@@ -2228,7 +2228,7 @@ export class KimchiAcpAgent {
 			entry.turn !== undefined && !entry.turn.cancelled && !this.credentialLifecycle.isStale(entry)
 		let preparationMutatedCredentials = false
 		const preparation =
-			activeProviderId !== undefined && !isKimchiProvider(activeProviderId)
+			activeProviderId !== undefined && !isKimchiGatewayBlock(activeProviderId)
 				? "ready"
 				: await this.withAuthGate(async () => {
 						if (!preparationStillValid()) return "preparation_aborted"

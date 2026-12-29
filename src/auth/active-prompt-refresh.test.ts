@@ -10,6 +10,7 @@ import {
 	markCredentialStale,
 	resetCredentialStalenessForTests,
 } from "../credential-staleness.js"
+import { withGatewayOptions } from "../extensions/login/codex-gateway.js"
 import { installKimchiOAuth } from "../extensions/login/flow.js"
 import { fakeOAuthDeps } from "../modes/acp/ext-methods/oauth-test-utils.js"
 import { syncOAuthCredentialToKimchiProviders } from "../pi-auth.js"
@@ -655,6 +656,29 @@ describe("active prompt Kimchi credential preparation", () => {
 		expect(syncOAuthCredentialToKimchiProviders).not.toHaveBeenCalled()
 		expect(readStore()["kimchi-dev"]).toEqual(canonical)
 		expect(readStore()["kimchi-dev/openai"]).toEqual(activeCredential)
+	})
+
+	it("renews the canonical SSO bearer before a Codex gateway request without creating a Codex credential", async () => {
+		vi.stubEnv("KIMCHI_CODING_AGENT_DIR", agentDir)
+		vi.stubEnv("KIMCHI_API_KEY", undefined)
+		vi.stubEnv("KIMCHI_BASE_URL", "https://gw.example")
+		writeOAuthCredential(Date.now() - 1)
+		const oauth = rotatingOAuthDeps()
+
+		await expect(
+			prepareActivePromptKimchiCredential(paths, oauth.installOAuth, "kimchi-dev/openai-codex"),
+		).resolves.toBe("ready")
+		const options = withGatewayOptions(
+			{ baseUrl: "https://gw.example/openai/v1" },
+			{ headers: { Authorization: "Bearer separate-chatgpt-token" } },
+		)
+
+		expect(oauth.refreshCalls).toHaveLength(1)
+		expect(options?.headers).toMatchObject({
+			Authorization: "Bearer separate-chatgpt-token",
+			"X-Kimchi-Authorization": "Bearer replacement-access",
+		})
+		expect(readStore()["kimchi-dev/openai-codex"]).toBeUndefined()
 	})
 
 	it("does not refresh Kimchi credentials for an unrelated active provider", async () => {

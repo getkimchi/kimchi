@@ -13,18 +13,80 @@
 
 import {
 	AssistantMessageComponent,
+	InteractiveMode,
 	initTheme,
 	ToolExecutionComponent,
 	UserMessageComponent,
 } from "@earendil-works/pi-coding-agent"
 import { Container } from "@earendil-works/pi-tui"
-import { beforeAll, describe, expect, it } from "vitest"
+import { beforeAll, describe, expect, it, vi } from "vitest"
 
 // ToolExecutionComponent and UserMessageComponent constructors access the theme
 // singleton at construction time. Initialise it once with the default theme so
 // tests can instantiate these classes without a "Theme not initialized" error.
 beforeAll(() => {
 	initTheme("default")
+})
+
+// ---------------------------------------------------------------------------
+// InteractiveMode private login boundary — depended on by:
+//   src/login-command-patch.ts
+// ---------------------------------------------------------------------------
+
+describe("InteractiveMode subscription login compatibility", () => {
+	const showLoginDialog = (InteractiveMode.prototype as any).showLoginDialog
+
+	function makeLoginHost(login: () => Promise<void>) {
+		const host = {
+			session: { model: { id: "previous-model" } },
+			ui: { setFocus: vi.fn(), requestRender: vi.fn() },
+			editorContainer: { clear: vi.fn(), addChild: vi.fn() },
+			editor: {},
+			loginProvider: vi.fn(login),
+			completeProviderAuthentication: vi.fn().mockResolvedValue(undefined),
+			showError: vi.fn(),
+		}
+		return host
+	}
+
+	it("exposes the private dialog and completion methods used by the Kimchi patch", () => {
+		expect(typeof showLoginDialog).toBe("function")
+		expect(typeof (InteractiveMode.prototype as any).completeProviderAuthentication).toBe("function")
+	})
+
+	it("completes authentication only after the real dialog's login succeeds", async () => {
+		const host = makeLoginHost(async () => {})
+
+		await expect(showLoginDialog.call(host, "kimchi-dev/openai-codex", "OpenAI Codex")).resolves.toBeUndefined()
+
+		expect(host.completeProviderAuthentication).toHaveBeenCalledWith(
+			"kimchi-dev/openai-codex",
+			"OpenAI Codex",
+			"oauth",
+			host.session.model,
+		)
+		expect(host.showError).not.toHaveBeenCalled()
+	})
+
+	it("resolves a cancelled real dialog without completing authentication", async () => {
+		const host = makeLoginHost(async () => Promise.reject(new Error("Login cancelled")))
+		const onBack = vi.fn()
+
+		await expect(showLoginDialog.call(host, "kimchi-dev/openai-codex", "OpenAI Codex", onBack)).resolves.toBeUndefined()
+
+		expect(host.completeProviderAuthentication).not.toHaveBeenCalled()
+		expect(onBack).toHaveBeenCalledOnce()
+		expect(host.showError).not.toHaveBeenCalled()
+	})
+
+	it("resolves a failed real dialog without completing authentication and reports the error", async () => {
+		const host = makeLoginHost(async () => Promise.reject(new Error("access denied")))
+
+		await expect(showLoginDialog.call(host, "kimchi-dev/openai-codex", "OpenAI Codex")).resolves.toBeUndefined()
+
+		expect(host.completeProviderAuthentication).not.toHaveBeenCalled()
+		expect(host.showError).toHaveBeenCalledWith("Failed to login to OpenAI Codex: access denied")
+	})
 })
 
 // ---------------------------------------------------------------------------

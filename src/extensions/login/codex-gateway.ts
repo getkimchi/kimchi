@@ -23,8 +23,8 @@ export const KIMCHI_ORGANIZATION_HEADER = "X-Kimchi-Organization-Id"
 /**
  * True whenever the session has a usable Kimchi gateway credential — an API
  * key or an SSO/OAuth login. The model feed is not consulted: whether chatgpt
- * rows arrived must not decide if the option is offered, or SSO sessions (which
- * never receive those rows) see an empty subscription list.
+ * rows arrived must not decide if the option is offered. Accounts without
+ * usable subscription models receive guidance after login instead.
  * Gates the "OpenAI Codex" entry under "Use a subscription".
  */
 export function isCodexGatewayAvailable(): boolean {
