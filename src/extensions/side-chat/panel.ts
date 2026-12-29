@@ -186,7 +186,7 @@ export class SideChatPanel {
 			for (const message of followUp) {
 				this.pendingMessages.addChild(new TruncatedText(this.theme.fg("dim", `Follow-up: ${message}`), 1, 0))
 			}
-			// Match main's capitalized key display using the public runtime helper.
+			// Pi does not export keyDisplayText, so capitalise keyText the way main does.
 			const dequeueKey = keyText("app.message.dequeue").replace(/(^|[+/])[a-z]/g, (part) => part.toUpperCase())
 			const hint = `↳ ${dequeueKey} to edit all queued messages`
 			this.pendingMessages.addChild(new TruncatedText(this.theme.fg("dim", hint), 1, 0))
