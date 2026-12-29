@@ -1,6 +1,4 @@
-import type { Theme } from "@earendil-works/pi-coding-agent"
 import { Container, visibleWidth } from "@earendil-works/pi-tui"
-import { formatDuration } from "../extensions/format.js"
 import { truncateLineToWidth } from "../truncate-lines.js"
 
 const MIN_GAP = 2
@@ -117,46 +115,6 @@ export class ToolBlockView extends Container {
 		}
 		return lines
 	}
-}
-
-interface ToolHeaderState {
-	executionStartedAt?: number
-}
-
-export function buildToolCallHeader(
-	view: ToolBlockView,
-	toolName: string,
-	argsStr: string,
-	theme: Theme,
-	ctx: { executionStarted: boolean; isPartial: boolean; isError: boolean; state: ToolHeaderState },
-): void {
-	const state = ctx.state
-	if (ctx.executionStarted && !state.executionStartedAt) {
-		state.executionStartedAt = Date.now()
-	}
-
-	let icon: string
-	if (ctx.isError) {
-		icon = theme.fg("error", "✗")
-	} else if (!ctx.isPartial) {
-		icon = theme.fg("success", "✓")
-	} else {
-		icon = theme.fg("accent", "⟳")
-	}
-
-	const name = theme.fg("success", theme.bold(toolName))
-	const args = theme.fg("dim", argsStr)
-	const left = `${icon} ${name}  ${args}`
-
-	let right = ""
-	if (!ctx.isPartial && state.executionStartedAt) {
-		right = theme.fg("dim", formatDuration(Date.now() - state.executionStartedAt))
-	}
-
-	view.setHeader(left, right)
-	view.hideDivider()
-	view.setBottomRow("", "")
-	view.setExtra([])
 }
 
 export function getTextContent(result: { content: Array<{ type: string; text?: string }> }): string {
