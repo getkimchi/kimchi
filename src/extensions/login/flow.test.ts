@@ -1,11 +1,14 @@
-import { initTheme, LoginDialogComponent } from "@earendil-works/pi-coding-agent"
+import { initTheme, LoginDialogComponent, type ModelRegistry } from "@earendil-works/pi-coding-agent"
 import type { TUI } from "@earendil-works/pi-tui"
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { REGIONS } from "../../regions.js"
+import { createContext } from "../__mocks__/context.js"
 import { setExperimentalFeaturesEnabled } from "../experimental.js"
 import {
 	createRegionSelector,
+	formatSubscriptionCatalogRefreshMessage,
+	formatSubscriptionNoModelsMessage,
 	KIMCHI_ACCOUNT_LABEL,
 	KIMCHI_API_KEY_LABEL,
 	KIMCHI_SSO_LABEL,
@@ -14,6 +17,7 @@ import {
 	regionChoiceRequired,
 	SUBSCRIPTION_LABEL,
 	SwappableAuthComponent,
+	showSubscriptionLoginWithExtensionUI,
 } from "./flow.js"
 
 beforeAll(() => {
@@ -23,6 +27,57 @@ beforeAll(() => {
 function createTui(): TUI {
 	return { requestRender: vi.fn() } as unknown as TUI
 }
+
+describe("subscription login feedback", () => {
+	it("gives account-specific next steps instead of pointing to an empty /model picker", () => {
+		const message = formatSubscriptionNoModelsMessage("OpenAI Codex")
+		expect(message).toContain("no models are available for your account")
+		expect(message).toContain("Check your subscription or contact your Kimchi administrator")
+		expect(message).not.toContain("Use /model")
+	})
+
+	it("gives retry guidance when the catalog cannot be refreshed", () => {
+		expect(formatSubscriptionCatalogRefreshMessage("OpenAI Codex")).toBe(
+			"OpenAI Codex login completed, but its model catalog could not be refreshed. Retry or run /reload.",
+		)
+	})
+
+	it.each([
+		{ outcome: "empty feed", refresh: async () => ({ aborted: false, errors: new Map() }), retryGuidance: false },
+		{
+			outcome: "failed refresh",
+			refresh: async () => ({ aborted: false, errors: new Map([["test-subscription", new Error("offline")]]) }),
+			retryGuidance: true,
+		},
+	])("distinguishes a $outcome in the extension-UI login path", async ({ refresh, retryGuidance }) => {
+		const ctx = createContext()
+		ctx.modelRegistry = {
+			authStorage: {
+				getOAuthProviders: () => [{ id: "test-subscription", name: "Test Subscription" }],
+				login: vi.fn().mockResolvedValue({ type: "oauth" }),
+			},
+			refresh: vi.fn(refresh),
+			getAvailable: vi.fn().mockReturnValue([]),
+		} as unknown as ModelRegistry
+		const custom = ctx.ui.custom as unknown as ReturnType<typeof vi.fn>
+		let dialogCount = 0
+		custom.mockImplementation(
+			(factory: (...args: never[]) => { handleInput(data: string): void }) =>
+				new Promise((resolve) => {
+					const dialog = factory(...([createTui(), ctx.ui.theme, {}, resolve] as never[]))
+					if (dialogCount++ === 0) dialog.handleInput("\n")
+				}),
+		)
+
+		const result = await showSubscriptionLoginWithExtensionUI(ctx)
+		expect(result, JSON.stringify(vi.mocked(ctx.ui.notify).mock.calls)).toBe(true)
+
+		const expected = retryGuidance
+			? "Test Subscription login completed, but its model catalog could not be refreshed. Retry or run /reload."
+			: "Test Subscription login completed, but no models are available for your account. Check your subscription or contact your Kimchi administrator."
+		expect(ctx.ui.notify).toHaveBeenCalledWith(expected, "warning")
+	})
+})
 
 describe("createRegionSelector", () => {
 	// EU is gated behind --enable-experimental-features; these tests cover the

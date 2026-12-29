@@ -3,7 +3,7 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent"
 import { readStoredCredential } from "@earendil-works/pi-coding-agent"
 import { effectiveStoredOAuthExpiryMs, isInvalidGrantError } from "../cli-auth/oauth.js"
 import { clearRefreshedCredentialStale, isCredentialKeyRejected } from "../credential-staleness.js"
-import { isKimchiProvider, KIMCHI_PROVIDER_ID } from "../kimchi-provider.js"
+import { CODEX_PROVIDER_ID, isKimchiProvider, KIMCHI_PROVIDER_ID } from "../kimchi-provider.js"
 import { syncOAuthCredentialToKimchiProviders } from "../pi-auth.js"
 import {
 	CredentialCommitRefusedError,
@@ -95,7 +95,14 @@ export async function prepareActivePromptKimchiCredential(
 		reportedDurableMutation = true
 		hooks.onDurableCredentialMutation?.()
 	}
-	if (activeProviderId !== undefined && !isKimchiProvider(activeProviderId)) return "ready"
+	// Codex keeps ChatGPT's provider credential separate, but its additional
+	// gateway bearer is the canonical Kimchi OAuth credential. Refresh only
+	// canonical state for these prompts: never fan Kimchi auth into the Codex
+	// provider entry, where stock Codex OAuth expects ChatGPT credentials.
+	const codexUsesCanonicalCredential = activeProviderId === CODEX_PROVIDER_ID
+	if (activeProviderId !== undefined && !isKimchiProvider(activeProviderId) && !codexUsesCanonicalCredential)
+		return "ready"
+	if (codexUsesCanonicalCredential) activeProviderId = KIMCHI_PROVIDER_ID
 	try {
 		const storedCredential = readStoredCredential(KIMCHI_PROVIDER_ID, paths.authPath)
 		if (storedCredential?.type !== "oauth") return "ready"

@@ -132,6 +132,25 @@ describe("loginExtension", () => {
 		expect(provider.getModels()).toEqual([])
 	})
 
+	it("runs Kimchi credential preparation for a Codex TUI prompt", async () => {
+		loadConfigMock.mockReturnValue({ apiKey: "", customLlmEndpoint: undefined })
+		vi.mocked(prepareActivePromptKimchiCredential).mockResolvedValue("ready")
+		const { api, getHandler } = createExtensionApi()
+		loginExtension(api)
+		const ctx = createContext({
+			model: { provider: "kimchi-dev/openai-codex", id: "gpt-test", input: ["text"] },
+		})
+
+		await getHandler("input")({ source: "interactive" }, ctx)
+
+		expect(prepareActivePromptKimchiCredential).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.any(Function),
+			"kimchi-dev/openai-codex",
+			ctx.modelRegistry,
+		)
+	})
+
 	it("stops the prompt after transient canonical failure and requests a retry, not sign-in", async () => {
 		loadConfigMock.mockReturnValue({ apiKey: "", customLlmEndpoint: undefined })
 		vi.mocked(prepareActivePromptKimchiCredential).mockResolvedValue("oauth_refresh_failed")

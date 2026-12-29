@@ -119,7 +119,7 @@ function makeFakeModelRegistry() {
 			synchronizedApiKey ? { auth: { apiKey: synchronizedApiKey, headers: {} }, env: {} } : undefined,
 		),
 		logout: vi.fn().mockResolvedValue(undefined),
-		refresh: vi.fn(),
+		refresh: vi.fn().mockResolvedValue({ aborted: false, errors: new Map() }),
 		getModels: getAllMock,
 		getAvailableSnapshot: getAvailableMock,
 		getAll: getAllMock,
@@ -138,7 +138,8 @@ function makeFakeInteractiveMode(registry: ReturnType<typeof makeFakeModelRegist
 	const fakeIm: FakeIm = {
 		showError: vi.fn(),
 		showStatus: vi.fn(),
-		showLoginDialog: vi.fn().mockResolvedValue(undefined),
+		completeProviderAuthentication: vi.fn().mockResolvedValue(undefined),
+		showLoginDialog: vi.fn(),
 		showExtensionInput: vi.fn(),
 		getLoginProviderOptions: vi.fn().mockReturnValue([]),
 		getLogoutProviderOptions: vi.fn().mockResolvedValue([]),
@@ -163,6 +164,11 @@ function makeFakeInteractiveMode(registry: ReturnType<typeof makeFakeModelRegist
 			fakeIm.selectorFocus = result.focus
 		}),
 	}
+	// Upstream resolves the dialog after cancellation and failure too; only a
+	// successful login reaches completeProviderAuthentication.
+	fakeIm.showLoginDialog.mockImplementation(async (providerId: string, providerName: string) =>
+		fakeIm.completeProviderAuthentication(providerId, providerName, "oauth", fakeIm.session.model),
+	)
 	return fakeIm
 }
 
@@ -1120,6 +1126,148 @@ it("routes the subscription option to OpenAI Codex without showing internal Kimc
 
 	expect(fakeIm.getLoginProviderOptions).toHaveBeenCalledWith("oauth")
 	expect(fakeIm.showLoginDialog).toHaveBeenCalledWith("kimchi-dev/openai-codex", "OpenAI Codex")
+})
+
+it("shows actionable account feedback after Codex login when the feed has no models", async () => {
+	const registry = makeFakeModelRegistry()
+	const fakeIm = makeFakeInteractiveMode(registry)
+	fakeIm.getLoginProviderOptions.mockReturnValue([
+		{ id: "kimchi-dev/openai-codex", name: "OpenAI Codex", authType: "oauth" },
+	])
+
+	// biome-ignore lint/suspicious/noExplicitAny: not present in public type
+	const patched = (InteractiveMode.prototype as any).showOAuthSelector
+	await patched.call(fakeIm, "login")
+	await selectSubscriptionLoginOption(fakeIm)
+	fakeIm.selectorComponent.handleInput("\n")
+	await waitForMockCall(registry.refresh)
+	await flushAsyncLogin()
+
+	expect(getFeedbackMessages(fakeIm)).toContain(
+		"OpenAI Codex login completed, but no models are available for your account. Check your subscription or contact your Kimchi administrator.",
+	)
+})
+
+it.each([
+	{
+		outcome: "provider errors",
+		refresh: async () => ({ aborted: false, errors: new Map([["kimchi-dev/openai-codex", new Error("offline")]]) }),
+	},
+	{ outcome: "aborted", refresh: async () => ({ aborted: true, errors: new Map() }) },
+	{ outcome: "thrown", refresh: async () => Promise.reject(new Error("offline")) },
+])("reports a catalog refresh failure instead of an account restriction after $outcome refresh", async ({
+	refresh,
+}) => {
+	const registry = makeFakeModelRegistry()
+	registry.refresh.mockImplementation(refresh)
+	const fakeIm = makeFakeInteractiveMode(registry)
+	fakeIm.getLoginProviderOptions.mockReturnValue([
+		{ id: "kimchi-dev/openai-codex", name: "OpenAI Codex", authType: "oauth" },
+	])
+
+	// biome-ignore lint/suspicious/noExplicitAny: not present in public type
+	const patched = (InteractiveMode.prototype as any).showOAuthSelector
+	await patched.call(fakeIm, "login")
+	await selectSubscriptionLoginOption(fakeIm)
+	fakeIm.selectorComponent.handleInput("\n")
+	await waitForMockCall(registry.refresh)
+	await flushAsyncLogin()
+
+	expect(getFeedbackMessages(fakeIm)).toContain(
+		"OpenAI Codex login completed, but its model catalog could not be refreshed. Retry or run /reload.",
+	)
+	expect(getFeedbackMessages(fakeIm)).not.toContain(
+		"OpenAI Codex login completed, but no models are available for your account. Check your subscription or contact your Kimchi administrator.",
+	)
+})
+
+it("does not start a second subscription login or replace the original hook while one is active", async () => {
+	const registry = makeFakeModelRegistry()
+	const fakeIm = makeFakeInteractiveMode(registry)
+	fakeIm.getLoginProviderOptions.mockReturnValue([
+		{ id: "kimchi-dev/openai-codex", name: "OpenAI Codex", authType: "oauth" },
+	])
+	const originalCompletion = fakeIm.completeProviderAuthentication
+	let finishFirstLogin!: () => void
+	const firstLogin = new Promise<void>((resolve) => {
+		finishFirstLogin = resolve
+	})
+	fakeIm.showLoginDialog.mockReturnValue(firstLogin)
+
+	// biome-ignore lint/suspicious/noExplicitAny: not present in public type
+	const patched = (InteractiveMode.prototype as any).showOAuthSelector
+	await patched.call(fakeIm, "login")
+	await selectSubscriptionLoginOption(fakeIm)
+	fakeIm.selectorComponent.handleInput("\n")
+	await waitForMockCall(fakeIm.showLoginDialog)
+
+	await patched.call(fakeIm, "login")
+	await selectSubscriptionLoginOption(fakeIm)
+	fakeIm.selectorComponent.handleInput("\n")
+	await flushAsyncLogin()
+	expect(fakeIm.showLoginDialog).toHaveBeenCalledTimes(1)
+
+	finishFirstLogin()
+	await waitForMockCall(registry.refresh)
+	await flushAsyncLogin()
+	expect(fakeIm.completeProviderAuthentication).toBe(originalCompletion)
+	expect(getFeedbackMessages(fakeIm)).toEqual([])
+})
+
+it("does not complete Codex tracking when another provider finishes during its pending dialog", async () => {
+	const registry = makeFakeModelRegistry()
+	const fakeIm = makeFakeInteractiveMode(registry)
+	fakeIm.getLoginProviderOptions.mockReturnValue([
+		{ id: "kimchi-dev/openai-codex", name: "OpenAI Codex", authType: "oauth" },
+	])
+	let finishCodexLogin!: () => void
+	const codexLogin = new Promise<void>((resolve) => {
+		finishCodexLogin = resolve
+	})
+	fakeIm.showLoginDialog.mockReturnValue(codexLogin)
+
+	// biome-ignore lint/suspicious/noExplicitAny: not present in public type
+	const patched = (InteractiveMode.prototype as any).showOAuthSelector
+	await patched.call(fakeIm, "login")
+	await selectSubscriptionLoginOption(fakeIm)
+	fakeIm.selectorComponent.handleInput("\n")
+	await waitForMockCall(fakeIm.showLoginDialog)
+	await fakeIm.completeProviderAuthentication("anthropic", "Anthropic", "oauth", undefined)
+
+	finishCodexLogin()
+	await waitForMockCall(registry.refresh)
+	await flushAsyncLogin()
+	expect(getFeedbackMessages(fakeIm)).toEqual([])
+})
+
+it.each([
+	{ outcome: "cancelled", login: async () => undefined },
+	{
+		outcome: "failed",
+		login: async () => {
+			// Upstream reports the error internally and resolves without completing authentication.
+		},
+	},
+])("does not report a completed Codex login after a $outcome login", async ({ login }) => {
+	const registry = makeFakeModelRegistry()
+	const fakeIm = makeFakeInteractiveMode(registry)
+	fakeIm.showLoginDialog.mockImplementation(login)
+	fakeIm.getLoginProviderOptions.mockReturnValue([
+		{ id: "kimchi-dev/openai-codex", name: "OpenAI Codex", authType: "oauth" },
+	])
+
+	// biome-ignore lint/suspicious/noExplicitAny: not present in public type
+	const patched = (InteractiveMode.prototype as any).showOAuthSelector
+	await patched.call(fakeIm, "login")
+	await selectSubscriptionLoginOption(fakeIm)
+	fakeIm.selectorComponent.handleInput("\n")
+	await waitForMockCall(registry.refresh)
+	await flushAsyncLogin()
+
+	expect(fakeIm.completeProviderAuthentication).not.toHaveBeenCalled()
+	expect(getFeedbackMessages(fakeIm)).not.toContain(
+		"OpenAI Codex login completed, but no models are available for your account. Check your subscription or contact your Kimchi administrator.",
+	)
 })
 
 it("shows the empty-list status when no subscription provider is available", async () => {

@@ -11,14 +11,20 @@ import { codexRequestMetadata, resolveCodexSession } from "./codex-request-conte
 
 type CodexProvider = ReturnType<typeof openaiCodexProvider>
 
-/** Header carrying the Kimchi credential next to the ChatGPT login's Bearer token. */
+/** Header carrying a Kimchi API-key session's credential next to the ChatGPT Bearer token. */
 export const KIMCHI_KEY_HEADER = "X-API-Key"
+
+/** Dedicated SSO header: ChatGPT owns the request's Authorization header. */
+export const KIMCHI_AUTHORIZATION_HEADER = "X-Kimchi-Authorization"
+
+/** Organization routing header paired with the dedicated Codex SSO credential. */
+export const KIMCHI_ORGANIZATION_HEADER = "X-Kimchi-Organization-Id"
 
 /**
  * True whenever the session has a usable Kimchi gateway credential — an API
  * key or an SSO/OAuth login. The model feed is not consulted: whether chatgpt
- * rows arrived must not decide if the option is offered, or SSO sessions (which
- * never receive those rows) see an empty subscription list.
+ * rows arrived must not decide if the option is offered. Accounts without
+ * usable subscription models receive guidance after login instead.
  * Gates the "OpenAI Codex" entry under "Use a subscription".
  */
 export function isCodexGatewayAvailable(): boolean {
@@ -73,16 +79,25 @@ export function codexCorrelation(sessionId: string): {
 
 /**
  * Gateway options for a Codex request: SSE, the kimchi user agent and the
- * Kimchi key. Only for a model whose baseUrl is the configured gateway and an
- * API key session; anything else (e.g. an old Codex login pointing at
- * chatgpt.com) is left untouched so the Kimchi key never leaves the gateway.
+ * session's Kimchi credential. Only for a model whose baseUrl is exactly the
+ * configured gateway and a session with a credential; anything else (e.g. an
+ * old Codex login pointing at chatgpt.com) is left untouched so the credential
+ * never leaves the gateway. ChatGPT retains Authorization, so SSO uses its own
+ * authorization and organization headers.
  */
 export function withGatewayOptions<
 	T extends Pick<StreamOptions, "sessionId" | "cacheRetention" | "onPayload" | "headers"> | undefined,
 >(model: { baseUrl: string }, options: T) {
 	const config = loadConfig()
-	const { token, source } = resolveGatewayCredentials(config)
-	if (source !== "api-key" || model.baseUrl !== chatCompletionsApi(config.customLlmEndpoint)) return options
+	const { token, organizationId, source } = resolveGatewayCredentials(config)
+	if (source === "none" || model.baseUrl !== chatCompletionsApi(config.customLlmEndpoint)) return options
+	const credentialHeaders =
+		source === "api-key"
+			? { [KIMCHI_KEY_HEADER]: token }
+			: {
+					[KIMCHI_AUTHORIZATION_HEADER]: `Bearer ${token}`,
+					...(organizationId ? { [KIMCHI_ORGANIZATION_HEADER]: organizationId } : {}),
+				}
 	// pi's Codex client defaults User-Agent to "pi (...)"; the gateway attributes traffic by `kimchi/<version>`.
 	// pi drops the session id upstream when cacheRetention is "none", so no thread/window data is sent for it.
 	// A compaction request (pi sets "none" with a random id) still maps to the compacting session.
@@ -97,7 +112,7 @@ export function withGatewayOptions<
 			...options?.headers,
 			originator: CODEX_ORIGINATOR,
 			...correlation?.headers,
-			[KIMCHI_KEY_HEADER]: token,
+			...credentialHeaders,
 		},
 		...(correlation && {
 			onPayload: async (payload: unknown, m: Parameters<NonNullable<typeof callerOnPayload>>[1]) => ({
@@ -110,8 +125,8 @@ export function withGatewayOptions<
 
 /**
  * Wrap pi's stock Codex Responses client so gateway requests go over SSE and
- * carry the Kimchi key in `X-API-Key` next to the ChatGPT Bearer token pi adds
- * itself (see withGatewayOptions). The credential is resolved per request so a re-login or key
+ * carry the session's Kimchi credential next to the ChatGPT Bearer token pi
+ * adds itself (see withGatewayOptions). The credential is resolved per request so a re-login or key
  * change applies without a restart. Replaces the registry entry for the
  * `openai-codex-responses` api (only the Codex provider uses it).
  */
