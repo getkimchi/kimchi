@@ -55,7 +55,7 @@ async function startCrashFixture(options: {
 	homeDir: string
 	workDir: string
 	sinkPath: string
-	mode: "throw" | "rejection"
+	mode: "throw" | "rejection" | "broken-pipe-rejection"
 	policy: "USER_CHOICE" | "FORCE_OFF"
 	sender?: "off"
 }): Promise<AcpFixture> {
@@ -211,6 +211,32 @@ describe("ACP integration — crash reporting", () => {
 		})
 		expect(readFileSync(sinkPath, "utf8")).not.toContain(CRASH_SEED)
 		await expect.poll(() => pendingReports(homeDir), { timeout: 10_000 }).toHaveLength(0)
+		const runCountsDir = join(homeDir, ".config", "kimchi", "harness", "report-runs")
+		const runCountFiles = readdirSync(runCountsDir)
+		expect(runCountFiles).toHaveLength(1)
+		expect(JSON.parse(readFileSync(join(runCountsDir, runCountFiles[0]), "utf8"))).toMatchObject({
+			outcome: "crashed",
+		})
+	})
+
+	it("persists a rejected broken-pipe crash in ACP", async () => {
+		const homeDir = temporaryDirectory()
+		const workDir = temporaryDirectory()
+		const current = await startCrashFixture({
+			artifactName: "crash-reporting-broken-pipe-rejection",
+			homeDir,
+			workDir,
+			sinkPath: join(temporaryDirectory(), "reports.ndjson"),
+			mode: "broken-pipe-rejection",
+			policy: "USER_CHOICE",
+			sender: "off",
+		})
+		await newSession(current, workDir)
+
+		expect(await current.waitForExit()).toEqual({ exitCode: 1, signal: null })
+		const pending = pendingReports(homeDir)
+		expect(pending).toHaveLength(1)
+		expect(pending[0].report).toMatchObject({ site: "crash", reason: "unhandled_rejection" })
 		const runCountsDir = join(homeDir, ".config", "kimchi", "harness", "report-runs")
 		const runCountFiles = readdirSync(runCountsDir)
 		expect(runCountFiles).toHaveLength(1)
