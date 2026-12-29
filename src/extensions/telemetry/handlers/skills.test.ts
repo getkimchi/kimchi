@@ -18,27 +18,28 @@ function makeConfig(): TelemetryConfig {
 
 const COUNTS = { bundled: 9, harness: 2, external: 9 }
 
+let originalFetch: typeof globalThis.fetch
+
+beforeEach(() => {
+	originalFetch = globalThis.fetch
+	globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200 })
+})
+
+afterEach(() => {
+	globalThis.fetch = originalFetch
+})
+
+async function recorded(tm: TelemetryContext, eventName?: string) {
+	tm.flushLogBuffer()
+	await vi.waitFor(() => expect(globalThis.fetch).toHaveBeenCalled())
+	const records = logEvents(globalThis.fetch as ReturnType<typeof vi.fn>)
+	return eventName === undefined ? records : records.filter((e) => e.eventName === eventName)
+}
+
 describe("skills telemetry handler", () => {
-	let originalFetch: typeof globalThis.fetch
-
-	beforeEach(() => {
-		originalFetch = globalThis.fetch
-		globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200 })
-	})
-
-	afterEach(() => {
-		globalThis.fetch = originalFetch
-	})
-
-	async function recorded(tm: TelemetryContext, eventName: string) {
-		tm.flushLogBuffer()
-		await vi.waitFor(() => expect(globalThis.fetch).toHaveBeenCalled())
-		return logEvents(globalThis.fetch as ReturnType<typeof vi.fn>).filter((e) => e.eventName === eventName)
-	}
-
 	it("emits skills.session_state with the per-source counts, their total and the catalog size", async () => {
 		const tm = new TelemetryContext(makeConfig())
-		handleSkillsTelemetry(tm, { event: "session_state", counts: COUNTS, catalogChars: 4210 })
+		handleSkillsTelemetry(tm, { event: "session_state", counts: COUNTS, catalogChars: 4210, issueTotal: 3 })
 
 		const [record] = await recorded(tm, SKILLS_TELEMETRY_RECORDS.SESSION_STATE)
 		expect(record?.attrs).toMatchObject({
@@ -47,6 +48,7 @@ describe("skills telemetry handler", () => {
 			"skills.count_harness": "2",
 			"skills.count_external": "9",
 			"skills.catalog_chars": "4210",
+			"skills.issue_total": "3",
 			turn_index: "1", // no turn has started: the one about to start
 		})
 		expect(Object.keys(record?.attrs ?? {}).filter((key) => key.startsWith("skills."))).toEqual([
@@ -55,15 +57,8 @@ describe("skills telemetry handler", () => {
 			"skills.count_harness",
 			"skills.count_external",
 			"skills.catalog_chars",
+			"skills.issue_total",
 		])
-	})
-
-	it("adds skills.issue_total when the session's issues are known", async () => {
-		const tm = new TelemetryContext(makeConfig())
-		handleSkillsTelemetry(tm, { event: "session_state", counts: COUNTS, catalogChars: 10, issueTotal: 3 })
-
-		const [record] = await recorded(tm, SKILLS_TELEMETRY_RECORDS.SESSION_STATE)
-		expect(record?.attrs["skills.issue_total"]).toBe("3")
 	})
 
 	it("leaves skills.issue_total out when the session's issues are unknown", async () => {
@@ -88,7 +83,14 @@ describe("skills telemetry handler", () => {
 
 	it("emits skill.loaded with the name of a bundled skill on the allowlist", async () => {
 		const tm = new TelemetryContext(makeConfig())
-		handleSkillsTelemetry(tm, { event: "loaded", trigger: "autoload", name: "pdf", success: true, source: "bundled" })
+		handleSkillsTelemetry(tm, {
+			event: "loaded",
+			trigger: "autoload",
+			name: "pdf",
+			success: true,
+			source: "bundled",
+			entryPath: "/home/someone/secret/SKILL.md",
+		})
 
 		const [record] = await recorded(tm, SKILLS_TELEMETRY_RECORDS.LOADED)
 		expect(record?.attrs).toMatchObject({
@@ -97,62 +99,6 @@ describe("skills telemetry handler", () => {
 			"skill.name": "pdf",
 			"skill.success": "true",
 		})
-	})
-
-	it("never sends the name of a skill from another source, even one that reuses a bundled name", async () => {
-		const tm = new TelemetryContext(makeConfig())
-		handleSkillsTelemetry(tm, { event: "loaded", trigger: "model", name: "pdf", success: true, source: "external" })
-		handleSkillsTelemetry(tm, {
-			event: "loaded",
-			trigger: "user",
-			name: "acme_testing_ci",
-			success: true,
-			source: "harness",
-		})
-
-		const records = await recorded(tm, SKILLS_TELEMETRY_RECORDS.LOADED)
-		expect(records).toHaveLength(2)
-		for (const record of records) expect(record.attrs["skill.name"]).toBeUndefined()
-		expect(records.map((r) => r.attrs["skill.source"])).toEqual(["external", "harness"])
-	})
-
-	it("sends no name for a bundled-source skill that is not on the allowlist", async () => {
-		const tm = new TelemetryContext(makeConfig())
-		handleSkillsTelemetry(tm, {
-			event: "loaded",
-			trigger: "model",
-			name: "internal-tool",
-			success: true,
-			source: "bundled",
-		})
-
-		const [record] = await recorded(tm, SKILLS_TELEMETRY_RECORDS.LOADED)
-		expect(record?.attrs["skill.name"]).toBeUndefined()
-		expect(record?.attrs["skill.source"]).toBe("bundled")
-	})
-
-	it("reports a failed load without a source or name", async () => {
-		const tm = new TelemetryContext(makeConfig())
-		handleSkillsTelemetry(tm, { event: "loaded", trigger: "model", name: "pdf", success: false, source: "bundled" })
-
-		const [record] = await recorded(tm, SKILLS_TELEMETRY_RECORDS.LOADED)
-		expect(record?.attrs["skill.success"]).toBe("false")
-		expect(record?.attrs["skill.source"]).toBeUndefined()
-		expect(record?.attrs["skill.name"]).toBeUndefined()
-	})
-
-	it("copies only contract fields: extra payload properties never reach the wire", async () => {
-		const tm = new TelemetryContext(makeConfig())
-		handleSkillsTelemetry(tm, {
-			event: "loaded",
-			trigger: "model",
-			name: "pdf",
-			success: true,
-			source: "bundled",
-			entryPath: "/home/someone/secret/SKILL.md",
-		})
-
-		const [record] = await recorded(tm, SKILLS_TELEMETRY_RECORDS.LOADED)
 		expect(Object.values(record?.attrs ?? {})).not.toContain("/home/someone/secret/SKILL.md")
 		expect(Object.keys(record?.attrs ?? {}).filter((key) => key.startsWith("skill."))).toEqual([
 			"skill.trigger",
@@ -161,26 +107,44 @@ describe("skills telemetry handler", () => {
 			"skill.success",
 		])
 	})
+
+	it.each([
+		[
+			"another source, even one that reuses a bundled name",
+			{ event: "loaded", trigger: "model", name: "pdf", success: true, source: "external" },
+			"external",
+			"true",
+		],
+		[
+			"another source with a private name",
+			{ event: "loaded", trigger: "user", name: "acme_testing_ci", success: true, source: "harness" },
+			"harness",
+			"true",
+		],
+		[
+			"a bundled-source skill that is not on the allowlist",
+			{ event: "loaded", trigger: "model", name: "internal-tool", success: true, source: "bundled" },
+			"bundled",
+			"true",
+		],
+		[
+			"a failed load",
+			{ event: "loaded", trigger: "model", name: "pdf", success: false, source: "bundled" },
+			undefined,
+			"false",
+		],
+	])("sends skill.name only for an allowlisted bundled skill that loaded: %s", async (_label, payload, expectedSource, expectedSuccess) => {
+		const tm = new TelemetryContext(makeConfig())
+		handleSkillsTelemetry(tm, payload)
+
+		const [record] = await recorded(tm, SKILLS_TELEMETRY_RECORDS.LOADED)
+		expect(record?.attrs["skill.name"]).toBeUndefined()
+		expect(record?.attrs["skill.source"]).toBe(expectedSource)
+		expect(record?.attrs["skill.success"]).toBe(expectedSuccess)
+	})
 })
 
 describe("skills telemetry handler: turn index", () => {
-	let originalFetch: typeof globalThis.fetch
-
-	beforeEach(() => {
-		originalFetch = globalThis.fetch
-		globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200 })
-	})
-
-	afterEach(() => {
-		globalThis.fetch = originalFetch
-	})
-
-	async function turnIndexes(tm: TelemetryContext): Promise<string[]> {
-		tm.flushLogBuffer()
-		await vi.waitFor(() => expect(globalThis.fetch).toHaveBeenCalled())
-		return logEvents(globalThis.fetch as ReturnType<typeof vi.fn>).map((e) => e.attrs.turn_index ?? "")
-	}
-
 	const sessionState = { event: "session_state", counts: COUNTS, catalogChars: 1 }
 	const userLoad = { event: "loaded", trigger: "user", name: "pdf", success: true, source: "bundled" }
 	const modelLoad = { event: "loaded", trigger: "model", name: "pdf", success: true, source: "bundled" }
@@ -199,7 +163,7 @@ describe("skills telemetry handler: turn index", () => {
 		tm.stampUserMessageTurn() // user_message: turn 2
 		tm.advanceTurn() // turn 2
 
-		expect(await turnIndexes(tm)).toEqual(["1", "1", "1", "2"])
+		expect((await recorded(tm)).map((record) => record.attrs.turn_index ?? "")).toEqual(["1", "1", "1", "2"])
 	})
 
 	it("stamps a retried prompt's loads with its own turn after a prompt that never started one", async () => {
@@ -211,7 +175,7 @@ describe("skills telemetry handler: turn index", () => {
 		handleSkillsTelemetry(tm, sessionState) // skills-manager turn_start, before telemetry's
 		expect(tm.advanceTurn()).toBe(2)
 
-		expect(await turnIndexes(tm)).toEqual(["1", "2", "2"])
+		expect((await recorded(tm)).map((record) => record.attrs.turn_index ?? "")).toEqual(["1", "2", "2"])
 	})
 
 	it("stamps the running turn when telemetry advanced first", async () => {
@@ -219,7 +183,7 @@ describe("skills telemetry handler: turn index", () => {
 		tm.advanceTurn()
 		handleSkillsTelemetry(tm, sessionState)
 
-		expect(await turnIndexes(tm)).toEqual(["1"])
+		expect((await recorded(tm)).map((record) => record.attrs.turn_index ?? "")).toEqual(["1"])
 	})
 })
 

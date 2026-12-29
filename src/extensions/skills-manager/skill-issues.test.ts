@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it } from "vitest"
 import {
 	_resetSessionSkillIssues,
 	classifySkillDiagnostic,
-	countSkillIssues,
 	getSessionSkillIssues,
 	observeSessionSkillIssues,
 	recordSessionSkillIssues,
@@ -69,36 +68,27 @@ describe("classifySkillDiagnostic against pi's skill loader", () => {
 })
 
 describe("classifySkillDiagnostic", () => {
-	it("sorts every name rule into invalid_name", () => {
-		for (const message of [
-			"name exceeds 64 characters (70)",
-			"name contains invalid characters (must be lowercase a-z, 0-9, hyphens only)",
-			"name must not start or end with a hyphen",
-			"name must not contain consecutive hyphens",
-		]) {
-			expect(classifySkillDiagnostic({ type: "warning", message })).toBe("invalid_name")
-		}
-	})
-
-	it("matches the resource loader's capitalized path messages", () => {
-		expect(classifySkillDiagnostic({ type: "error", message: "Skill path does not exist" })).toBe("path_missing")
-	})
-
-	it("puts a message it does not know into other", () => {
-		expect(classifySkillDiagnostic({ type: "warning", message: "something new in pi" })).toBe("other")
-		expect(classifySkillDiagnostic({ type: "error", message: "boom" })).toBe("other")
-	})
-})
-
-describe("countSkillIssues", () => {
-	it("counts issues by kind and leaves out kinds with none", () => {
-		const diagnostics: ResourceDiagnostic[] = [
-			{ type: "collision", message: 'name "a" collision' },
-			{ type: "collision", message: 'name "b" collision' },
-			{ type: "warning", message: "description is required" },
-		]
-		expect(countSkillIssues(diagnostics)).toEqual({ duplicate_name: 2, missing_description: 1 })
-		expect(countSkillIssues([])).toEqual({})
+	it.each<[string, ResourceDiagnostic, SkillIssueKind]>([
+		["a long name", { type: "warning", message: "name exceeds 64 characters (70)" }, "invalid_name"],
+		[
+			"invalid name characters",
+			{
+				type: "warning",
+				message: "name contains invalid characters (must be lowercase a-z, 0-9, hyphens only)",
+			},
+			"invalid_name",
+		],
+		["boundary hyphens", { type: "warning", message: "name must not start or end with a hyphen" }, "invalid_name"],
+		["consecutive hyphens", { type: "warning", message: "name must not contain consecutive hyphens" }, "invalid_name"],
+		[
+			"the resource loader's capitalized path message",
+			{ type: "error", message: "Skill path does not exist" },
+			"path_missing",
+		],
+		["an unknown warning", { type: "warning", message: "something new in pi" }, "other"],
+		["an unknown error", { type: "error", message: "boom" }, "other"],
+	])("classifies %s", (_label, diagnostic, expected) => {
+		expect(classifySkillDiagnostic(diagnostic)).toBe(expected)
 	})
 })
 
@@ -108,9 +98,13 @@ describe("session skill issue store", () => {
 	})
 
 	it("keeps counts per session and replaces them on the next record", () => {
-		recordSessionSkillIssues("s1", [{ type: "warning", message: "description is required" }])
+		recordSessionSkillIssues("s1", [
+			{ type: "collision", message: 'name "a" collision' },
+			{ type: "collision", message: 'name "b" collision' },
+			{ type: "warning", message: "description is required" },
+		])
 		recordSessionSkillIssues("s2", [])
-		expect(getSessionSkillIssues("s1")).toEqual({ missing_description: 1 })
+		expect(getSessionSkillIssues("s1")).toEqual({ duplicate_name: 2, missing_description: 1 })
 		expect(getSessionSkillIssues("s2")).toEqual({})
 		expect(getSessionSkillIssues("unknown")).toBeUndefined()
 

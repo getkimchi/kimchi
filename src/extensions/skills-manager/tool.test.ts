@@ -43,7 +43,27 @@ describe("createSkillViewTool", () => {
 		expect(tracker.bumpUse).toHaveBeenCalledWith("pdf")
 	})
 
-	it("reports a model load with the skill file it read, and keeps that path out of the result", async () => {
+	it.each([
+		[
+			"successful",
+			"pdf",
+			{ success: true, content: "Body.", skill_dir: "/skills/pdf", entry_path: "/skills/pdf/SKILL.md" },
+			{ trigger: "model", name: "pdf", success: true, entryPath: "/skills/pdf/SKILL.md" },
+		],
+		[
+			"failed",
+			"nope",
+			{ success: false, error: "Skill 'nope' not found." },
+			{ trigger: "model", name: "nope", success: false },
+		],
+	])("reports a %s model load", async (_label, name, viewResult, expected) => {
+		const { manager, tracker, reportLoad } = makeViewMocks(viewResult)
+		const tool = createSkillViewTool(manager, tracker, reportLoad)
+		await tool.execute("call-1", { name })
+		expect(reportLoad).toHaveBeenCalledWith(expected)
+	})
+
+	it("keeps the skill entry path out of the result", async () => {
 		const { manager, tracker, reportLoad } = makeViewMocks({
 			success: true,
 			content: "Body.",
@@ -52,21 +72,8 @@ describe("createSkillViewTool", () => {
 		})
 		const tool = createSkillViewTool(manager, tracker, reportLoad)
 		const res = await tool.execute("call-1", { name: "pdf" })
-		expect(reportLoad).toHaveBeenCalledWith({
-			trigger: "model",
-			name: "pdf",
-			success: true,
-			entryPath: "/skills/pdf/SKILL.md",
-		})
 		expect(res.details).not.toHaveProperty("entry_path")
 		expect(res.content[0].text).not.toContain("/skills/pdf/SKILL.md")
-	})
-
-	it("reports a failed model load without a skill file", async () => {
-		const { manager, tracker, reportLoad } = makeViewMocks({ success: false, error: "Skill 'nope' not found." })
-		const tool = createSkillViewTool(manager, tracker, reportLoad)
-		await tool.execute("call-1", { name: "nope" })
-		expect(reportLoad).toHaveBeenCalledWith({ trigger: "model", name: "nope", success: false })
 	})
 
 	it("does not report a linked-file read as a load", async () => {

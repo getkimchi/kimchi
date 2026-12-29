@@ -602,24 +602,24 @@ describe("buildSystemPrompt", () => {
 			expect(result).not.toContain("oversized")
 		})
 
-		it("measures the skill catalog section, from its heading to the next section", () => {
-			const skills = [
-				createSkill({ name: "deploy", description: "Deploy the app to production" }),
-				createSkill({ name: "lint", description: "Lint the code" }),
-			]
+		it.each([
+			[
+				"the skill catalog section",
+				[
+					createSkill({ name: "deploy", description: "Deploy the app to production" }),
+					createSkill({ name: "lint", description: "Lint the code" }),
+				],
+				/- \*\*lint\*\* — Lint the code$/,
+			],
+			[
+				"a degraded catalog including its budget notes",
+				Array.from({ length: 200 }, (_, i) => createSkill({ name: `skill-${i}`, description: "x ".repeat(90).trim() })),
+				/name-only/,
+			],
+		])("measures %s, from its heading to the next section", (_label, skills, expectedContent) => {
 			const result = buildSystemPrompt({ tools, env: testEnv, skills, mode: "single" })
 			const section = result.slice(result.indexOf("## Skills"), result.indexOf("\n\n## Environment"))
-			expect(section).toMatch(/- \*\*lint\*\* — Lint the code$/)
-			expect(measureSkillsCatalog(result)).toBe(section.length)
-		})
-
-		it("measures a degraded catalog including its budget notes", () => {
-			const skills = Array.from({ length: 200 }, (_, i) =>
-				createSkill({ name: `skill-${i}`, description: "x ".repeat(90).trim() }),
-			)
-			const result = buildSystemPrompt({ tools, env: testEnv, skills, mode: "single" })
-			const section = result.slice(result.indexOf("## Skills"), result.indexOf("\n\n## Environment"))
-			expect(section).toContain("name-only")
+			expect(section).toMatch(expectedContent)
 			expect(measureSkillsCatalog(result)).toBe(section.length)
 		})
 
