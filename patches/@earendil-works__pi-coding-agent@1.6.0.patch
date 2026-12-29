@@ -293,6 +293,7 @@
 #     path, which still rendered via buildContextEntries() and so truncated
 #     pre-compaction history; it now prefers buildDisplayEntries() with the
 #     same capability probe. (Fixes memd1 after the 1.3 rebase.)
+
 diff --git a/dist/cli/args.js b/dist/cli/args.js
 index 24b0d72282fd2ad4da53cb5b757ee8bdf0529f82..260fcea7ba3634d2531092f972c9009c602948d1 100644
 --- a/dist/cli/args.js
@@ -1935,21 +1936,20 @@ index 8138770e92a25a2ccaa3655a2b23f272c567dcef..9c2324c29285af4fbc9fe5b8cdd2223a
              .lexer(markdown)
              .map((token) => {
 diff --git a/dist/modes/interactive/components/model-selector.js b/dist/modes/interactive/components/model-selector.js
-index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..303208a0d8d68d27151f3067ee9c69952db56165 100644
+index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..c2cc2c26af720dcf9561e549c4c493dc7c4ab865 100644
 --- a/dist/modes/interactive/components/model-selector.js
 +++ b/dist/modes/interactive/components/model-selector.js
-@@ -44,7 +44,9 @@ export class ModelSelectorComponent extends Container {
+@@ -44,7 +44,8 @@ export class ModelSelectorComponent extends Container {
      refreshAbortController = new AbortController();
      refreshTimeout;
      closed = false;
 -    constructor(tui, currentModel, modelRuntime, scopedModels, onSelect, onCancel, initialSearchInput, onSelectAsDefault, defaultModel) {
-+    listWindow = MAX_VISIBLE;
 +    availableRows;
 +    constructor(tui, currentModel, modelRuntime, scopedModels, onSelect, onCancel, initialSearchInput, onSelectAsDefault, defaultModel, availableRows) {
          super();
          this.tui = tui;
          this.currentModel = currentModel;
-@@ -55,6 +57,7 @@ export class ModelSelectorComponent extends Container {
+@@ -55,6 +56,7 @@ export class ModelSelectorComponent extends Container {
          this.onSelectCallback = onSelect;
          this.onSelectAsDefaultCallback = onSelectAsDefault;
          this.onCancelCallback = onCancel;
@@ -1957,7 +1957,7 @@ index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..303208a0d8d68d27151f3067ee9c6995
          // Add top border
          this.addChild(new DynamicBorder());
          this.addChild(new Spacer(1));
-@@ -89,7 +92,9 @@ export class ModelSelectorComponent extends Container {
+@@ -89,7 +91,9 @@ export class ModelSelectorComponent extends Container {
          this.addChild(new Spacer(1));
          // Hint
          if (this.onSelectAsDefaultCallback) {
@@ -1968,7 +1968,7 @@ index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..303208a0d8d68d27151f3067ee9c6995
          }
          // Add bottom border
          this.addChild(new DynamicBorder());
-@@ -230,10 +235,26 @@ export class ModelSelectorComponent extends Container {
+@@ -230,10 +234,26 @@ export class ModelSelectorComponent extends Container {
      }
      filterModels(query, preferredModel) {
          if (query) {
@@ -1996,9 +1996,12 @@ index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..303208a0d8d68d27151f3067ee9c6995
              if (this.isDefaultSearch(query)) {
                  const defaultItems = this.activeModels.filter((item) => this.isDefaultModel(item.model));
                  const defaultKeys = new Set(defaultItems.map((item) => `${item.provider}\0${item.id}`));
-@@ -263,31 +284,46 @@ export class ModelSelectorComponent extends Container {
+@@ -261,27 +281,39 @@ export class ModelSelectorComponent extends Container {
+             this.selectedIndex = query ? 0 : Math.min(this.selectedIndex, Math.max(0, this.filteredModels.length - 1));
+         this.updateList();
      }
-     updateList() {
+-    updateList() {
++    updateList(maxVisible = MAX_VISIBLE) {
          this.listContainer.clear();
 -        const startIndex = Math.max(0, Math.min(this.selectedIndex - Math.floor(MAX_VISIBLE / 2), this.filteredModels.length - MAX_VISIBLE));
 -        const endIndex = Math.min(startIndex + MAX_VISIBLE, this.filteredModels.length);
@@ -2019,7 +2022,6 @@ index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..303208a0d8d68d27151f3067ee9c6995
 -            const providerBadge = theme.fg("muted", `[${item.provider}]`);
 -            const line = `${cursor}${currentMarker}${modelText}${nameText} ${providerBadge}${defaultBadge}`;
 -            this.listContainer.addChild(new Text(line, 0, 0));
-+        const maxVisible = Math.max(1, this.listWindow);
 +        const startIndex = Math.max(0, Math.min(this.selectedIndex - Math.floor(maxVisible / 2), this.filteredModels.length - maxVisible));
 +        const endIndex = Math.min(startIndex + maxVisible, this.filteredModels.length);
 +        // Kimchi owns the shared /model and vision-switch table renderer.
@@ -2054,19 +2056,11 @@ index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..303208a0d8d68d27151f3067ee9c6995
          }
          // Add scroll indicator if needed
          if (startIndex > 0 || endIndex < this.filteredModels.length) {
-             const scrollInfo = theme.fg("muted", `  (${this.selectedIndex + 1}/${this.filteredModels.length})`);
-             this.listContainer.addChild(new Text(scrollInfo, 0, 0));
-         }
-+        const selected = this.filteredModels[this.selectedIndex];
-+        const description = selected ? rows[this.selectedIndex]?.description : undefined;
-         // Show error message or "no results" if empty
-         if (this.errorMessage) {
-             // Show error in red
-@@ -300,15 +336,31 @@ export class ModelSelectorComponent extends Container {
-             this.listContainer.addChild(new Text(theme.fg("muted", "  No matching models"), 0, 0));
+@@ -301,14 +333,29 @@ export class ModelSelectorComponent extends Container {
          }
          else {
--            const selected = this.filteredModels[this.selectedIndex];
+             const selected = this.filteredModels[this.selectedIndex];
++            const description = rows[this.selectedIndex].description;
              this.listContainer.addChild(new Spacer(1));
 -            this.listContainer.addChild(new Text(theme.fg("muted", `  Model Name: ${selected.model.name}`), 0, 0));
 +            this.listContainer.addChild(new Text(theme.fg("muted", `  Model Name:  ${selected.model.name}`), 0, 0));
@@ -2080,15 +2074,12 @@ index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..303208a0d8d68d27151f3067ee9c6995
          }
      }
 +    render(width) {
-+        this.listWindow = MAX_VISIBLE;
-+        this.updateList();
++        const rows = this.availableRows?.(width) || Infinity;
++        let visible = Math.min(MAX_VISIBLE, this.filteredModels.length);
++        this.updateList(visible);
 +        let lines = super.render(width);
-+        const rows = this.availableRows?.(width);
-+        if (!Number.isFinite(rows) || rows <= 0)
-+            return lines;
-+        while (lines.length > rows && Math.min(this.listWindow, this.filteredModels.length) > 1) {
-+            this.listWindow = Math.min(this.listWindow, this.filteredModels.length) - 1;
-+            this.updateList();
++        while (lines.length > rows && visible > 1) {
++            this.updateList(--visible);
 +            lines = super.render(width);
 +        }
 +        return lines;
