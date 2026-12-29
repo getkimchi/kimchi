@@ -75,7 +75,7 @@ function excludedValue(value: string, key: string, unquoted: boolean, colon = fa
 	if (reference || value.includes("(")) return true
 	if (TYPE_WORDS.has(value.toLowerCase())) return true
 	if (/(?:token|tokens)$/i.test(key) && NUMBER_RE.test(value)) return true
-	return unquoted && (TYPE_NAME_RE.test(value) || (colon && GENERAL_TYPE_NAME_RE.test(value)))
+	return unquoted && (TYPE_NAME_RE.test(value) || (colon && !/\d/.test(value) && GENERAL_TYPE_NAME_RE.test(value)))
 }
 
 function applyReplacements(text: string, replacements: Array<{ start: number; end: number }>): string {

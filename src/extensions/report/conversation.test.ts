@@ -317,6 +317,72 @@ describe("buildConversation — privacy and failure guarantees", () => {
 		expect(result.redactions).toBeGreaterThan(5)
 	})
 
+	it("removes capitalised secret-assignment values containing a digit through the whole pipeline", async () => {
+		const cases: ReadonlyArray<readonly [key: string, first: string, second: string]> = [
+			["password", "Summer", "2024"],
+			["api_key", "AKx9TqLm", "2Zp7QwEr"],
+			["db_password", "Winter", "2025x"],
+			["token", "Abcdef", "123456"],
+		]
+		const text = cases.map(([key, first, second]) => [key, ": ", first, second].join("")).join("\n")
+		const session = SessionManager.inMemory("/x")
+		session.appendMessage({ role: "user", content: [{ type: "text", text }], timestamp: 1 })
+		const result = await buildConversation(
+			{ sessionId: "s", cwd: "/x", entries: session.getBranch(), crashes: [] },
+			{ homeDir: "/Users/jsmith", userName: "jsmith", hostName: "jsmith-mbp" },
+		)
+		for (const [, first, second] of cases) expect(result.text).not.toContain(first + second)
+	})
+
+	it("removes a data URL that has a charset", async () => {
+		const session = SessionManager.inMemory("/x")
+		const payload = Buffer.from('{"version":3,"sources":[]}').toString("base64")
+		const text = ["//# sourceMappingURL=data:application/json", ";charset=utf-8", ";base64,", payload].join("")
+		session.appendMessage({ role: "user", content: [{ type: "text", text }], timestamp: 1 })
+		const result = await buildConversation(
+			{ sessionId: "s", cwd: "/x", entries: session.getBranch(), crashes: [] },
+			{ homeDir: "/Users/jsmith", userName: "jsmith", hostName: "jsmith-mbp" },
+		)
+		expect(result.text).toContain("[data removed]")
+	})
+
+	it("removes a data URL that has no parameters", async () => {
+		const session = SessionManager.inMemory("/x")
+		const payload = Buffer.from('{"version":3,"sources":[]}').toString("base64")
+		const text = ["//# sourceMappingURL=data:application/json", ";base64,", payload].join("")
+		session.appendMessage({ role: "user", content: [{ type: "text", text }], timestamp: 1 })
+		const result = await buildConversation(
+			{ sessionId: "s", cwd: "/x", entries: session.getBranch(), crashes: [] },
+			{ homeDir: "/Users/jsmith", userName: "jsmith", hostName: "jsmith-mbp" },
+		)
+		expect(result.text).toContain("[data removed]")
+	})
+
+	it("removes a data URL that has two parameters", async () => {
+		const session = SessionManager.inMemory("/x")
+		const payload = Buffer.from('{"version":3,"sources":[]}').toString("base64")
+		const text = ["//# sourceMappingURL=data:application/json", ";charset=utf-8;name=a.json", ";base64,", payload].join(
+			"",
+		)
+		session.appendMessage({ role: "user", content: [{ type: "text", text }], timestamp: 1 })
+		const result = await buildConversation(
+			{ sessionId: "s", cwd: "/x", entries: session.getBranch(), crashes: [] },
+			{ homeDir: "/Users/jsmith", userName: "jsmith", hostName: "jsmith-mbp" },
+		)
+		expect(result.text).toContain("[data removed]")
+	})
+
+	it("removes an image data URL that has a parameter", async () => {
+		const session = SessionManager.inMemory("/x")
+		const text = ["data:image/png", ";name=a.png", ";base64,", "A".repeat(60)].join("")
+		session.appendMessage({ role: "user", content: [{ type: "text", text }], timestamp: 1 })
+		const result = await buildConversation(
+			{ sessionId: "s", cwd: "/x", entries: session.getBranch(), crashes: [] },
+			{ homeDir: "/Users/jsmith", userName: "jsmith", hostName: "jsmith-mbp" },
+		)
+		expect(result.text).toContain("[image removed]")
+	})
+
 	it("redacts short secret assignments in values, headers, and argument keys", async () => {
 		const tokenKey = `ghp_${"a".repeat(36)}`
 		const redact = async <T>(value: T): Promise<T> => {

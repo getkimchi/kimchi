@@ -4,6 +4,12 @@ import { scrubKeyMaterial, scrubPrivateKeys, scrubSecretAssignments } from "./se
 
 const MARKER = "[REDACTED-SECRET_FIELD]"
 const PRIVATE_KEY_MARKER = "[REDACTED-PRIVATE_KEY]"
+const CAPITALISED_WITH_DIGIT: ReadonlyArray<readonly [key: string, first: string, second: string]> = [
+	["password", "Summer", "2024"],
+	["api_key", "AKx9TqLm", "2Zp7QwEr"],
+	["db_password", "Winter", "2025x"],
+	["token", "Abcdef", "123456"],
+]
 
 function privateKeyBodyLines(key: string): string[] {
 	return key
@@ -49,12 +55,21 @@ describe("scrubSecretAssignments", () => {
 			"token=uint64_t",
 			"token=Float32Array",
 			"token=BigUint64Array",
+			"count: Int64",
+			"items: Float32Array",
+			"name: String",
+			"user: UserRecord",
 			"token=getToken()",
 			"password=",
 			'password=""',
 			"function f(token: string, password: string) { return token }",
 		].join("\n")
 		expect(scrubSecretAssignments(unchanged)).toBe(unchanged)
+	})
+
+	it.each(CAPITALISED_WITH_DIGIT)("redacts %s followed by a capitalised value with a digit", (key, first, second) => {
+		const text = [key, ": ", first, second].join("")
+		expect(scrubSecretAssignments(text)).toBe([key, ": ", MARKER].join(""))
 	})
 
 	it("redacts a whole marker-prefixed value unless it contains only markers", () => {

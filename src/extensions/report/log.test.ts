@@ -180,6 +180,13 @@ describe("buildReportLog", () => {
 		expect(result?.redactions).toBeGreaterThan(0)
 	})
 
+	it("removes a data URL that has a charset", async () => {
+		const payload = Buffer.from('{"version":3,"sources":[]}').toString("base64")
+		const text = ["//# sourceMappingURL=data:application/json", ";charset=utf-8", ";base64,", payload].join("")
+		const result = await buildReportLog([text], baseDeps)
+		expect(result?.text).toContain("[data removed]")
+	})
+
 	it("fails a surviving final image check with the conversation reason", async () => {
 		await expect(buildReportLog(["prefix ;base64,abcdefghijklmnop suffix"], baseDeps)).rejects.toEqual(
 			expect.objectContaining({ name: "ConversationError", reason: "image" }),

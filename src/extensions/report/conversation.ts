@@ -24,8 +24,8 @@ const FINAL_IMAGE_DATA_URL_RE = /data:image\//i
 const REDACTION_MARKER_RE = /\[REDACTED-[^\]\r\n]+\]/g
 const SECRET_FIELD_MARKER = "[REDACTED-SECRET_FIELD]"
 const INVISIBLE_RE = /[\u200B-\u200D\u2060\uFEFF\u00AD\u{E0000}-\u{E007F}]/gu
-const IMAGE_DATA_URL_RE = /data:image\/[^;,\s]+;base64,(?:[A-Za-z0-9+/=]|\r|\n|\\+[rn])*/gi
-const OTHER_DATA_URL_RE = /data:(?!image\/)[^;,\s]*;base64,(?:[A-Za-z0-9+/=]|\r|\n|\\+[rn])*/gi
+const IMAGE_DATA_URL_RE = /data:image\/[^;,\s]+(?:;[^;,\s]*){0,5};base64,(?:[A-Za-z0-9+/=]|\r|\n|\\+[rn])*/gi
+const OTHER_DATA_URL_RE = /data:(?!image\/)[^;,\s]*(?:;[^;,\s]*){0,5};base64,(?:[A-Za-z0-9+/=]|\r|\n|\\+[rn])*/gi
 
 type RecordValue = Record<string, unknown>
 
