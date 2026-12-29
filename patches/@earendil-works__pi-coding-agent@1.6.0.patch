@@ -140,15 +140,10 @@
 #     process.__kimchiModelDescriptions, populated by src/models.ts from
 #     /v1/models/metadata, persisted through models.json) with the
 #     "Default for new sessions." annotation, replacing the old `· default`
-#     badge. The same registry also supplies the selected model's complete
-#     description below the aligned Model Name footer, refreshed as selection
-#     changes; models without a description keep the Model Name-only footer.
-#     Short viewports use the host's dock allocation to show fewer model rows
-#     when needed so the description and Enter/cancel line stay visible. Each
-#     render starts with up to ten rows, restoring them when room returns;
-#     PageUp/PageDown retain their ten-model page step. ModelSelectorComponent
-#     receives the host's extensionDialogAvailableRows callback for the real
-#     dock budget.
+#     badge. The footer below the table shows the selected model's full
+#     description from the same registry. On short screens the selector shows
+#     fewer model rows, using the host's extensionDialogAvailableRows callback
+#     (passed as availableRows), so the footer and Enter/cancel line stay visible.
 #     Layout width reads tui.terminal.columns (pi-tui's
 #     Terminal exposes `columns`, not `cols`); the last column is clipped,
 #     never padded, so the header cannot wrap onto a phantom blank line, and
