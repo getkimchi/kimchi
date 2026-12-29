@@ -556,6 +556,16 @@ export function classifyToolError(toolName: string, fullMsg: string): ToolErrorC
 	}
 
 	// Tool-scoped families.
+	if (toolName === "set_model") {
+		if (msg.startsWith("Invalid model format: ")) return { kind: "model_mistake", message: "Invalid model format" }
+		if (msg.startsWith("Model not found: ")) return { kind: "model_mistake", message: "Model not found" }
+		if (/^Current context \(\d+ tokens\) exceeds the target model /.test(msg)) {
+			return { kind: "blocked", message: "Context too large for model" }
+		}
+		if (msg.startsWith("Current conversation contains images but target model ")) {
+			return { kind: "blocked", message: "Model lacks vision support" }
+		}
+	}
 	if (WRITE_EDIT_TOOLS.has(toolName)) {
 		// Plan persona path-scope gate (permissions/index.ts): the rejected
 		// absolute path is dropped.

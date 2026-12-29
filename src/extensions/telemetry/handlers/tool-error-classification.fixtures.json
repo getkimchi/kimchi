@@ -654,5 +654,37 @@
 			"kind": "failure",
 			"message": "Codemode script error"
 		}
+	},
+	{
+		"tool": "set_model",
+		"message": "Invalid model format: \"private/model\". Expected \"provider/modelId\".\n\nAvailable models:\nprivate/model",
+		"expect": {
+			"kind": "model_mistake",
+			"message": "Invalid model format"
+		}
+	},
+	{
+		"tool": "set_model",
+		"message": "Model not found: private/model\n\nAvailable models:\nprivate/model",
+		"expect": {
+			"kind": "model_mistake",
+			"message": "Model not found"
+		}
+	},
+	{
+		"tool": "set_model",
+		"message": "Current context (12345 tokens) exceeds the target model \"private/model\" safe context limit (9500 of 10000 tokens). Switch rejected to prevent data loss. Use /compact to reduce context size, then retry.",
+		"expect": {
+			"kind": "blocked",
+			"message": "Context too large for model"
+		}
+	},
+	{
+		"tool": "set_model",
+		"message": "Current conversation contains images but target model \"private/model\" does not support vision input. Run /strip-images to replace images with text descriptions, then retry.",
+		"expect": {
+			"kind": "blocked",
+			"message": "Model lacks vision support"
+		}
 	}
 ]
