@@ -561,10 +561,7 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 		const isInteractiveTui = ctx.mode === "tui" && event.source === "interactive"
 		// Any interactive submission invalidates a clipboard read that is still
 		// in flight: the draft it would complete into is cleared by this submit.
-		if (isInteractiveTui) {
-			pasteEpoch++
-			disposeDraftImagePreview()
-		}
+		if (isInteractiveTui) pasteEpoch++
 		const incoming = event.images ?? []
 
 		// Deferred-Remove suppression: hide the removed paths while the exact

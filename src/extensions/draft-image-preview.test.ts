@@ -84,12 +84,13 @@ describe("draft image preview overlay", () => {
 			Object.assign(host, { frame: () => next })
 		}
 		setFrame(frameOf(80, 24, [frameBox(layoutContainer, { x: 0, y: 18, width: 80, height: 6 })]))
+		const settings = { showImages: true, imageWidthCells: 60 }
 		const preview = createDraftImagePreviewOverlay({
 			host: () => host,
 			editor: () => editor,
 			editorContainer: () => layoutContainer,
 			images: () => [{ id: 1, source: () => ({ type: "image", mimeType: "image/png", data: PNG }) }],
-			terminalSettings: () => ({ showImages: true, imageWidthCells: 60 }),
+			terminalSettings: () => settings,
 			sessionId: "draft-overlay",
 			color,
 		})
@@ -124,6 +125,11 @@ describe("draft image preview overlay", () => {
 		}
 		expect(altScreen.getFocusedComponent()).toBe(editor)
 		expect(uploadCounts(shown)).toEqual({ transmissions: 1, placements: 0 })
+
+		settings.showImages = false
+		expect(draw()).toEqual(base)
+		settings.showImages = true
+		expect(draw().join("\n")).toContain("┌")
 
 		editor.handleInput(" ")
 		expect(draw()).toEqual(base)
@@ -316,10 +322,10 @@ describe("pi-tui image-aware overlay composition", () => {
 		const altScreen = new TuiAltScreen({ columns: 80, rows: 24, write: () => {}, hideCursor: () => {} } as never, false)
 		Reflect.set(altScreen, "altScreenActive", true)
 		const empty = () => ({ render: () => [], invalidate: () => {} })
-		const document = new ScrollView({
+		const document = {
 			render: () => Array.from({ length: 50 }, (_, index) => `chat line ${index}`),
 			invalidate: () => {},
-		})
+		}
 		const viewport = createChatViewport({
 			document,
 			pendingMessages: empty(),
@@ -360,6 +366,23 @@ describe("pi-tui image-aware overlay composition", () => {
 		expect(target).toBeUndefined()
 		expect(Reflect.get(altScreen, "selectionAnchor").scrollView).toBeUndefined()
 		expect(viewport.transcript).toBeDefined()
+	})
+
+	it("auto-scrolls when a selection drag passes the edge beside a non-capturing overlay", () => {
+		const { altScreen } = createSelectionFixture(true)
+		const input = (event: string) => Reflect.get(altScreen, "handleViewportInput").call(altScreen, event)
+		input("\x1b[<0;1;1M")
+		const scrollView = Reflect.get(altScreen, "selectionAnchor").scrollView as ScrollView | undefined
+		if (!scrollView) throw new Error("selection did not anchor to a scroll view beside the preview")
+		scrollView.scrollTo(0, { disableFollow: true })
+		input("\x1b[<32;61;30M")
+
+		expect(Reflect.get(altScreen, "selectionAutoScrollDirection")).toBe(1)
+		expect(Reflect.get(altScreen, "selectionAutoScrollTimer")).toBeDefined()
+		Reflect.get(altScreen, "autoScrollSelection").call(altScreen)
+		expect(scrollView.scrollTop).toBeGreaterThan(0)
+		input("\x1b[<0;61;30m")
+		expect(Reflect.get(altScreen, "selectionAutoScrollDirection")).toBe(0)
 	})
 
 	it("accepts a scrollbar press beside a non-capturing overlay without reaching it", () => {

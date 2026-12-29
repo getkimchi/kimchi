@@ -237,6 +237,34 @@ describe("clipboard-image extension", () => {
 		if (!markersEditedHandler) throw new Error("markers-edited handler not registered")
 		markersEditedHandler(present)
 	}
+
+	async function pasteDraftPreview() {
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false })
+		const { editor } = makeEditor(makeBackspaceKeybindings())
+		const altScreen = new TuiAltScreen(
+			{ columns: 80, rows: 24, write: () => {}, hideCursor: () => {}, showCursor: () => {} } as never,
+			false,
+		)
+		const host = mockGetSideChatHost()
+		if (!host) throw new Error("side-chat host missing")
+		const frame = frameOf(80, 24, [frameBox(editor, { x: 0, y: 18, width: 80, height: 6 })])
+		Object.assign(host, {
+			mainEditor: () => editor,
+			mainEditorContainer: () => editor,
+			ui: altScreen,
+			frame: () => frame,
+		})
+		mockInsertTextAtPromptCursor.mockImplementation((text) => editor.handleInput(`\x1b[200~${text}\x1b[201~`))
+		mockReadClipboardImage.mockResolvedValue({ bytes: Buffer.from([1, 2, 3, 4]), mimeType: "image/png" })
+		pasteHandler?.()
+		await settle()
+		const base = Array.from({ length: 24 }, (_, row) => `chat row ${row}`)
+		return {
+			editor,
+			altScreen,
+			draw: () => Reflect.get(altScreen, "compositeOverlays").call(altScreen, base, 80, 24) as string[],
+		}
+	}
 	beforeAll(() => {
 		pasteHandler = mockSetPasteImageHandler.mock.calls[0]?.[0] as (() => void) | undefined
 		dropHandler = mockSetImageDropHandler.mock.calls[0]?.[0] as ((text: string, cwd: string) => boolean) | undefined
@@ -1393,6 +1421,23 @@ describe("clipboard-image extension", () => {
 			expect(mockExecFile).not.toHaveBeenCalled()
 		})
 
+		it("keeps the draft preview after a gate cancellation", async () => {
+			const capabilities = { ...getCapabilities() }
+			try {
+				const { pi, ctx, resolveDialog } = startGateSession()
+				const { draw } = await pasteDraftPreview()
+				expect(draw().join("\n")).toContain("┌")
+
+				const attempt = callInput(pi, ctx, { text: "[Image #1] hello", images: [], source: "interactive" })
+				resolveDialog(0, { kind: "cancel" })
+				await expect(attempt).resolves.toEqual({ action: "handled" })
+
+				expect(draw().join("\n")).toContain("┌")
+			} finally {
+				setCapabilities(capabilities)
+			}
+		})
+
 		it("pasted images flow through the gate and survive cancel exactly once", async () => {
 			const pi = makeMockPi()
 			clipboardImageExtension(pi)
@@ -1703,6 +1748,29 @@ describe("clipboard-image extension", () => {
 	})
 
 	describe("vision gate — streaming submissions", () => {
+		it("keeps the draft preview when a submission is deferred during streaming", async () => {
+			const capabilities = { ...getCapabilities() }
+			try {
+				const { pi, ctx } = startGateSession()
+				const { draw } = await pasteDraftPreview()
+				expect(draw().join("\n")).toContain("┌")
+
+				await expect(
+					callInput(pi, ctx, {
+						text: "[Image #1] during stream",
+						images: [],
+						source: "interactive",
+						streamingBehavior: "steer",
+					}),
+				).resolves.toEqual({ action: "handled" })
+
+				expect(ctx.ui.setEditorText).toHaveBeenCalledWith("[Image #1] during stream")
+				expect(draw().join("\n")).toContain("┌")
+			} finally {
+				setCapabilities(capabilities)
+			}
+		})
+
 		it("restores the draft, notifies, and defers the dialog until the run finishes", async () => {
 			const harness = startGateSession()
 			const { pi, ctx, custom, resolveDialog } = harness

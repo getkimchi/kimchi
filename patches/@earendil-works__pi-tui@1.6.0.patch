@@ -52,6 +52,10 @@
 #     uses one zero-column OSC placeholder during text slicing, then restores
 #     every original sequence in a single output pass. Native iTerm2 base rows
 #     pass through unchanged because fullscreen selects Kitty or no images.
+#   - (2026-12-29) overlay hit-testing removes only the Kitty transmissions
+#     whose own rows and columns intersect it, in one linear pass. Neighbours
+#     on the same row remain and return with their original bytes when the
+#     overlay closes, including when their payloads use continuation chunks.
 #   - (2026-12-29) hasVisibleCapturingOverlay ignores nonCapturing overlays for
 #     scrollbar targeting and scroll-view choice, preserving chat selection and
 #     auto-scroll beside them. Focus-taking overlays retain the original gate.
@@ -68,11 +72,6 @@
 #   must be objects). Value collisions are expected; they MUST downgrade via
 #   the ambiguity rule (conflicting marks fall back to the "\n" join) — never
 #   simplify back to last-writer-wins, which can delete a real newline.
-# Removal: delete when the pinned Pi TUI release provides these behaviors. For
-#   iTerm2 selection, remove when upstream's fullscreen lifecycle selects Kitty
-#   for crop-safe versions with equivalent trust, fallback, and restoration.
-# History: see patches/CHANGELOG.md.
-#
 diff --git a/dist/components/box.js b/dist/components/box.js
 index 20e84a156899b613b4e44dd37d21f27227c4c355..9e1df855f4b4ef6dadc8292e631d2365ee00bfe9 100644
 --- a/dist/components/box.js
@@ -734,7 +733,7 @@ index e826d3ddaf6e7d936a851c1a7c166a4c123ffe84..2eee3a8a9918392c8ddbb1de658fe33f
          this.scrollToEndIndicatorRect = { row, column, width: textWidth };
          return result;
 diff --git a/dist/tui.js b/dist/tui.js
-index e36f266558d7310540dd03f67c567ea38cb1d14e..1c8a74c81aba318b053e037fe1943a9f669c5c49 100644
+index e36f266558d7310540dd03f67c567ea38cb1d14e..9635150dc083502210c0724fcdce1c6cfa1b3b63 100644
 --- a/dist/tui.js
 +++ b/dist/tui.js
 @@ -4,7 +4,7 @@
@@ -788,7 +787,7 @@ index e36f266558d7310540dd03f67c567ea38cb1d14e..1c8a74c81aba318b053e037fe1943a9f
      const beforePad = Math.max(0, startCol - base.beforeWidth);
      const overlayPad = Math.max(0, overlayWidth - overlay.width);
      const actualBeforeWidth = Math.max(startCol, base.beforeWidth);
-@@ -199,14 +224,17 @@ export function compositeTuiLine(baseLine, overlayLine, startCol, overlayWidth,
+@@ -199,14 +224,46 @@ export function compositeTuiLine(baseLine, overlayLine, startCol, overlayWidth,
          SEGMENT_RESET +
          base.after +
          " ".repeat(afterPad);
@@ -797,6 +796,35 @@ index e36f266558d7310540dd03f67c567ea38cb1d14e..1c8a74c81aba318b053e037fe1943a9f
 +    return visibleWidth(result) <= totalWidth
 +        ? (hasImages ? restoreImages(result) : result)
 +        : restoreImages(sliceByColumn(result, 0, totalWidth, true));
++}
++/** Remove only the Kitty transmissions that intersect an overlay, preserving all other bytes. */
++function hideKittyImagesUnderOverlay(line, imageRow, overlay) {
++    const transmissions = getKittyImageTransmissions(line);
++    if (transmissions.length === 0)
++        return undefined;
++    let result = "", offset = 0, startCol = 0, changed = false;
++    for (const transmission of transmissions) {
++        const between = line.slice(offset, transmission.start);
++        result += between;
++        startCol += visibleWidth(between);
++        const columnValue = /(?:^|,)c=(\d+)(?:,|$)/.exec(transmission.controls)?.[1];
++        const columns = columnValue === undefined ? transmission.metadata?.columns : Number.parseInt(columnValue, 10);
++        const rowValue = /(?:^|,)r=(\d+)(?:,|$)/.exec(transmission.controls)?.[1];
++        const rows = rowValue === undefined ? (transmission.metadata?.rows ?? 1) : Number.parseInt(rowValue, 10);
++        const lastRow = imageRow + rows - 1;
++        const endCol = startCol + (columns ?? Infinity);
++        if (imageRow < overlay.row + overlay.height &&
++            lastRow >= overlay.row &&
++            startCol < overlay.col + overlay.width &&
++            endCol > overlay.col) {
++            changed = true;
++        }
++        else {
++            result += line.slice(transmission.start, transmission.end);
++        }
++        offset = transmission.end;
++    }
++    return changed ? result + line.slice(offset) : line;
  }
  /**
   * Drop image placements that intersect an overlay rectangle (`row` is viewport-relative).
@@ -809,6 +837,18 @@ index e36f266558d7310540dd03f67c567ea38cb1d14e..1c8a74c81aba318b053e037fe1943a9f
   */
  function hideImagesUnderOverlay(lines, overlay, viewportStart) {
      if (overlay.height === 0)
+@@ -214,6 +271,11 @@ function hideImagesUnderOverlay(lines, overlay, viewportStart) {
+     // Kitty images extend downward, so an image line above the viewport can still reach into it.
+     for (let index = Math.max(0, viewportStart - getMaxKittyImageRows()); index < lines.length; index++) {
+         const line = lines[index];
++        const withoutCoveredKittyImages = hideKittyImagesUnderOverlay(line, index - viewportStart, overlay);
++        if (withoutCoveredKittyImages !== undefined) {
++            lines[index] = withoutCoveredKittyImages;
++            continue;
++        }
+         const extent = getImageLineExtent(line);
+         if (!extent)
+             continue;
 diff --git a/dist/utils.js b/dist/utils.js
 index 20a0ec9b9a25b2f1a252503d3b8a85473c449ed4..3013875b308dac467434ab68a9df3a055f3ddaeb 100644
 --- a/dist/utils.js

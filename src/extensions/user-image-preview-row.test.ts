@@ -101,10 +101,15 @@ function chunkedEntry(id: number): UserImagePreviewEntry {
 }
 
 function createFullscreenAltScreen() {
-	return new TuiAltScreen({ columns: 160, rows: 40, write: () => {} } as never, false, undefined, {
-		mouse: false,
-		scrollToEndIndicator: () => "Jump to latest message",
-	})
+	return new TuiAltScreen(
+		{ columns: 160, rows: 40, write: () => {}, hideCursor: () => {}, showCursor: () => {} } as never,
+		false,
+		undefined,
+		{
+			mouse: false,
+			scrollToEndIndicator: () => "Jump to latest message",
+		},
+	)
 }
 
 function renderJumpToLatest(
@@ -226,6 +231,29 @@ describe("user image preview layout", () => {
 		expect(imageLine).toContain("\x1b_Gz=-1,a=T")
 		expect(getImageLineExtent(imageLine)).toMatchObject({ startCol: 1, endCol: 29 })
 		expect(getKittyImagePlacement(imageLine)?.replacementLine).toContain(`${" ".repeat(28)}│`)
+	})
+
+	it.each([
+		{ name: "whole", images: () => entries(3, "small") },
+		{ name: "chunked", images: () => [chunkedEntry(1), chunkedEntry(2), chunkedEntry(3)] },
+	])("keeps $name neighbours and the overlay when only the right image intersects it", ({ name, images }) => {
+		const imageLine = gallery(images(), { availableWidth: 120, configuredWidth: 60 }).lines[1] ?? ""
+		const originalIds = kittyImageIds(imageLine)
+		const altScreen = createFullscreenAltScreen()
+		const overlay = { render: () => ["OVERLAY"], invalidate: () => {} }
+		const draw = () =>
+			Reflect.get(altScreen, "compositeOverlays").call(altScreen, [imageLine, "", ""], 120, 3) as string[]
+
+		altScreen.showOverlay(overlay, { nonCapturing: true, row: 0, col: 70, width: 10 })
+		const covered = draw()
+
+		expect(originalIds).toHaveLength(3)
+		expect(kittyImageIds(covered[0] ?? "")).toEqual(originalIds.slice(0, 2))
+		expect(covered[0]).toContain("OVERLAY")
+		if (name === "chunked") expect(covered[0]).toContain("m=1")
+
+		altScreen.hideOverlay()
+		expect(draw()[0]).toBe(imageLine)
 	})
 
 	it("adds Kitty below-text layering only to the first command in each chunked transmission", () => {
