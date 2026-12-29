@@ -765,53 +765,73 @@ export function createSentryDestination(options: SentryDestinationOptions): Sent
 				beforeSendLog: scrubLog,
 				stackParser: () => [],
 				transport: (transportOptions) =>
-					createTransport(transportOptions, async (request): Promise<TransportMakeRequestResponse> => {
-						let finish!: () => void
-						const done = new Promise<void>((resolve) => {
-							finish = resolve
-						})
-						const outcome: RequestOutcome = {
-							complete: false,
-							succeeded: false,
-							runCounts,
-							done,
-							finish,
-						}
-						outcomes.push(outcome)
-						if (runCounts) {
-							for (const collector of countOutcomeCollectors) collector.push(outcome)
-						}
-						const active = beginRequest(runCounts)
-						try {
-							if (!options.canSend()) return {}
-							if (options.sinkPath !== undefined) {
-								const body = typeof request.body === "string" ? request.body : new TextDecoder().decode(request.body)
-								appendFileSync(options.sinkPath, `${JSON.stringify({ body })}\n`, { mode: 0o600 })
-								outcome.succeeded = true
-								return { statusCode: 200 }
-							}
-							const response = await globalThis.fetch(transportOptions.url, {
-								method: "POST",
-								headers: transportOptions.headers,
-								body: typeof request.body === "string" ? request.body : new TextDecoder().decode(request.body),
-								signal: active.controller.signal,
+					createTransport(
+						{
+							...transportOptions,
+							recordDroppedEvent: (...dropped: Parameters<typeof transportOptions.recordDroppedEvent>) => {
+								// The SDK dropped this send without a request (rate limit, full buffer): it was not delivered.
+								const outcome: RequestOutcome = {
+									complete: true,
+									succeeded: false,
+									runCounts,
+									done: Promise.resolve(),
+									finish() {},
+								}
+								outcomes.push(outcome)
+								if (runCounts) {
+									for (const collector of countOutcomeCollectors) collector.push(outcome)
+								}
+								transportOptions.recordDroppedEvent(...dropped)
+							},
+						},
+						async (request): Promise<TransportMakeRequestResponse> => {
+							let finish!: () => void
+							const done = new Promise<void>((resolve) => {
+								finish = resolve
 							})
-							outcome.succeeded = response.status >= 200 && response.status < 300
-							return {
-								statusCode: response.status,
-								headers: {
-									"x-sentry-rate-limits": response.headers.get("x-sentry-rate-limits"),
-									"retry-after": response.headers.get("retry-after"),
-								},
+							const outcome: RequestOutcome = {
+								complete: false,
+								succeeded: false,
+								runCounts,
+								done,
+								finish,
 							}
-						} catch {
-							return {}
-						} finally {
-							outcome.complete = true
-							endRequest(active)
-							outcome.finish()
-						}
-					}),
+							outcomes.push(outcome)
+							if (runCounts) {
+								for (const collector of countOutcomeCollectors) collector.push(outcome)
+							}
+							const active = beginRequest(runCounts)
+							try {
+								if (!options.canSend()) return {}
+								if (options.sinkPath !== undefined) {
+									const body = typeof request.body === "string" ? request.body : new TextDecoder().decode(request.body)
+									appendFileSync(options.sinkPath, `${JSON.stringify({ body })}\n`, { mode: 0o600 })
+									outcome.succeeded = true
+									return { statusCode: 200 }
+								}
+								const response = await globalThis.fetch(transportOptions.url, {
+									method: "POST",
+									headers: transportOptions.headers,
+									body: typeof request.body === "string" ? request.body : new TextDecoder().decode(request.body),
+									signal: active.controller.signal,
+								})
+								outcome.succeeded = response.status >= 200 && response.status < 300
+								return {
+									statusCode: response.status,
+									headers: {
+										"x-sentry-rate-limits": response.headers.get("x-sentry-rate-limits"),
+										"retry-after": response.headers.get("retry-after"),
+									},
+								}
+							} catch {
+								return {}
+							} finally {
+								outcome.complete = true
+								endRequest(active)
+								outcome.finish()
+							}
+						},
+					),
 			})
 		const client = createClient(false)
 		const runCountClient = createClient(true)
