@@ -4201,6 +4201,23 @@ describe("KimchiAcpAgent turn lifecycle", () => {
 			})
 		})
 
+		it("returns a typed store-unavailable rejection for corrupt auth.json", async () => {
+			writeFileSync(join(tempAgentDir, "auth.json"), "{corrupt")
+			vi.mocked(loadConfig).mockReturnValueOnce(makeConfig(""))
+			const testAgent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: tempAgentDir,
+				sessionFactory: async () => asSession(fake),
+			})
+
+			const error = await testAgent.extMethod(AVAILABLE_EXT_METHODS.auth_status, {}).catch((e) => e as RequestError)
+			expect(error).toBeInstanceOf(RequestError)
+			expect(error).toMatchObject({
+				code: -32000,
+				data: { code: "SSO_STORE_UNAVAILABLE" },
+			})
+		})
+
 		// Present-but-dead key: presence sees it, registry says rejected →
 		// auth_status must read logged-out.
 		it("reports unauthenticated when the configured key was observed stale (401 at refresh)", async () => {
