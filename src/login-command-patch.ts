@@ -38,6 +38,7 @@ import {
 	createLoginChoiceSelector,
 	createRegionSelector,
 	formatBrowserLoginMessage,
+	formatSubscriptionNoModelsMessage,
 	getKimchiAuthPath,
 	performKimchiApiKeyLogin,
 	performKimchiBrowserLogin,
@@ -515,6 +516,12 @@ function showSubscriptionLogin(im: InteractiveMode): void {
 							await registry.refresh()
 						} catch {
 							// Silent — the next manual /reload or restart will pick up the models.
+						}
+						const providerModels = asLoginRegistry(registry)
+							.getAvailable()
+							.filter((model) => model.provider === providerOption.id)
+						if (providerModels.length === 0) {
+							addLoginFeedback(im, formatSubscriptionNoModelsMessage(providerOption.name))
 						}
 					}
 				} catch (error) {

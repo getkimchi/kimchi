@@ -1122,6 +1122,26 @@ it("routes the subscription option to OpenAI Codex without showing internal Kimc
 	expect(fakeIm.showLoginDialog).toHaveBeenCalledWith("kimchi-dev/openai-codex", "OpenAI Codex")
 })
 
+it("shows actionable account feedback after Codex login when the feed has no models", async () => {
+	const registry = makeFakeModelRegistry()
+	const fakeIm = makeFakeInteractiveMode(registry)
+	fakeIm.getLoginProviderOptions.mockReturnValue([
+		{ id: "kimchi-dev/openai-codex", name: "OpenAI Codex", authType: "oauth" },
+	])
+
+	// biome-ignore lint/suspicious/noExplicitAny: not present in public type
+	const patched = (InteractiveMode.prototype as any).showOAuthSelector
+	await patched.call(fakeIm, "login")
+	await selectSubscriptionLoginOption(fakeIm)
+	fakeIm.selectorComponent.handleInput("\n")
+	await waitForMockCall(registry.refresh)
+	await flushAsyncLogin()
+
+	expect(getFeedbackMessages(fakeIm)).toContain(
+		"OpenAI Codex login completed, but no models are available for your account. Check your subscription or contact your Kimchi administrator.",
+	)
+})
+
 it("shows the empty-list status when no subscription provider is available", async () => {
 	codexAvailableMock.mockReturnValueOnce(false)
 	const registry = makeFakeModelRegistry()

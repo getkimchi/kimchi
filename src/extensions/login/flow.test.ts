@@ -6,6 +6,7 @@ import { REGIONS } from "../../regions.js"
 import { setExperimentalFeaturesEnabled } from "../experimental.js"
 import {
 	createRegionSelector,
+	formatSubscriptionNoModelsMessage,
 	KIMCHI_ACCOUNT_LABEL,
 	KIMCHI_API_KEY_LABEL,
 	KIMCHI_SSO_LABEL,
@@ -23,6 +24,15 @@ beforeAll(() => {
 function createTui(): TUI {
 	return { requestRender: vi.fn() } as unknown as TUI
 }
+
+describe("subscription login feedback", () => {
+	it("gives account-specific next steps instead of pointing to an empty /model picker", () => {
+		const message = formatSubscriptionNoModelsMessage("OpenAI Codex")
+		expect(message).toContain("no models are available for your account")
+		expect(message).toContain("Check your subscription or contact your Kimchi administrator")
+		expect(message).not.toContain("Use /model")
+	})
+})
 
 describe("createRegionSelector", () => {
 	// EU is gated behind --enable-experimental-features; these tests cover the

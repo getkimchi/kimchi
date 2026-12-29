@@ -395,6 +395,10 @@ function upstreamModelToPiConfig(m: Model<Api>, providerId: string): PiModelConf
 	}
 }
 
+export function formatSubscriptionNoModelsMessage(providerName: string): string {
+	return `${providerName} login completed, but no models are available for your account. Check your subscription or contact your Kimchi administrator.`
+}
+
 export async function prePopulateSubscriptionModels(providerId: string): Promise<void> {
 	// Codex models come from the gateway feed, never pi's hardcoded list.
 	if (providerId === CODEX_PROVIDER_ID) return
@@ -1245,7 +1249,7 @@ export async function showSubscriptionLoginWithExtensionUI(
 			await setModel?.(selectedModel)
 			ctx.ui.notify(`Logged in to ${providerOption.name}. Model: ${selectedModel.id}`, "info")
 		} else {
-			ctx.ui.notify(`Logged in to ${providerOption.name}. Use /model to select a model.`, "info")
+			ctx.ui.notify(formatSubscriptionNoModelsMessage(providerOption.name), "warning")
 		}
 		return true
 	} catch (error) {

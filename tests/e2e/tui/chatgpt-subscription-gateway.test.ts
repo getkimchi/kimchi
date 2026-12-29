@@ -74,18 +74,41 @@ function chatgptJwt(): string {
 	return `${encode({ alg: "none" })}.${encode({ "https://api.openai.com/auth": { chatgpt_account_id: "acct_e2e" } })}.sig`
 }
 
+const CHATGPT_LOGIN = { type: "oauth", access: chatgptJwt(), refresh: "", expires: 4_102_444_800_000 }
+
 function seedAuth(homeDir: string, options: { kimchi: boolean; chatgpt: boolean }): void {
 	writeFileSync(
 		join(homeDir, ".config", "kimchi", "harness", "auth.json"),
 		JSON.stringify({
 			...(options.kimchi ? { "kimchi-dev": { type: "api_key", key: "kimchi-e2e-key" } } : {}),
-			...(options.chatgpt
-				? {
-						"kimchi-dev/openai-codex": { type: "oauth", access: chatgptJwt(), refresh: "", expires: 4_102_444_800_000 },
-					}
-				: {}),
+			...(options.chatgpt ? { "kimchi-dev/openai-codex": CHATGPT_LOGIN } : {}),
 		}),
 	)
+}
+
+function clearKimchiApiKey(homeDir: string): void {
+	const configPath = join(homeDir, ".config", "kimchi", "config.json")
+	const config = JSON.parse(readFileSync(configPath, "utf-8")) as Record<string, unknown>
+	config.apiKey = undefined
+	writeFileSync(configPath, JSON.stringify(config))
+}
+
+function seedKimchiSsoSession(homeDir: string): void {
+	writeFileSync(
+		join(homeDir, ".config", "kimchi", "harness", "auth.json"),
+		JSON.stringify({
+			"kimchi-dev": {
+				type: "oauth",
+				access: "sso-e2e-access",
+				refresh: "",
+				expires: 4_102_444_800_000,
+				orgId: "org-e2e",
+				orgName: "E2E org",
+			},
+			"kimchi-dev/openai-codex": CHATGPT_LOGIN,
+		}),
+	)
+	clearKimchiApiKey(homeDir)
 }
 
 async function openSubscriptionMenu(terminal: Parameters<typeof waitForText>[0]): Promise<void> {
@@ -148,26 +171,7 @@ test("OpenAI Codex is offered under Use a subscription for an SSO session", asyn
 			providerId: "kimchi-dev",
 			initialModel: "glm-5.3",
 			models: WITHOUT_CHATGPT,
-			seedHome: (homeDir) => {
-				// SSO login keeps its credential only in auth.json; the config holds no API key.
-				writeFileSync(
-					join(homeDir, ".config", "kimchi", "harness", "auth.json"),
-					JSON.stringify({
-						"kimchi-dev": {
-							type: "oauth",
-							access: "sso-e2e-token",
-							refresh: "",
-							expires: 4_102_444_800_000,
-							orgId: "org-e2e",
-							orgName: "E2E",
-						},
-					}),
-				)
-				const configPath = join(homeDir, ".config", "kimchi", "config.json")
-				const config = JSON.parse(readFileSync(configPath, "utf-8")) as Record<string, unknown>
-				config.apiKey = undefined
-				writeFileSync(configPath, JSON.stringify(config))
-			},
+			seedHome: seedKimchiSsoSession,
 		},
 		async (_fixture, trace) => {
 			await openSubscriptionMenu(terminal)
@@ -190,10 +194,7 @@ test("OpenAI Codex is hidden when signed out of Kimchi", async ({ terminal }) =>
 			seedHome: (homeDir) => {
 				seedAuth(homeDir, { kimchi: false, chatgpt: true })
 				// A stored ChatGPT login alone must not surface Codex without a Kimchi sign-in.
-				const configPath = join(homeDir, ".config", "kimchi", "config.json")
-				const config = JSON.parse(readFileSync(configPath, "utf-8")) as Record<string, unknown>
-				config.apiKey = undefined
-				writeFileSync(configPath, JSON.stringify(config))
+				clearKimchiApiKey(homeDir)
 			},
 		},
 		async (_fixture, trace) => {
@@ -281,6 +282,35 @@ test("after ChatGPT login the picker lists the feed's chatgpt models and a Codex
 			expect(request.headers["user-agent"]).toMatch(/^kimchi\//)
 			expect((request.body as { model: string }).model).toBe("gpt-5.4-codex")
 			trace.step("codex request sent with both credentials over SSE")
+		},
+	)
+})
+
+test("an SSO session lists Codex models and completes with separate ChatGPT and Kimchi credentials", async ({
+	terminal,
+}) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "chatgpt-gateway-sso-codex-request",
+			responses: [{ stream: ["codex says hi"] }],
+			providerId: "kimchi-dev",
+			initialModel: "glm-5.3",
+			models: WITH_CHATGPT,
+			seedHome: seedKimchiSsoSession,
+		},
+		async (fixture, trace) => {
+			await selectModel(terminal, "5.4-codex", "gpt-5.4-codex")
+			await ask(terminal, fixture, "hello codex", "codex says hi")
+			const codexRequests = fixture.fake.requests.filter((r) => r.url.startsWith("/openai/v1/codex/responses"))
+			expect(codexRequests).toHaveLength(1)
+			const [request] = codexRequests
+			expect(request.headers.authorization).toBe(`Bearer ${chatgptJwt()}`)
+			expect(request.headers["x-kimchi-authorization"]).toBe("Bearer sso-e2e-access")
+			expect(request.headers["x-kimchi-organization-id"]).toBe("org-e2e")
+			expect(request.headers["x-api-key"]).toBeUndefined()
+			expect(request.headers.accept).toBe("text/event-stream")
+			trace.step("SSO Codex completion carried dedicated credential and organization headers")
 		},
 	)
 })
