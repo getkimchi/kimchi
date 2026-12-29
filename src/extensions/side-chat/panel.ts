@@ -44,7 +44,7 @@ import { sideChatFocusHint } from "./shortcuts.js"
 
 export type SidePanelMode = "chat" | "wrapping" | "review"
 
-type StreamingBehavior = NonNullable<PromptOptions["streamingBehavior"]>
+export type StreamingBehavior = NonNullable<PromptOptions["streamingBehavior"]>
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 // Mirror PAGE_SCROLL_OVERLAP in pi-tui/dist/tui-alt-screen.js so both panes move by the same amount.

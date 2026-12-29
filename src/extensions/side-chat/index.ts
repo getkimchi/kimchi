@@ -31,7 +31,7 @@
  */
 
 import { randomUUID } from "node:crypto"
-import type { ExtensionAPI, ExtensionContext, PromptOptions } from "@earendil-works/pi-coding-agent"
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { IS_ACP_MODE } from "../../modes/acp/state.js"
 import { isResourceEnabled } from "../../resources/store.js"
 import { parseSideChatCommand } from "./autocomplete.js"
@@ -49,7 +49,7 @@ import {
 	missingHarnessMembers,
 	type SideChatHost,
 } from "./harness.js"
-import { SideChatPanel } from "./panel.js"
+import { SideChatPanel, type StreamingBehavior } from "./panel.js"
 import {
 	historyLabel,
 	readSideChatHistory,
@@ -101,8 +101,6 @@ interface OpenOptions {
 	prompt?: string
 	resume?: SideChatRecord
 }
-
-type StreamingBehavior = NonNullable<PromptOptions["streamingBehavior"]>
 
 export default function sideChatExtension(pi: ExtensionAPI) {
 	// ACP has no split view and no InteractiveMode to patch, so nothing here
@@ -239,7 +237,6 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 		if (!side || active !== chat) return
 		await chat.pendingAbort
 		if (active !== chat) return
-		const behavior = side.session.isStreaming ? streamingBehavior : undefined
 		// Count and publish the fact only now, once the ready guard confirms a
 		// live side session: a submit into a chat whose session never started
 		// (createSideSession rejected) is dropped, and a dropped submit must
@@ -254,7 +251,7 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 			await side.session.prompt(text, {
 				expandPromptTemplates: false,
 				source: "extension",
-				...(behavior ? { streamingBehavior: behavior } : {}),
+				...(side.session.isStreaming ? { streamingBehavior } : {}),
 			})
 		} catch (error) {
 			// The failure happened after the fact was published, so the record
@@ -265,8 +262,6 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 			// later submit would re-emit it.
 			chat.userMessageCount -= 1
 			chat.panel.addInfo(`Side chat error: ${error instanceof Error ? error.message : String(error)}`)
-		} finally {
-			chat.panel.updatePendingMessages(side.session)
 		}
 	}
 
@@ -348,7 +343,6 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 			const combined = [allQueued.join("\n\n"), currentText].filter((text) => text.trim()).join("\n\n")
 			panel.editor.setText(combined)
 		}
-		panel.updatePendingMessages(side.session)
 		if (options?.abort) chat.pendingAbort = side.session.abort().catch(() => {})
 		return allQueued.length
 	}

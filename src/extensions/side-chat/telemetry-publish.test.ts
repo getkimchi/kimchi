@@ -179,6 +179,7 @@ vi.mock("./session.js", async (importOriginal) => {
 						const queued = { steering: sideState.steering, followUp: sideState.followUp }
 						sideState.steering = []
 						sideState.followUp = []
+						sideState.listener?.({ type: "queue_update" })
 						return queued
 					},
 				},
