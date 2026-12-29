@@ -141,6 +141,7 @@ export default function modelSwitchExtension(
 							},
 						],
 						details: null,
+						isError: true,
 					}
 				}
 
@@ -167,6 +168,7 @@ export default function modelSwitchExtension(
 							},
 						],
 						details: null,
+						isError: true,
 					}
 				}
 
@@ -186,6 +188,7 @@ export default function modelSwitchExtension(
 							},
 						],
 						details: null,
+						isError: true,
 					}
 				}
 				const tokens = resolveContextTokens(usage, refreshed.messages)
@@ -198,6 +201,7 @@ export default function modelSwitchExtension(
 							},
 						],
 						details: null,
+						isError: true,
 					}
 				}
 
@@ -212,6 +216,7 @@ export default function modelSwitchExtension(
 								},
 							],
 							details: null,
+							isError: true,
 						}
 					}
 				}
@@ -228,6 +233,7 @@ export default function modelSwitchExtension(
 							},
 						],
 						details: null,
+						isError: true,
 					}
 				}
 
