@@ -35,6 +35,8 @@ export function createSideChatHost(): {
 		ui: { setFocus: vi.fn(), requestRender: vi.fn(), stop: vi.fn(), start: vi.fn(), renderNow: vi.fn() },
 		editorTheme: {},
 		keybindings: { matches: vi.fn(() => false) },
+		mainEditor: vi.fn(),
+		mainEditorContainer: vi.fn(),
 		modalDialog: vi.fn(() => modal),
 		focusComponent: vi.fn((component: Component) => {
 			focused = modal ?? component

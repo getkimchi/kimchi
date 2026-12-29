@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { getCapabilities, setCapabilities } from "@earendil-works/pi-tui"
+import { getCapabilities, setCapabilities, TuiAltScreen } from "@earendil-works/pi-tui"
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 // All mock functions must be vi.hoisted — vi.mock is hoisted and its factory
@@ -113,7 +113,7 @@ import { makeBackspaceKeybindings, makeEditor } from "../components/__mocks__/ed
 import { PNG_SIGNATURE, RIFF_SIGNATURE, WEBP_SIGNATURE } from "../utils/image-utils.js"
 import { createContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
-import { createSideChatHost } from "./__mocks__/side-chat-host.js"
+import { createSideChatHost, frameBox, frameOf } from "./__mocks__/side-chat-host.js"
 import clipboardImageExtension, { __resetClipboardImageForTest } from "./clipboard-image.js"
 import { __resetVisionGateForTest } from "./vision-gate.js"
 
@@ -756,18 +756,25 @@ describe("clipboard-image extension", () => {
 			expect(mockInsertTextAtPromptCursor).toHaveBeenCalledWith("[Image #2]")
 		})
 
-		it("remounts the draft preview widget after extension reload", () => {
+		it("disposes and recreates the draft preview overlay after extension reload", () => {
+			const firstHandle = { hide: vi.fn() }
+			const secondHandle = { hide: vi.fn() }
+			const showOverlay = vi.fn().mockReturnValueOnce(firstHandle).mockReturnValueOnce(secondHandle)
+			const host = mockGetSideChatHost()
+			if (!host) throw new Error("side-chat host missing")
+			Object.assign(host, {
+				ui: { ...host.ui, showOverlay },
+				mainEditor: () => ({ getCursor: () => ({ line: 0, col: 0 }), getLines: () => [] }),
+			})
 			const { pi, ctx } = startVisionSession()
 			const p = join(tmpDir, "cat.png")
 			writeFileSync(p, PNG_BYTES)
 			drop(p)
-			vi.mocked(ctx.ui.setWidget).mockClear()
 
 			startSession(pi, ctx, "reload")
 
-			expect(ctx.ui.setWidget).toHaveBeenCalledWith("clipboard-image-preview", expect.any(Function), {
-				placement: "aboveEditor",
-			})
+			expect(firstHandle.hide).toHaveBeenCalledOnce()
+			expect(showOverlay).toHaveBeenCalledTimes(2)
 		})
 
 		it("marker removal detaches the pending drop and clears the indicator", async () => {
@@ -1075,17 +1082,25 @@ describe("clipboard-image extension", () => {
 	})
 
 	describe("paste", () => {
-		function createPreviewWidget(ctx: ReturnType<typeof makeMockCtx>) {
-			const content = vi.mocked(ctx.ui.setWidget).mock.calls.at(-1)?.[1]
-			expect(typeof content).toBe("function")
-			if (typeof content !== "function") throw new Error("preview widget factory missing")
-			return content({ requestRender: vi.fn(), terminal: { rows: 40 } } as never, ctx.ui.theme)
-		}
-
-		it("shows the above-editor preview without installing mouse handling", async () => {
+		it("follows paste, alternate-screen and cursor changes, then disposes on submit", async () => {
 			const capabilities = { ...getCapabilities() }
 			try {
 				setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false })
+				const { editor } = makeEditor(makeBackspaceKeybindings())
+				const altScreen = new TuiAltScreen(
+					{ columns: 80, rows: 24, write: () => {}, hideCursor: () => {} } as never,
+					false,
+				)
+				const host = mockGetSideChatHost()
+				if (!host) throw new Error("side-chat host missing")
+				const frame = frameOf(80, 24, [frameBox(editor, { x: 0, y: 18, width: 80, height: 6 })])
+				Object.assign(host, {
+					mainEditor: () => editor,
+					mainEditorContainer: () => editor,
+					ui: altScreen,
+					frame: () => frame,
+				})
+				mockInsertTextAtPromptCursor.mockImplementation((text) => editor.handleInput(`\x1b[200~${text}\x1b[201~`))
 				const pi = makeMockPi()
 				clipboardImageExtension(pi)
 				const ctx = makeMockCtx()
@@ -1093,66 +1108,22 @@ describe("clipboard-image extension", () => {
 				mockReadClipboardImage.mockResolvedValue({ bytes: Buffer.from([1, 2, 3, 4]), mimeType: "image/png" })
 				pasteHandler?.()
 				await settle()
-				const widget = createPreviewWidget(ctx)
+				const base = Array.from({ length: 24 }, (_, row) => `chat row ${row}`)
+				const draw = () => Reflect.get(altScreen, "compositeOverlays").call(altScreen, base, 80, 24) as string[]
 
-				expect(widget.render(80).some((line: string) => line.includes("\x1b_G"))).toBe(true)
-				expect(widget.handleMouse).toBeUndefined()
-			} finally {
-				setCapabilities(capabilities)
-			}
-		})
-
-		it("suppresses draft previews in normal-screen output and restores them on resume", async () => {
-			const capabilities = { ...getCapabilities() }
-			try {
-				setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false })
-				const pi = makeMockPi()
-				clipboardImageExtension(pi)
-				const ctx = makeMockCtx()
-				startSession(pi, ctx)
-				mockReadClipboardImage.mockResolvedValue({ bytes: Buffer.from([1, 2, 3, 4]), mimeType: "image/png" })
-				pasteHandler?.()
-				await settle()
-				const widget = createPreviewWidget(ctx)
-
-				expect(widget.render(80).some((line: string) => line.includes("\x1b_G"))).toBe(true)
+				expect(draw().join("\n")).toContain("┌")
 				mockPreviewAltScreenActive.value = false
-				expect(widget.render(80)).toEqual([])
+				expect(draw()).toEqual(base)
 				mockPreviewAltScreenActive.value = true
-				expect(widget.render(80).some((line: string) => line.includes("\x1b_G"))).toBe(true)
-			} finally {
-				setCapabilities(capabilities)
-			}
-		})
+				expect(draw().join("\n")).toContain("┌")
+				editor.handleInput(" ")
+				expect(draw()).toEqual(base)
+				editor.handleInput("\x7f")
+				expect(draw().join("\n")).toContain("┌")
 
-		it("shows a pending image immediately", async () => {
-			const capabilities = { ...getCapabilities() }
-			try {
-				setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false })
-				const pi = makeMockPi()
-				clipboardImageExtension(pi)
-				const ctx = makeMockCtx()
-				startSession(pi, ctx)
-				mockReadClipboardImage.mockResolvedValue({ bytes: Buffer.from([1, 2, 3, 4]), mimeType: "image/png" })
-				pasteHandler?.()
-				await settle()
-				const widget = createPreviewWidget(ctx)
-
-				expect(widget.render(80).some((line: string) => line.includes("\x1b_G"))).toBe(true)
-				mockPreviewTuiMode.value = "regular"
-				expect(widget.render(80)).toEqual([])
-				mockPreviewTuiMode.value = "fullscreen"
-				expect(widget.render(80).some((line: string) => line.includes("\x1b_G"))).toBe(true)
-
-				mockReadClipboardImage.mockResolvedValue({ bytes: Buffer.from([5, 6, 7, 8]), mimeType: "image/png" })
-				pasteHandler?.()
-				await settle()
-				const latestData = Buffer.from([5, 6, 7, 8]).toString("base64")
-				const firstData = Buffer.from([1, 2, 3, 4]).toString("base64")
-				const lines = widget.render(80)
-				expect(lines.filter((line: string) => line.includes("\x1b_G"))).toHaveLength(1)
-				expect(lines.some((line: string) => line.includes(latestData))).toBe(true)
-				expect(lines.some((line: string) => line.includes(firstData))).toBe(true)
+				await callInput(pi, ctx, { text: "[Image #1]", images: [img("first-turn")], source: "interactive" })
+				expect(Reflect.get(altScreen, "overlayStack")).toHaveLength(0)
+				expect(draw()).toEqual(base)
 			} finally {
 				setCapabilities(capabilities)
 			}

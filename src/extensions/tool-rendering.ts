@@ -701,7 +701,6 @@ function appendUserImagePreviews(
 			width,
 			availableWidth: Math.max(1, width - rightPaddingCells),
 			configuredWidth: state.imageWidthCells,
-			align: "left",
 			color: (text) => liveTheme()?.fg("userMessageText", text) ?? text,
 		},
 		sessionId,

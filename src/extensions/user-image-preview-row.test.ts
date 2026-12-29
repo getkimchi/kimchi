@@ -61,7 +61,6 @@ function gallery(images: UserImagePreviewEntry[], overrides: Partial<GalleryOpti
 		availableWidth: overrides.availableWidth ?? 30,
 		configuredWidth: overrides.configuredWidth ?? 28,
 		maxHeightCells: overrides.maxHeightCells,
-		align: overrides.align ?? "left",
 		color: (text) => text,
 	})
 }
@@ -255,29 +254,27 @@ describe("user image preview layout", () => {
 		count,
 		expectedWidths,
 	}) => {
-		for (const align of ["left", "right"] as const) {
-			const images = entries(count, "small")
-			images[Math.floor(count / 2)].visibility = "expanded"
-			const rendered = gallery(images, { width, availableWidth: width, configuredWidth: 60, align })
-			const topBorder = rendered.lines.find((line) => line.includes("┌")) ?? ""
-			const cells = [...topBorder.matchAll(/┌(─*)┐/g)].map((match) => ({
-				start: match.index ?? 0,
-				width: (match[1]?.length ?? 0) + 2,
-			}))
+		const images = entries(count, "small")
+		images[Math.floor(count / 2)].visibility = "expanded"
+		const rendered = gallery(images, { width, availableWidth: width, configuredWidth: 60 })
+		const topBorder = rendered.lines.find((line) => line.includes("┌")) ?? ""
+		const cells = [...topBorder.matchAll(/┌(─*)┐/g)].map((match) => ({
+			start: match.index ?? 0,
+			width: (match[1]?.length ?? 0) + 2,
+		}))
 
-			expect(cells.map(({ width }) => width)).toEqual(expectedWidths)
-			expect(rendered.regions).toEqual(
-				cells.map(({ start, width: end }) => ({
-					id: expect.any(Number),
-					startX: start,
-					endX: start + end,
-					startY: 0,
-					endY: rendered.lines.length,
-				})),
-			)
-			for (const line of rendered.lines) {
-				expect(visibleWidth(stripImageSequences(line))).toBeLessThanOrEqual(width)
-			}
+		expect(cells.map(({ width }) => width)).toEqual(expectedWidths)
+		expect(rendered.regions).toEqual(
+			cells.map(({ start, width: end }) => ({
+				id: expect.any(Number),
+				startX: start,
+				endX: start + end,
+				startY: 0,
+				endY: rendered.lines.length,
+			})),
+		)
+		for (const line of rendered.lines) {
+			expect(visibleWidth(stripImageSequences(line))).toBeLessThanOrEqual(width)
 		}
 	})
 
@@ -313,7 +310,6 @@ describe("user image preview layout", () => {
 				width: 80,
 				availableWidth: 77,
 				configuredWidth: 60,
-				align: "left",
 				color: (text) => text,
 			})
 
@@ -368,23 +364,17 @@ describe("user image preview layout", () => {
 		expect(rendered.lines.at(-1)).toBe("+2 images")
 	})
 
-	it("keeps non-image rows within the terminal for every count, size, alignment and width", () => {
+	it("keeps non-image rows within the terminal for every count, size and width", () => {
 		for (const width of [10, 20, 50, 80, 120, 200]) {
 			for (const count of [1, 2, 3, 5]) {
 				for (const visibility of ["small", "expanded", "configured"] as const) {
-					for (const align of ["left", "right"] as const) {
-						const lines = gallery(entries(count, visibility), {
-							width,
-							availableWidth: width,
-							configuredWidth: 60,
-							align,
-						}).lines
-						for (const line of lines.filter((line) => !line.includes("\x1b_G"))) {
-							expect(
-								visibleWidth(line),
-								`${count} ${visibility} ${align} images at width ${width}`,
-							).toBeLessThanOrEqual(width)
-						}
+					const lines = gallery(entries(count, visibility), {
+						width,
+						availableWidth: width,
+						configuredWidth: 60,
+					}).lines
+					for (const line of lines.filter((line) => !line.includes("\x1b_G"))) {
+						expect(visibleWidth(line), `${count} ${visibility} images at width ${width}`).toBeLessThanOrEqual(width)
 					}
 				}
 			}

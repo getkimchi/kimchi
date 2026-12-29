@@ -38,7 +38,6 @@ interface UserImagePreviewGalleryOptions {
 	availableWidth: number
 	configuredWidth: number
 	maxHeightCells?: number
-	align: "left" | "right"
 	color: (text: string) => string
 }
 
@@ -188,13 +187,11 @@ function renderGallery(
 	}
 	const rowCount = Math.max(0, ...rendered.map(({ imageLines }) => imageLines.length))
 	if (rowCount === 0) return { lines: [], regions: [] }
-	const renderedWidth = rendered.reduce((total, { cellWidth }) => total + cellWidth, 0)
-	const pad = options.align === "right" ? " ".repeat(Math.max(0, availableWidth - renderedWidth)) : ""
 	const rowLines: string[] = []
 	for (let row = 0; row < rowCount; row++) {
-		rowLines.push(pad + rendered.map(({ imageLines, cellWidth }) => imageLines[row] ?? " ".repeat(cellWidth)).join(""))
+		rowLines.push(rendered.map(({ imageLines, cellWidth }) => imageLines[row] ?? " ".repeat(cellWidth)).join(""))
 	}
-	let nextRegionX = pad.length
+	let nextRegionX = 0
 	const regions =
 		rendered.length === 1
 			? // The whole single-preview row cycles its only image; galleries need per-cell identity.
@@ -205,6 +202,6 @@ function renderGallery(
 					return { id: entry.id, startX, endX: nextRegionX, startY: 0, endY: rowLines.length }
 				})
 	const remainder = entries.length - shown.length
-	if (remainder > 0) rowLines.push(pad + options.color(`+${remainder} images`))
+	if (remainder > 0) rowLines.push(options.color(`+${remainder} images`))
 	return { lines: rowLines, regions }
 }

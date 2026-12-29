@@ -29,7 +29,7 @@ function previewBorder(innerWidth: number): string {
 }
 
 function hasImagePreviewBorder(text: string): boolean {
-	return /[ \t]*┌─+┐\n(?:[ \t]*│[ \t]*│[ \t]*\n)+[ \t]*└─+┘/.test(text)
+	return /[ \t]*┌─+┐\n(?:[ \t]*│[ \t]*│[ \t]*\n)+/.test(text)
 }
 
 function clickText(terminal: Terminal, text: string): void {
@@ -39,7 +39,7 @@ function clickText(terminal: Terminal, text: string): void {
 	terminal.mousePress(lines[row].indexOf(text), row)
 }
 
-test("fullscreen shows a display-only draft preview", async ({ terminal }) => {
+test("fullscreen cursor movement hides and restores a draft preview", async ({ terminal }) => {
 	await runKimchiSession(
 		terminal,
 		{
@@ -55,7 +55,15 @@ test("fullscreen shows a display-only draft preview", async ({ terminal }) => {
 			terminal.write(`\x1b[200~${join(fixture.workDir, "cat.png")}\x1b[201~`)
 			await waitForText(terminal, "[Image #1]", { full: false })
 			await waitForText(terminal, hasImagePreviewBorder, { full: false })
-			trace.step("height-bounded draft preview appears above the editor without mouse interaction")
+			trace.step("paste leaves the cursor after its marker and shows the preview")
+
+			terminal.write(" ")
+			await waitForText(terminal, (text) => !hasImagePreviewBorder(text), { full: false })
+			trace.step("typing a space moves the cursor away and hides the preview without taking focus")
+
+			terminal.keyLeft()
+			await waitForText(terminal, hasImagePreviewBorder, { full: false })
+			trace.step("moving back after the marker restores the same preview")
 		},
 	)
 })

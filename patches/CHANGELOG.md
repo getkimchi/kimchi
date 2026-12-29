@@ -15,6 +15,18 @@ next rebaser must avoid. Keep patch headers to the three durable fields.
 
 ---
 
+## pi-tui 1.6.0 (mid-version, additive) — image-aware overlays beside base images
+
+`compositeTuiLine` originally returned immediately for every line holding an image, so a draft-preview overlay lost that row even when its rectangle did not intersect the sent image. Text slicing also discarded image payloads on both base and overlay lines.
+
+The compositor now checks the image's horizontal extent before deciding whether the base line must pass through unchanged. For non-intersecting lines, text composition retains the normal overlay behavior. Complete Kitty transmissions—including every continuation chunk—are represented by one zero-column OSC placeholder during slicing and restored in one regex pass over the composed output. Work is skipped when neither line holds an image.
+
+Native iTerm2 base rows pass through unchanged: fullscreen never uses that protocol here. Crop-safe iTerm2 releases select Kitty, and older or unidentified versions suppress previews. Native iTerm2 reserves physical cursor columns, so ordinary overlay text slicing would place the overlay incorrectly; the lambda explicitly documents that boundary instead of drawing at the wrong column.
+
+Tests cover physical cursor columns on both protocols, full payload integrity beside overlays, one placeholder per transmission regardless of payload size, and native iTerm2 pass-through. A real `Image.render` probe at 2 MB measured single-digit milliseconds after the optimization. `src/extensions/draft-image-preview.test.ts` owns these regressions. Remove this hunk when upstream preserves every image transmission during non-intersecting overlay compositing with equivalent horizontal checks and linear preservation behavior.
+
+---
+
 ## pi-tui 1.6.0 (mid-version, additive) — fullscreen Kitty images in iTerm2 3.7.7+
 
 iTerm2 supports Kitty images, and its 3.7.7 release included commit

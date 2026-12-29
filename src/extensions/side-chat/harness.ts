@@ -347,6 +347,8 @@ export interface SideChatHost {
 	markdownTheme(): MarkdownTheme
 	toolDefinition(name: string): ToolDefinition | undefined
 	mainEditor(): DecoratableEditor
+	/** The live editor's layout container, whose rectangle owns overlay anchoring. */
+	mainEditorContainer(): Component | undefined
 	/**
 	 * The main session's active modal dialog: a permission ask (`ctx.ui.select`),
 	 * an extension input/editor, a `ctx.ui.custom` dialog in the editor slot (the
@@ -425,6 +427,11 @@ export function resolveModalDialog(mode: ModalDialogSource): Component | undefin
 	return child && child !== mode.editor ? child : undefined
 }
 
+function isRenderableEditorContainer(value: unknown): value is Component {
+	const candidate = value as Partial<Component>
+	return typeof candidate.render === "function" && typeof candidate.invalidate === "function"
+}
+
 /** The live interactive session; undefined before `InteractiveMode.init`, outside the TUI, or when not installed. */
 export function getSideChatHost(): SideChatHost | undefined {
 	const mode = installState === "installed" ? activeMode : undefined
@@ -444,6 +451,10 @@ export function getSideChatHost(): SideChatHost | undefined {
 		markdownTheme: () => mode.getMarkdownThemeWithSettings(),
 		toolDefinition: (name) => mode.getRegisteredToolDefinition(name),
 		mainEditor: () => mode.editor,
+		mainEditorContainer: () => {
+			const container = mode.editorContainer
+			return isRenderableEditorContainer(container) ? container : undefined
+		},
 		modalDialog,
 		focusComponent,
 		focusMainEditor: () => focusComponent(mode.editor),
