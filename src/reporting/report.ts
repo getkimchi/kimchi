@@ -290,8 +290,12 @@ function gateChanged(changedRuntime: Runtime): void {
 				if (!changedRuntime.options.gate.policyKnown()) break
 				const account = changedRuntime.options.gate.account()
 				held = held.filter((entry) => entry.account !== account)
-				const discarded = takePending(changedRuntime.options.pendingDir, account, clock(changedRuntime.options))
-				discarded.done(true)
+				// One take returns at most 20 reports and re-homes the others, so repeat until none is left.
+				for (let round = 0; round < 50; round++) {
+					const batch = takePending(changedRuntime.options.pendingDir, account, clock(changedRuntime.options))
+					batch.done(true)
+					if (batch.entries.length === 0) break
+				}
 				discardRunCounts(changedRuntime.options.runCountsDir, account, clock(changedRuntime.options))
 				break
 			}

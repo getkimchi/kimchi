@@ -471,6 +471,30 @@ describe("Sentry destination", () => {
 		await expect(subject.destination.flush(1000)).resolves.toBe(true)
 	})
 
+	it("fails reports and run counts dropped after a rate-limit response", async () => {
+		const fetchMock = vi.fn(async () => new Response(null, { status: 429 }))
+		vi.stubGlobal("fetch", fetchMock)
+		const subject = fixture(() => true, false)
+		subject.destination.send(record())
+		await expect(subject.destination.flush(1000)).resolves.toBe(false)
+		subject.destination.send(record())
+		await expect(subject.destination.flush(1000)).resolves.toBe(false)
+
+		const sendRunCounts = subject.destination.sendRunCounts
+		if (!sendRunCounts) throw new Error("missing run-count destination")
+		const bucket = {
+			hour: "2026-01-07T23:00:00.000Z",
+			release: "1.2.3",
+			channel: "release" as const,
+			exited: 1,
+			errored: 0,
+			crashed: 0,
+		}
+		await expect(sendRunCounts([bucket])).resolves.toBe(false)
+		await expect(sendRunCounts([bucket])).resolves.toBe(false)
+		expect(fetchMock).toHaveBeenCalledTimes(2)
+	})
+
 	it("resolves flush for settled reports while a run-count request remains unanswered", async () => {
 		const responses: Array<(response: Response) => void> = []
 		const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
