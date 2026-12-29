@@ -60,6 +60,7 @@ function gallery(images: UserImagePreviewEntry[], overrides: Partial<GalleryOpti
 		width: overrides.width ?? 120,
 		availableWidth: overrides.availableWidth ?? 30,
 		configuredWidth: overrides.configuredWidth ?? 28,
+		maxHeightCells: overrides.maxHeightCells,
 		align: overrides.align ?? "left",
 		color: (text) => text,
 	})
@@ -72,6 +73,12 @@ function columnsBefore(line: string, token: string | RegExp): number[] {
 		// biome-ignore lint/suspicious/noControlCharactersInRegex: iTerm2 reservation sequence
 		return visibleWidth(prefix.replace(/\x1b\[\d+A/g, ""))
 	})
+}
+
+/** Physical cursor cells: Kitty payloads occupy zero; each iTerm2 payload occupies its declared cell width. */
+function physicalCursorCells(line: string): number {
+	const imageCells = [...line.matchAll(/width=(\d+)/g)].reduce((total, match) => total + Number(match[1]), 0)
+	return Array.from(stripImageSequences(line)).length + imageCells
 }
 
 function rightBorderColumns(line: string): number[] {
@@ -167,6 +174,26 @@ describe("user image preview layout", () => {
 		expect(visibleWidth(topBorder ?? "")).toBe(22)
 		expect(rendered.lines.some((line) => line.includes(PNG))).toBe(true)
 		expect(rendered.regions.map((region) => region.id)).toEqual([1])
+	})
+
+	it("keeps height-bounded gallery rows contiguous and at one physical cursor width", () => {
+		for (const protocol of ["kitty", "iterm2"] as const) {
+			setCapabilities({ images: protocol, trueColor: true, hyperlinks: false })
+			const rendered = gallery([portraitEntry(1), landscapeEntry(2)], {
+				availableWidth: 120,
+				configuredWidth: 60,
+				maxHeightCells: 6,
+			})
+			const topBorder = rendered.lines[0] ?? ""
+			const expectedWidth = physicalCursorCells(topBorder)
+			const secondFrameStart = topBorder.indexOf("┌", 1)
+
+			expect(secondFrameStart).toBeGreaterThan(0)
+			expect(physicalCursorCells(topBorder.slice(0, secondFrameStart))).toBe(secondFrameStart)
+			for (const line of rendered.lines) {
+				expect(physicalCursorCells(line), protocol).toBe(expectedWidth)
+			}
+		}
 	})
 
 	it("places every image and right border at its allocated cells on both protocols", () => {

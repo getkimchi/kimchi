@@ -115,12 +115,12 @@ function renderBorderedImage(
 	const bottom = color(`└${"─".repeat(framedWidth)}┘`)
 	const content = body.map((line: string) => {
 		const pixels = line.replaceAll(KITTY_TRANSMISSION_PREFIX, KITTY_BELOW_TEXT_PREFIX)
-		const extent = getImageLineExtent(pixels)
-		const imageWidth = extent ? extent.endCol - extent.startCol : framedWidth
-		const padding =
-			fitFrameToScaledImage || pixels.includes(ITERM2_IMAGE_PREFIX)
-				? Math.max(0, framedWidth - imageWidth)
-				: framedWidth
+		let padding = framedWidth
+		if (pixels.includes(ITERM2_IMAGE_PREFIX)) {
+			const extent = getImageLineExtent(pixels)
+			const imageWidth = extent ? extent.endCol - extent.startCol : framedWidth
+			padding = Math.max(0, framedWidth - imageWidth)
+		}
 		// Real padding keeps measured and physical columns aligned. The trade-off
 		// is that WezTerm may clear the image's first row under these spaces.
 		return `${color("│")}${pixels}${" ".repeat(padding)}${color("│")}`
