@@ -1,16 +1,9 @@
 import type { KeybindingsManager } from "@earendil-works/pi-coding-agent"
 import { CustomEditor, type Theme } from "@earendil-works/pi-coding-agent"
-import type { EditorTheme, TUI, TuiMouseEvent } from "@earendil-works/pi-tui"
+import type { EditorTheme, TUI } from "@earendil-works/pi-tui"
 import { isKittyProtocolActive, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui"
 import { RST_FG } from "../ansi.js"
-import {
-	collectImageMarkerRegions,
-	imagePreviewRegionAt,
-	leadingImageMarker,
-	parseImageMarkers,
-	trailingImageMarker,
-} from "../utils/image-marker.js"
-import { shouldOpenImageInDefaultViewer } from "../utils/image-open.js"
+import { leadingImageMarker, parseImageMarkers, trailingImageMarker } from "../utils/image-marker.js"
 
 /** What the editor saw before it handled an Esc. */
 export interface AfterEscape {
@@ -64,8 +57,6 @@ export class PromptEditor extends CustomEditor {
 	 * a fully restored marker (e.g. undo) re-arms it.
 	 */
 	onImageMarkersEdited?: (presentIds: Set<number>) => void
-	/** Return true when a draft-chip click toggled a preview or opened its default viewer. */
-	onImageMarkerClick?: (id: number, openDefaultViewer: boolean) => boolean
 	/**
 	 * Buffer for a bracketed paste whose opener arrived without its closer in
 	 * the same input chunk. We cannot defer this to upstream: upstream completes
@@ -150,16 +141,6 @@ export class PromptEditor extends CustomEditor {
 		const tw = visibleWidth(truncated)
 		const pad = " ".repeat(Math.max(0, width - tw))
 		return `${pad}${muted}${truncated}${RST_FG}`
-	}
-
-	override handleMouse(event: TuiMouseEvent) {
-		if (event.type === "click" && event.button === "left" && this.onImageMarkerClick) {
-			const region = imagePreviewRegionAt(collectImageMarkerRegions(this.render(event.width)), event.x, event.y)
-			if (region && this.onImageMarkerClick(region.id, shouldOpenImageInDefaultViewer(event.ctrl))) {
-				return { handled: true }
-			}
-		}
-		return super.handleMouse(event)
 	}
 
 	override handleInput(data: string) {

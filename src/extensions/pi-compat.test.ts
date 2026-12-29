@@ -14,14 +14,12 @@
 import {
 	AssistantMessageComponent,
 	initTheme,
-	SettingsSelectorComponent,
 	ToolExecutionComponent,
 	UserMessageComponent,
 } from "@earendil-works/pi-coding-agent"
 import { Container } from "@earendil-works/pi-tui"
-import { beforeAll, describe, expect, it, vi } from "vitest"
+import { beforeAll, describe, expect, it } from "vitest"
 import { patchUserMessageRender } from "./tool-rendering.js"
-import { patchUserImagePreviewSettingsEntry } from "./user-image-preview-settings-ui.js"
 
 // ToolExecutionComponent and UserMessageComponent constructors access the theme
 // singleton at construction time. Initialise it once with the default theme so
@@ -237,31 +235,9 @@ describe("Container prototype compatibility (patchGlobalToolBorders)", () => {
 		expect(typeof proto.render).toBe("function")
 	})
 
-	it("has prototype.addChild as a function", () => {
-		const proto = Container.prototype as unknown as Record<string, unknown>
-		expect(typeof proto.addChild).toBe("function")
-	})
-
 	it("render() on a bare Container returns a string array", () => {
 		const c = new Container()
 		const lines = c.render(40)
 		expect(Array.isArray(lines)).toBe(true)
-	})
-
-	it("real addChild patch injects the settings row and preserves original children", () => {
-		patchUserImagePreviewSettingsEntry()
-		const selector = new Container()
-		Object.setPrototypeOf(selector, SettingsSelectorComponent.prototype)
-		const settingsList = { items: [], onChange: vi.fn() }
-
-		selector.addChild(settingsList as any)
-
-		expect(selector.children).toContain(settingsList)
-		expect(settingsList.items).toHaveLength(1)
-		expect(settingsList.items[0]).toMatchObject({
-			id: "user-image-previews",
-			label: "User image previews",
-			values: ["on-click", "always"],
-		})
 	})
 })

@@ -1,6 +1,3 @@
-import { visibleWidth } from "@earendil-works/pi-tui"
-import { extractAnsiCode } from "@earendil-works/pi-tui/dist/utils.js"
-
 /**
  * The canonical inline `[Image #N]` marker format shared by the prompt
  * editor (atomic delete/jump, marker-set sync) and the clipboard-image
@@ -15,56 +12,6 @@ import { extractAnsiCode } from "@earendil-works/pi-tui/dist/utils.js"
 const MARKER_RE = /\[Image #(\d+)\]/g
 const TRAILING_MARKER_RE = /\[Image #(\d+)\]$/
 const LEADING_MARKER_RE = /^\[Image #(\d+)\]/
-const HIT_MARKER_RE = /\[Image\s+#(\d+)\]/g
-
-export interface ImagePreviewHitRegion {
-	id: number
-	startX: number
-	endX: number
-	startY: number
-	endY: number
-}
-
-function withoutTerminalControls(line: string): string {
-	let result = ""
-	for (let index = 0; index < line.length; ) {
-		const ansi = extractAnsiCode(line, index)
-		if (ansi) {
-			index += ansi.length
-			continue
-		}
-		const character = String.fromCodePoint(line.codePointAt(index) ?? 0)
-		result += character
-		index += character.length
-	}
-	return result
-}
-
-/** Image marker hit rectangles measured in terminal cells on decorated lines. */
-export function collectImageMarkerRegions(
-	lines: readonly string[],
-	include: (id: number) => boolean = () => true,
-): ImagePreviewHitRegion[] {
-	const regions: ImagePreviewHitRegion[] = []
-	for (let y = 0; y < lines.length; y++) {
-		const plain = withoutTerminalControls(lines[y])
-		for (const match of plain.matchAll(HIT_MARKER_RE)) {
-			const id = Number(match[1])
-			if (match.index === undefined || !include(id)) continue
-			const startX = visibleWidth(plain.slice(0, match.index))
-			regions.push({ id, startX, endX: startX + visibleWidth(match[0]), startY: y, endY: y + 1 })
-		}
-	}
-	return regions
-}
-
-export function imagePreviewRegionAt(
-	regions: readonly ImagePreviewHitRegion[],
-	x: number,
-	y: number,
-): ImagePreviewHitRegion | undefined {
-	return regions.find((region) => x >= region.startX && x < region.endX && y >= region.startY && y < region.endY)
-}
 
 /** Render the canonical `[Image #N]` marker for an id. */
 export function buildImageMarker(id: number): string {

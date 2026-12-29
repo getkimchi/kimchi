@@ -24,7 +24,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import {
 	cycleUserImagePreviewVisibility,
 	renderUserImagePreviewGallery,
-	resolveUserImagePreviewVisibility,
 	type UserImagePreviewEntry,
 	type UserImagePreviewVisibility,
 } from "./user-image-preview-row.js"
@@ -63,7 +62,6 @@ function gallery(
 		width: overrides.width ?? 120,
 		availableWidth: overrides.availableWidth ?? 30,
 		configuredWidth: overrides.configuredWidth ?? 28,
-		selectedId: overrides.selectedId,
 		align: overrides.align ?? "left",
 		color: (text) => text,
 	})
@@ -242,18 +240,18 @@ describe("user image preview layout", () => {
 		expect(() => gallery(entries(2, "small"), { availableWidth: 120, configuredWidth: 1 })).not.toThrow()
 	})
 
-	it("keeps a selected older image inside the three-image cap and shows the remainder", () => {
+	it("caps the gallery at the latest three images and summarizes the unreachable remainder", () => {
 		const rendered = gallery(entries(5, "expanded", { ...source, data: SECOND_PNG }), {
 			width: 160,
 			availableWidth: 157,
 			configuredWidth: 60,
-			selectedId: 1,
 		})
 		const imageLine = rendered.lines.find((line) => line.includes("\x1b_G")) ?? ""
 
-		expect(imageLine).toContain(SECOND_PNG)
+		expect(imageLine).not.toContain(SECOND_PNG)
 		expect(imageLine.split("\x1b_G")).toHaveLength(4)
 		expect(imageLine).toContain("c=50")
+		expect(rendered.regions.map((region) => region.id)).toEqual([3, 4, 5])
 		expect(rendered.lines.at(-1)).toBe("+2 images")
 	})
 
@@ -525,15 +523,12 @@ describe("fullscreen Kitty lifecycle and jump label", () => {
 
 describe("user image preview visibility", () => {
 	it.each([
-		{ mode: "on-click", count: 1, selection: undefined, shown: "collapsed", next: "small" },
-		{ mode: "on-click", count: 1, selection: "small", shown: "small", next: "expanded" },
-		{ mode: "on-click", count: 1, selection: "expanded", shown: "expanded", next: "collapsed" },
-		{ mode: "always", count: 1, selection: undefined, shown: "configured", next: "expanded" },
-		{ mode: "always", count: 2, selection: undefined, shown: "small", next: "expanded" },
-		{ mode: "always", count: 2, selection: "expanded", shown: "expanded", next: "small" },
-		{ mode: "always", count: 2, selection: "collapsed", shown: "small", next: "expanded" },
-	] as const)("resolves and cycles $mode/$count images from $selection", ({ mode, count, selection, shown, next }) => {
-		expect(resolveUserImagePreviewVisibility(selection, mode, count)).toBe(shown)
-		expect(cycleUserImagePreviewVisibility(selection, mode, count)).toBe(next)
+		{ count: 1, selection: undefined, next: "expanded" },
+		{ count: 1, selection: "expanded", next: "configured" },
+		{ count: 2, selection: undefined, next: "expanded" },
+		{ count: 2, selection: "expanded", next: "small" },
+		{ count: 2, selection: "small", next: "expanded" },
+	] as const)("cycles $count images from $selection", ({ count, selection, next }) => {
+		expect(cycleUserImagePreviewVisibility(selection, count)).toBe(next)
 	})
 })

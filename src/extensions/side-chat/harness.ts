@@ -200,8 +200,14 @@ export function rectContains(rect: LayoutRect, x: number, y: number): boolean {
 	return x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height
 }
 
+/** Preview-only activity: suppress image output after the alternate screen closes. */
+export function isAltScreenPreviewActive(renderer: unknown): boolean {
+	return renderer instanceof TuiAltScreen && Reflect.get(renderer, "altScreenActive") === true
+}
+
 /** Private `TuiAltScreen` members the side chat reads. */
 interface AltScreenInternals {
+	altScreenActive: boolean
 	currentLayout?: Frame
 	selectionPressActive: boolean
 	getSelectionBounds(): SelectionBounds | undefined
@@ -337,6 +343,7 @@ export interface SideChatHost {
 	readonly editorTheme: EditorTheme
 	readonly outputPad: number
 	isFullscreen(): boolean
+	isUserImagePreviewFullscreen(): boolean
 	markdownTheme(): MarkdownTheme
 	toolDefinition(name: string): ToolDefinition | undefined
 	mainEditor(): DecoratableEditor
@@ -433,6 +440,7 @@ export function getSideChatHost(): SideChatHost | undefined {
 		editorTheme: mode.defaultEditor.theme,
 		outputPad: mode.outputPad,
 		isFullscreen: () => isViewportTUI(mode.renderer),
+		isUserImagePreviewFullscreen: () => isAltScreenPreviewActive(altScreen()),
 		markdownTheme: () => mode.getMarkdownThemeWithSettings(),
 		toolDefinition: (name) => mode.getRegisteredToolDefinition(name),
 		mainEditor: () => mode.editor,

@@ -289,15 +289,6 @@ export function setImageMarkersEditedHandler(handler: (presentIds: Set<number>) 
 	imageMarkersEditedHandler = handler
 }
 
-// Registered by the clipboard-image extension: normal left clicks toggle a
-// draft preview; the editor reports an OS-level command click separately.
-// Return false to let the editor handle an unavailable preview click normally.
-let imageMarkerClickHandler: ((id: number, openDefaultViewer: boolean) => boolean) | undefined
-
-export function setImageMarkerClickHandler(handler: (id: number, openDefaultViewer: boolean) => boolean): void {
-	imageMarkerClickHandler = handler
-}
-
 /** Insert text at the prompt editor's cursor (used for inline image markers). */
 export function insertTextAtPromptCursor(text: string): void {
 	currentEditor?.insertTextAtCursor(text)
@@ -547,9 +538,6 @@ export default function uiExtension(pi: ExtensionAPI) {
 			}
 			if (imageMarkersEditedHandler) {
 				editor.onImageMarkersEdited = imageMarkersEditedHandler
-			}
-			if (imageMarkerClickHandler) {
-				editor.onImageMarkerClick = imageMarkerClickHandler
 			}
 			if (currentSessionIndicatorText) {
 				editor.setSessionIndicator(currentSessionIndicatorText)

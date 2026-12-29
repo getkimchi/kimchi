@@ -1,31 +1,4 @@
-import { readConfigSetting, writeConfigSetting } from "../config/settings.js"
-
-export const USER_IMAGE_PREVIEW_MODES = ["on-click", "always"] as const
-export type UserImagePreviewMode = (typeof USER_IMAGE_PREVIEW_MODES)[number]
-
-const SETTINGS_KEY = "userImagePreviews"
-const DEFAULT_MODE: UserImagePreviewMode = "always"
-
-export function isUserImagePreviewMode(value: unknown): value is UserImagePreviewMode {
-	return USER_IMAGE_PREVIEW_MODES.includes(value as UserImagePreviewMode)
-}
-
-export function readUserImagePreviewMode(): UserImagePreviewMode {
-	return readConfigSetting(SETTINGS_KEY, isUserImagePreviewMode, DEFAULT_MODE)
-}
-
-export function writeUserImagePreviewMode(mode: UserImagePreviewMode): { ok: true } | { ok: false; error: string } {
-	try {
-		writeConfigSetting(SETTINGS_KEY, mode)
-		renderSettingsCache = undefined
-		return { ok: true }
-	} catch (error) {
-		return { ok: false, error: error instanceof Error ? error.message : String(error) }
-	}
-}
-
 export interface UserImagePreviewDisplaySettings {
-	previewMode: UserImagePreviewMode
 	showImages: boolean
 	imageWidthCells: number
 }
@@ -48,7 +21,6 @@ export function readUserImagePreviewDisplaySettings(
 	const entry = {
 		provider,
 		value: {
-			previewMode: readUserImagePreviewMode(),
 			showImages: terminal?.showImages ?? true,
 			imageWidthCells: Math.max(1, Math.floor(terminal?.imageWidthCells ?? 60)),
 		},

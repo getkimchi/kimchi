@@ -1,8 +1,6 @@
 import type { ImageContent } from "@earendil-works/pi-ai"
 import { Image } from "@earendil-works/pi-tui"
 import { getImageLineExtent } from "@earendil-works/pi-tui/dist/terminal-image.js"
-import type { ImagePreviewHitRegion } from "../utils/image-marker.js"
-import type { UserImagePreviewMode } from "./user-image-preview-settings.js"
 import { compactUserImagePreviewWidthCells, expandedUserImagePreviewWidthCells } from "./user-image-preview-width.js"
 
 const KITTY_IMAGE_PREFIX = "\x1b_G"
@@ -10,7 +8,23 @@ const ITERM2_IMAGE_PREFIX = "\x1b]1337;File="
 // Below text but above opaque cell backgrounds, so cmux does not hide previews.
 const KITTY_BELOW_TEXT_PREFIX = `${KITTY_IMAGE_PREFIX}z=-1,`
 
-export type UserImagePreviewVisibility = "collapsed" | "small" | "expanded" | "configured"
+export type UserImagePreviewVisibility = "small" | "expanded" | "configured"
+
+export interface ImagePreviewHitRegion {
+	id: number
+	startX: number
+	endX: number
+	startY: number
+	endY: number
+}
+
+export function imagePreviewRegionAt(
+	regions: readonly ImagePreviewHitRegion[],
+	x: number,
+	y: number,
+): ImagePreviewHitRegion | undefined {
+	return regions.find((region) => x >= region.startX && x < region.endX && y >= region.startY && y < region.endY)
+}
 
 export interface UserImagePreviewEntry {
 	id: number
@@ -22,7 +36,6 @@ interface UserImagePreviewGalleryOptions {
 	width: number
 	availableWidth: number
 	configuredWidth: number
-	selectedId: number | undefined
 	align: "left" | "right"
 	color: (text: string) => string
 }
@@ -32,40 +45,17 @@ interface UserImagePreviewGallery {
 	regions: ImagePreviewHitRegion[]
 }
 
-function fallbackVisibility(mode: UserImagePreviewMode, imageCount: number): UserImagePreviewVisibility {
-	return mode === "always" ? (imageCount > 1 ? "small" : "configured") : "collapsed"
+export function defaultUserImagePreviewVisibility(imageCount: number): UserImagePreviewVisibility {
+	return imageCount > 1 ? "small" : "configured"
 }
 
-/** Resolve a stored interaction against automatic preview visibility. */
-export function resolveUserImagePreviewVisibility(
-	selection: UserImagePreviewVisibility | undefined,
-	mode: UserImagePreviewMode,
-	imageCount: number,
-): UserImagePreviewVisibility {
-	const fallback = fallbackVisibility(mode, imageCount)
-	return mode === "always" && selection === "collapsed" ? fallback : (selection ?? fallback)
-}
-
-/** Return the visibility after one marker click, without mutating session state. */
+/** Return the visibility after one sent-image click, without mutating session state. */
 export function cycleUserImagePreviewVisibility(
 	selection: UserImagePreviewVisibility | undefined,
-	mode: UserImagePreviewMode,
 	imageCount: number,
 ): UserImagePreviewVisibility {
-	const current = resolveUserImagePreviewVisibility(selection, mode, imageCount)
-	if (mode === "always") return current === "expanded" ? fallbackVisibility(mode, imageCount) : "expanded"
-	if (current === "small") return "expanded"
-	if (current === "collapsed") return "small"
-	return "collapsed"
-}
-
-/** Keep the selected image in the three-cell row, preserving first-marker order. */
-function selectGalleryEntries<T extends { id: number }>(entries: readonly T[], selectedId: number | undefined): T[] {
-	const latest = entries.slice(-3)
-	const selected = entries.find((entry) => entry.id === selectedId)
-	if (!selected || latest.includes(selected)) return latest
-	const recent = latest.slice(-2)
-	return entries.filter((entry) => entry.id === selected.id || recent.includes(entry))
+	const fallback = defaultUserImagePreviewVisibility(imageCount)
+	return (selection ?? fallback) === "expanded" ? fallback : "expanded"
 }
 
 /** Render one bordered image, never its metadata-only fallback. */
@@ -100,12 +90,11 @@ export function renderUserImagePreviewGallery(
 	entries: readonly UserImagePreviewEntry[],
 	options: UserImagePreviewGalleryOptions,
 ): UserImagePreviewGallery {
-	const visibleEntries = entries.filter((entry) => entry.visibility !== "collapsed")
-	if (visibleEntries.length === 0) return { lines: [], regions: [] }
+	if (entries.length === 0) return { lines: [], regions: [] }
 	const configuredWidth = Math.max(1, Math.floor(options.configuredWidth))
 	const availableWidth = Math.max(1, Math.floor(options.availableWidth))
 	const expandedWidth = expandedUserImagePreviewWidthCells(options.width, availableWidth)
-	const shown = selectGalleryEntries(visibleEntries, options.selectedId)
+	const shown = entries.slice(-3)
 	if (availableWidth < shown.length * 3) return { lines: [], regions: [] }
 
 	const stageWidth = shown.some((entry) => entry.visibility === "expanded")
@@ -140,7 +129,7 @@ export function renderUserImagePreviewGallery(
 					startY: 0,
 					endY: rowLines.length,
 				}))
-	const remainder = visibleEntries.length - shown.length
+	const remainder = entries.length - shown.length
 	if (remainder > 0) rowLines.push(pad + options.color(`+${remainder} images`))
 	return { lines: rowLines, regions }
 }

@@ -24,13 +24,12 @@ describe("draft image preview", () => {
 
 	afterEach(() => setCapabilities(capabilities))
 
-	it("uses the shared gallery with draft-only right alignment", () => {
+	it("uses the shared gallery with draft-only right alignment and no mouse handling", () => {
 		const sources = entries(2)
 		const component = createDraftImagePreviewComponent({
 			sources: () => sources,
-			selectedId: () => undefined,
 			isFullscreen: () => true,
-			terminalSettings: () => ({ previewMode: "always", showImages: true, imageWidthCells: 60 }),
+			terminalSettings: () => ({ showImages: true, imageWidthCells: 60 }),
 			theme,
 		})
 
@@ -38,6 +37,7 @@ describe("draft image preview", () => {
 		for (const line of lines) expect(line.startsWith(" ".repeat(56))).toBe(true)
 		expect(lines[0]).toContain("┌")
 		expect(lines.find((line) => line.includes("\x1b_G"))?.endsWith("│")).toBe(true)
+		expect(component.handleMouse).toBeUndefined()
 	})
 
 	it("caches by id and visibility while following real preview state changes", () => {
@@ -51,9 +51,8 @@ describe("draft image preview", () => {
 		const sources: UserImagePreviewEntry[] = [{ id: 1, source, visibility: "configured" }]
 		const component = createDraftImagePreviewComponent({
 			sources: () => sources,
-			selectedId: () => undefined,
 			isFullscreen: () => true,
-			terminalSettings: () => ({ previewMode: "always", showImages, imageWidthCells }),
+			terminalSettings: () => ({ showImages, imageWidthCells }),
 			theme,
 		})
 		expect(component.render(80).join("\n")).toContain(PNG)
@@ -62,8 +61,8 @@ describe("draft image preview", () => {
 		component.render(80)
 		expect(reads).toBe(0)
 
-		sources[0].visibility = "expanded"
-		expect(component.render(80).find((line) => line.includes("\x1b_G"))).toContain("c=64")
+		sources[0].visibility = "small"
+		expect(component.render(80).join("\n")).toContain(PNG)
 		sources[0].visibility = "configured"
 		imageWidthCells = 12
 		expect(component.render(80).find((line) => line.includes("\x1b_G"))).toContain("c=12")
@@ -76,9 +75,8 @@ describe("draft image preview", () => {
 		const sources = entries(1)
 		const component = createDraftImagePreviewComponent({
 			sources: () => sources,
-			selectedId: () => undefined,
 			isFullscreen: () => mode === "fullscreen",
-			terminalSettings: () => ({ previewMode: "always", showImages: true, imageWidthCells: 28 }),
+			terminalSettings: () => ({ showImages: true, imageWidthCells: 28 }),
 			theme,
 		})
 

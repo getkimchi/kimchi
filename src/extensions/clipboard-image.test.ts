@@ -12,7 +12,6 @@ const {
 	mockSetPasteImageHandler,
 	mockSetImageDropHandler,
 	mockSetImageMarkersEditedHandler,
-	mockSetImageMarkerClickHandler,
 	mockInsertTextAtPromptCursor,
 	mockGetNativeClipboard,
 	mockAddImage,
@@ -24,15 +23,13 @@ const {
 	mockGetImagesByIds,
 	mockRemoveSessionScope,
 	mockRestoreSessionImages,
-	mockOpenImageInDefaultViewer,
-	mockReadUserImagePreviewMode,
 	mockPreviewTuiMode,
+	mockPreviewAltScreenActive,
 } = vi.hoisted(() => ({
 	mockSetPendingImageIndicator: vi.fn(),
 	mockSetPasteImageHandler: vi.fn(),
 	mockSetImageDropHandler: vi.fn(),
 	mockSetImageMarkersEditedHandler: vi.fn(),
-	mockSetImageMarkerClickHandler: vi.fn(),
 	mockInsertTextAtPromptCursor: vi.fn(),
 	mockGetNativeClipboard: vi.fn(),
 	mockAddImage: vi.fn(),
@@ -44,9 +41,8 @@ const {
 	mockGetImagesByIds: vi.fn(() => []),
 	mockRemoveSessionScope: vi.fn(),
 	mockRestoreSessionImages: vi.fn(() => 0),
-	mockOpenImageInDefaultViewer: vi.fn(async () => {}),
-	mockReadUserImagePreviewMode: vi.fn(() => "on-click"),
 	mockPreviewTuiMode: { value: "fullscreen" },
+	mockPreviewAltScreenActive: { value: true },
 }))
 
 vi.mock("node:child_process", () => ({
@@ -57,14 +53,19 @@ vi.mock("./ui.js", () => ({
 	setPasteImageHandler: mockSetPasteImageHandler,
 	setImageDropHandler: mockSetImageDropHandler,
 	setImageMarkersEditedHandler: mockSetImageMarkersEditedHandler,
-	setImageMarkerClickHandler: mockSetImageMarkerClickHandler,
 	insertTextAtPromptCursor: mockInsertTextAtPromptCursor,
 	setPendingImageIndicator: mockSetPendingImageIndicator,
 }))
 
 vi.mock("./side-chat/harness.js", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("./side-chat/harness.js")>()
-	return { ...actual, getSideChatHost: () => ({ isFullscreen: () => mockPreviewTuiMode.value === "fullscreen" }) }
+	return {
+		...actual,
+		getSideChatHost: () => ({
+			isFullscreen: () => mockPreviewTuiMode.value === "fullscreen",
+			isUserImagePreviewFullscreen: () => mockPreviewTuiMode.value === "fullscreen" && mockPreviewAltScreenActive.value,
+		}),
+	}
 })
 
 vi.mock("../utils/clipboard-native-harness.js", () => ({
@@ -75,21 +76,10 @@ vi.mock("../utils/clipboard-read.js", () => ({
 	readClipboardImage: mockReadClipboardImage,
 }))
 
-vi.mock("../utils/image-open.js", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("../utils/image-open.js")>()
-	return {
-		...actual,
-		draftImagePath: (id: number) => `/tmp/kimchi-preview-test/draft-${id}.png`,
-		openImageInDefaultViewer: mockOpenImageInDefaultViewer,
-	}
-})
-
 vi.mock("./user-image-preview-settings.js", () => ({
-	readUserImagePreviewMode: mockReadUserImagePreviewMode,
 	readUserImagePreviewDisplaySettings: (pi: ExtensionAPI | undefined) => {
 		const terminal = pi?.getSettings().terminal
 		return {
-			previewMode: mockReadUserImagePreviewMode(),
 			showImages: terminal?.showImages ?? true,
 			imageWidthCells: terminal?.imageWidthCells ?? 60,
 		}
@@ -243,7 +233,6 @@ describe("clipboard-image extension", () => {
 	let pasteHandler: (() => void) | undefined
 	let dropHandler: ((text: string, cwd: string) => boolean) | undefined
 	let markersEditedHandler: ((present: Set<number>) => void) | undefined
-	let markerClickHandler: ((id: number, openDefaultViewer: boolean) => boolean) | undefined
 	function markersEdited(present: Set<number>): void {
 		if (!markersEditedHandler) throw new Error("markers-edited handler not registered")
 		markersEditedHandler(present)
@@ -254,9 +243,6 @@ describe("clipboard-image extension", () => {
 		markersEditedHandler = mockSetImageMarkersEditedHandler.mock.calls[0]?.[0] as
 			| ((present: Set<number>) => void)
 			| undefined
-		markerClickHandler = mockSetImageMarkerClickHandler.mock.calls[0]?.[0] as
-			| ((id: number, openDefaultViewer: boolean) => boolean)
-			| undefined
 	})
 
 	it("registers its paste handler at module scope", () => {
@@ -265,8 +251,7 @@ describe("clipboard-image extension", () => {
 
 	beforeEach(() => {
 		mockPreviewTuiMode.value = "fullscreen"
-		mockReadUserImagePreviewMode.mockReset().mockReturnValue("on-click")
-		mockOpenImageInDefaultViewer.mockReset().mockResolvedValue(undefined)
+		mockPreviewAltScreenActive.value = true
 		// session_start clears clipboardHasImage before the indicator paint. A Darwin
 		// start/shutdown drops a stale proactive hint without reading the clipboard.
 		Object.defineProperty(process, "platform", { value: "darwin" })
@@ -766,7 +751,6 @@ describe("clipboard-image extension", () => {
 		})
 
 		it("remounts the draft preview widget after extension reload", () => {
-			mockReadUserImagePreviewMode.mockReturnValue("always")
 			const { pi, ctx } = startVisionSession()
 			const p = join(tmpDir, "cat.png")
 			writeFileSync(p, PNG_BYTES)
@@ -1085,7 +1069,7 @@ describe("clipboard-image extension", () => {
 	})
 
 	describe("paste", () => {
-		it("toggles the above-editor preview from the marker handler and opens a draft viewer", async () => {
+		it("shows the above-editor preview without installing mouse handling", async () => {
 			const capabilities = { ...getCapabilities() }
 			try {
 				setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false })
@@ -1101,81 +1085,42 @@ describe("clipboard-image extension", () => {
 				if (typeof content !== "function") throw new Error("preview widget factory missing")
 				const widget = content({ requestRender: vi.fn() } as never, ctx.ui.theme)
 
-				expect(widget.render(80)).toEqual([])
-				markerClickHandler?.(1, false)
 				expect(widget.render(80).some((line: string) => line.includes("\x1b_G"))).toBe(true)
-				markerClickHandler?.(1, false)
-				expect(widget.render(80).some((line: string) => line.includes("c=64"))).toBe(true)
-				markerClickHandler?.(1, false)
-				expect(widget.render(80)).toEqual([])
-
-				mockReadUserImagePreviewMode.mockReturnValue("always")
-				expect(widget.render(80).find((line: string) => line.includes("\x1b_G"))).toContain("c=60")
-
-				markerClickHandler?.(1, true)
-				await vi.waitFor(() => {
-					expect(mockOpenImageInDefaultViewer).toHaveBeenCalledWith("/tmp/kimchi-preview-test/draft-1.png")
-				})
+				expect(widget.handleMouse).toBeUndefined()
 			} finally {
 				setCapabilities(capabilities)
 			}
 		})
 
-		it.each<{ name: string; disable: (pi: ExtensionAPI) => void }>([
-			{
-				name: "regular mode",
-				disable: () => {
-					mockPreviewTuiMode.value = "regular"
-				},
-			},
-			{
-				name: "Show images off",
-				disable: (pi) => {
-					pi.getSettings = () => ({ terminal: { showImages: false } })
-				},
-			},
-			{
-				name: "no terminal image protocol",
-				disable: () => setCapabilities({ images: null, trueColor: true, hyperlinks: false }),
-			},
-		])("rejects plain preview clicks in $name but still opens on command-click", async ({ disable }) => {
+		it("suppresses draft previews in normal-screen output and restores them on resume", async () => {
 			const capabilities = { ...getCapabilities() }
 			try {
 				setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false })
 				const pi = makeMockPi()
 				clipboardImageExtension(pi)
-				startSession(pi, makeMockCtx())
+				const ctx = makeMockCtx()
+				startSession(pi, ctx)
 				mockReadClipboardImage.mockResolvedValue({ bytes: Buffer.from([1, 2, 3, 4]), mimeType: "image/png" })
 				pasteHandler?.()
 				await settle()
-				disable(pi)
+				const content = vi.mocked(ctx.ui.setWidget).mock.calls.at(-1)?.[1]
+				if (typeof content !== "function") throw new Error("preview widget factory missing")
+				const widget = content({ requestRender: vi.fn() } as never, ctx.ui.theme)
 
-				expect(markerClickHandler?.(1, false)).toBe(false)
-				expect(markerClickHandler?.(1, true)).toBe(true)
-				await vi.waitFor(() => {
-					expect(mockOpenImageInDefaultViewer).toHaveBeenLastCalledWith("/tmp/kimchi-preview-test/draft-1.png")
-				})
+				expect(widget.render(80).some((line: string) => line.includes("\x1b_G"))).toBe(true)
+				mockPreviewAltScreenActive.value = false
+				expect(widget.render(80)).toEqual([])
+				mockPreviewAltScreenActive.value = true
+				expect(widget.render(80).some((line: string) => line.includes("\x1b_G"))).toBe(true)
 			} finally {
 				setCapabilities(capabilities)
 			}
 		})
 
-		it("rejects a plain click without a pending image but handles its command-click warning", () => {
-			const pi = makeMockPi()
-			clipboardImageExtension(pi)
-			const ctx = makeMockCtx()
-			startSession(pi, ctx)
-
-			expect(markerClickHandler?.(99, false)).toBe(false)
-			expect(markerClickHandler?.(99, true)).toBe(true)
-			expect(ctx.ui.notify).toHaveBeenCalledWith("[Image #99] is not available to open", "warning")
-		})
-
-		it("shows a pending image immediately when preview mode is always", async () => {
+		it("shows a pending image immediately", async () => {
 			const capabilities = { ...getCapabilities() }
 			try {
 				setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false })
-				mockReadUserImagePreviewMode.mockReturnValue("always")
 				const pi = makeMockPi()
 				clipboardImageExtension(pi)
 				const ctx = makeMockCtx()
@@ -1202,17 +1147,6 @@ describe("clipboard-image extension", () => {
 				expect(lines.filter((line: string) => line.includes("\x1b_G"))).toHaveLength(1)
 				expect(lines.some((line: string) => line.includes(latestData))).toBe(true)
 				expect(lines.some((line: string) => line.includes(firstData))).toBe(true)
-
-				for (const bytes of [9, 13, 17]) {
-					mockReadClipboardImage.mockResolvedValue({ bytes: Buffer.from([bytes, bytes + 1]), mimeType: "image/png" })
-					pasteHandler?.()
-					await settle()
-				}
-				markerClickHandler?.(1, false)
-				const gallery = widget.render(160).filter((line: string) => line.includes("\x1b_G"))
-				expect(gallery).toHaveLength(1)
-				expect(gallery[0]).toContain(firstData)
-				expect(gallery[0].split("\x1b_G")).toHaveLength(4)
 			} finally {
 				setCapabilities(capabilities)
 			}

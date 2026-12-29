@@ -3,11 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { makeBackspaceKeybindings, makeEditor, makeKeybindings } from "./__mocks__/editor.js"
 import type { PromptEditor } from "./editor.js"
 
-const { mockNativeCommandPressed } = vi.hoisted(() => ({ mockNativeCommandPressed: vi.fn(() => false) }))
-vi.mock("@earendil-works/pi-tui/dist/native-modifiers.js", () => ({
-	isNativeModifierPressed: mockNativeCommandPressed,
-}))
-
 // Strip ANSI escape codes for assertions.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: test-only helper
 const ANSI_RE = /\x1b\[[0-9;]*m/g
@@ -16,108 +11,6 @@ function stripAnsi(s: string): string {
 }
 
 describe("PromptEditor", () => {
-	describe("image marker click interception", () => {
-		it("delegates a rejected preview click to the normal editor handler", () => {
-			const baseline = makeEditor().editor
-			const { editor } = makeEditor()
-			baseline.handleInput("[Image #1] tail")
-			editor.handleInput("[Image #1] tail")
-			editor.onImageMarkerClick = () => false
-			const lines = editor.render(80)
-			const y = lines.findIndex((line) => line.includes("[Image #1]"))
-			const x = stripAnsi(lines[y] ?? "").indexOf("[Image #1]")
-			const event = {
-				type: "click" as const,
-				button: "left" as const,
-				x,
-				y,
-				screenX: x,
-				screenY: y,
-				width: 80,
-				height: lines.length,
-				shift: false,
-				alt: false,
-				ctrl: false,
-			}
-
-			const expected = baseline.handleMouse(event)
-			expect(editor.handleMouse(event)).toEqual(expected)
-			expect(editor.getCursor()).toEqual(baseline.getCursor())
-		})
-
-		it.each([
-			{ name: "native Command", nativeCommand: true, ctrl: false },
-			{ name: "Ctrl", nativeCommand: false, ctrl: true },
-		])("opens the default viewer on $name click rather than resizing", ({ nativeCommand, ctrl }) => {
-			const { editor } = makeEditor()
-			editor.handleInput("[Image #3]")
-			const calls: Array<{ id: number; openViewer: boolean }> = []
-			editor.onImageMarkerClick = (id, openViewer) => {
-				calls.push({ id, openViewer })
-				return true
-			}
-			const lines = editor.render(80)
-			const y = lines.findIndex((line) => line.includes("[Image #3]"))
-			const x = stripAnsi(lines[y] ?? "").indexOf("[Image #3]")
-			mockNativeCommandPressed.mockReturnValue(nativeCommand)
-
-			const result = editor.handleMouse({
-				type: "click",
-				button: "left",
-				x,
-				y,
-				screenX: x,
-				screenY: y,
-				width: 80,
-				height: lines.length,
-				shift: false,
-				alt: false,
-				ctrl,
-			})
-
-			expect(result).toMatchObject({ handled: true })
-			expect(calls).toEqual([{ id: 3, openViewer: true }])
-		})
-
-		it.each([
-			{ prefix: "say ", startX: 6 },
-			{ prefix: "日本語日本語日本語 ", startX: 21 },
-			{ prefix: "👍 ", startX: 5 },
-		])("hits only the marker's terminal cells after $prefix", ({ prefix, startX }) => {
-			const { editor } = makeEditor()
-			editor.handleInput(`${prefix}[Image #2]`)
-			const clicked: number[] = []
-			editor.onImageMarkerClick = (id) => {
-				clicked.push(id)
-				return true
-			}
-			const lines = editor.render(80)
-			const y = lines.findIndex((line) => line.includes("[Image #2]"))
-			const click = (x: number) =>
-				editor.handleMouse({
-					type: "click",
-					button: "left",
-					x,
-					y,
-					screenX: x,
-					screenY: y,
-					width: 80,
-					height: lines.length,
-					shift: false,
-					alt: false,
-					ctrl: false,
-				})
-
-			click(startX - 1)
-			expect(clicked).toEqual([])
-			click(startX + 10)
-			expect(clicked).toEqual([])
-			expect(click(startX)).toMatchObject({ handled: true })
-			expect(click(startX + 9)).toMatchObject({ handled: true })
-			expect(clicked).toEqual([2, 2])
-		})
-	})
-
 	describe("bracketed-paste image-drop interception", () => {
 		const OPEN = "\x1b[200~"
 		const CLOSE = "\x1b[201~"

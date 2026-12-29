@@ -50,13 +50,6 @@ import { liveTheme } from "../components/live-theme.js"
 import { formatDuration, formatWorkedDuration } from "../extensions/format.js"
 import { isDefaultToolEnabled, onThemeChange } from "../settings-watcher.js"
 import { lookupMcpCallLabel } from "../shared/mcp-call-lookup.js"
-import { collectImageMarkerRegions, type ImagePreviewHitRegion, imagePreviewRegionAt } from "../utils/image-marker.js"
-import {
-	imageOpenFailureMessage,
-	imageOpenUnavailableMessage,
-	openImageInDefaultViewer,
-	shouldOpenImageInDefaultViewer,
-} from "../utils/image-open.js"
 import { getImagesByIds, parseImageReferences, resolveImageContentById } from "../utils/image-registry.js"
 import { sanitizeTerminalDisplayText } from "../utils/terminal-text.js"
 import { readCodemodeContextReduction } from "./codemode/outcome.js"
@@ -78,18 +71,14 @@ import {
 } from "./pii-redaction/vault.js"
 import { getSideChatHost } from "./side-chat/harness.js"
 import {
-	clearUserImagePreviewNotifier,
-	notifyUserImagePreviewWarning,
-	setUserImagePreviewNotifier,
-} from "./user-image-preview-notifier.js"
-import {
 	cycleUserImagePreviewVisibility,
+	defaultUserImagePreviewVisibility,
+	type ImagePreviewHitRegion,
+	imagePreviewRegionAt,
 	renderUserImagePreviewGallery,
-	resolveUserImagePreviewVisibility,
 	type UserImagePreviewVisibility,
 } from "./user-image-preview-row.js"
-import { readUserImagePreviewDisplaySettings, readUserImagePreviewMode } from "./user-image-preview-settings.js"
-import { patchUserImagePreviewSettingsEntry } from "./user-image-preview-settings-ui.js"
+import { readUserImagePreviewDisplaySettings } from "./user-image-preview-settings.js"
 import { fetchErrorLine, uncheckedAddressLine } from "./web-fetch/fetch-error.js"
 
 /**
@@ -663,7 +652,7 @@ function getUserImagePreviewRenderState() {
 	const settings = readUserImagePreviewDisplaySettings(renderSessionPi)
 	return {
 		sessionId: userImagePreviewSessionId,
-		fullscreen: getSideChatHost()?.isFullscreen() ?? false,
+		fullscreen: getSideChatHost()?.isUserImagePreviewFullscreen() ?? false,
 		protocol: getCapabilities().images,
 		...settings,
 	}
@@ -673,7 +662,6 @@ interface UserImagePreviewComponentState {
 	visibility: Map<number, UserImagePreviewVisibility>
 	regions: ImagePreviewHitRegion[]
 	imageCount: number
-	selectedId?: number
 }
 
 const USER_IMAGE_PREVIEW_COMPONENT_STATE = Symbol.for("pi-claude-style-tools:user-image-preview-state")
@@ -701,26 +689,19 @@ function appendUserImagePreviews(
 
 	const sessionId = state.sessionId
 	const registered = getImagesByIds(sessionId, parseImageReferences(component.text))
-	const registeredIds = new Set(registered.map((entry) => entry.id))
 	componentState.imageCount = registered.length
-	componentState.regions = collectImageMarkerRegions(lines, (id) => registeredIds.has(id))
 	const entries = registered.map((entry) => ({
 		id: entry.id,
 		source: () => {
 			const resolved = resolveImageContentById(sessionId, entry.id)
 			return resolved.kind === "ok" ? resolved.image : undefined
 		},
-		visibility: resolveUserImagePreviewVisibility(
-			componentState.visibility.get(entry.id),
-			state.previewMode,
-			registered.length,
-		),
+		visibility: componentState.visibility.get(entry.id) ?? defaultUserImagePreviewVisibility(registered.length),
 	}))
 	const gallery = renderUserImagePreviewGallery(entries, {
 		width,
 		availableWidth: Math.max(1, width - rightPaddingCells),
 		configuredWidth: state.imageWidthCells,
-		selectedId: componentState.selectedId,
 		align: "left",
 		color: (text) => liveTheme()?.fg("userMessageText", text) ?? text,
 	})
@@ -739,11 +720,7 @@ function appendUserImagePreviews(
 
 function cycleUserImagePreview(component: any, id: number): { handled: true } {
 	const state = userImagePreviewComponentState(component)
-	state.visibility.set(
-		id,
-		cycleUserImagePreviewVisibility(state.visibility.get(id), readUserImagePreviewMode(), state.imageCount),
-	)
-	state.selectedId = id
+	state.visibility.set(id, cycleUserImagePreviewVisibility(state.visibility.get(id), state.imageCount))
 	delete component[MESSAGE_RENDER_CACHE]
 	return { handled: true }
 }
@@ -781,7 +758,6 @@ export function patchUserMessageRender(): void {
 			cached?.imageState?.fullscreen === imageState.fullscreen &&
 			cached?.imageState?.protocol === imageState.protocol &&
 			cached?.imageState?.showImages === imageState.showImages &&
-			cached?.imageState?.previewMode === imageState.previewMode &&
 			cached?.imageState?.imageWidthCells === imageState.imageWidthCells
 		) {
 			return cached.lines
@@ -844,22 +820,7 @@ export function patchUserMessageRender(): void {
 		if (event.type === "click" && event.button === "left") {
 			const state = userImagePreviewComponentState(this)
 			const region = imagePreviewRegionAt(state.regions, event.x, event.y)
-			if (region) {
-				if (shouldOpenImageInDefaultViewer(event.ctrl)) {
-					const entry = userImagePreviewSessionId
-						? getImagesByIds(userImagePreviewSessionId, [region.id])[0]
-						: undefined
-					if (!entry) {
-						notifyUserImagePreviewWarning(imageOpenUnavailableMessage(region.id))
-					} else {
-						void openImageInDefaultViewer(entry.path).catch((error) => {
-							notifyUserImagePreviewWarning(imageOpenFailureMessage(region.id, error))
-						})
-					}
-					return { handled: true }
-				}
-				return cycleUserImagePreview(this, region.id)
-			}
+			if (region) return cycleUserImagePreview(this, region.id)
 		}
 		return originalHandleMouse.call(this, event)
 	}
@@ -4524,7 +4485,6 @@ export default function (pi: ExtensionAPI) {
 	patchToolExecutionRenderers()
 	patchUserMessageRender()
 	patchAssistantMessageRender()
-	patchUserImagePreviewSettingsEntry()
 	applyDiffPalette()
 	registerThinkingLabels(pi)
 	// Cached settled-message renders must not outlive a theme switch.
@@ -5450,7 +5410,6 @@ export default function (pi: ExtensionAPI) {
 		claimRenderSession(pi, ctx.hasUI)
 		if (ctx.mode === "tui") {
 			userImagePreviewSessionId = ctx.sessionManager.getSessionId()
-			setUserImagePreviewNotifier((message) => ctx.ui.notify(message, "warning"))
 		}
 		registerOpenAiToolOverrides()
 		registerMcpToolOverrides()
@@ -5459,7 +5418,6 @@ export default function (pi: ExtensionAPI) {
 		releaseRenderSession(pi)
 		if (ctx.mode === "tui" && userImagePreviewSessionId === ctx.sessionManager.getSessionId()) {
 			userImagePreviewSessionId = undefined
-			clearUserImagePreviewNotifier()
 		}
 	})
 	pi.on("before_agent_start", async () => {

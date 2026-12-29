@@ -2,18 +2,17 @@ import type { Theme } from "@earendil-works/pi-coding-agent"
 import type { Component } from "@earendil-works/pi-tui"
 import { getCapabilities } from "@earendil-works/pi-tui"
 import { renderUserImagePreviewGallery, type UserImagePreviewEntry } from "./user-image-preview-row.js"
-import type { UserImagePreviewDisplaySettings, UserImagePreviewMode } from "./user-image-preview-settings.js"
+import type { UserImagePreviewDisplaySettings } from "./user-image-preview-settings.js"
 
 interface DraftImagePreviewOptions {
-	sources: (mode: UserImagePreviewMode) => readonly UserImagePreviewEntry[]
-	selectedId: () => number | undefined
+	sources: () => readonly UserImagePreviewEntry[]
 	isFullscreen: () => boolean
 	terminalSettings: () => UserImagePreviewDisplaySettings
 	theme: Theme
 }
 
 /** Whether the current TUI can display any draft preview. */
-export function canShowDraftImagePreview(
+function canShowDraftImagePreview(
 	options: Pick<DraftImagePreviewOptions, "isFullscreen" | "terminalSettings">,
 ): boolean {
 	if (!options.isFullscreen()) return false
@@ -27,26 +26,33 @@ export function createDraftImagePreviewComponent(options: DraftImagePreviewOptio
 	let cachedLines: readonly string[] = []
 	return {
 		render(width: number): readonly string[] {
-			if (!canShowDraftImagePreview(options)) return []
+			if (!canShowDraftImagePreview(options)) {
+				cachedKey = undefined
+				cachedLines = []
+				return []
+			}
 			const settings = options.terminalSettings()
-			const sources = options.sources(settings.previewMode)
-			if (sources.length === 0) return []
+			const sources = options.sources()
+			if (sources.length === 0) {
+				cachedKey = undefined
+				cachedLines = []
+				return []
+			}
 
 			const configuredWidth = settings.imageWidthCells
-			const selectedId = options.selectedId()
-			const key = `${width}:${configuredWidth}:${selectedId}:${sources
+			const key = `${width}:${configuredWidth}:${sources
 				.map((source) => `${source.id}:${source.visibility}`)
 				.join("|")}`
 			if (cachedKey === key) return cachedLines
 
-			cachedLines = renderUserImagePreviewGallery(sources, {
+			const gallery = renderUserImagePreviewGallery(sources, {
 				width,
 				availableWidth: width,
 				configuredWidth,
-				selectedId,
 				align: "right",
 				color: (text) => options.theme.fg("muted", text),
-			}).lines
+			})
+			cachedLines = gallery.lines
 			cachedKey = key
 			return cachedLines
 		},

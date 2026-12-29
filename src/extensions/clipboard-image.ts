@@ -11,41 +11,25 @@ import { readClipboardImage } from "../utils/clipboard-read.js"
 import { droppedImagePathCandidate } from "../utils/dropped-image-path.js"
 import { buildImageMarker, parseImageMarkers, stripImageMarkers } from "../utils/image-marker.js"
 import {
-	draftImagePath,
-	imageOpenFailureMessage,
-	imageOpenUnavailableMessage,
-	openImageInDefaultViewer,
-} from "../utils/image-open.js"
-import {
 	addImage,
 	clearSessionImages,
-	getImagesByIds,
 	removeSessionScope,
 	resolveImageContentById,
 	restoreSessionImages,
 	setImageCacheDir,
 } from "../utils/image-registry.js"
 import { extractTypedImagePaths } from "../utils/typed-image-paths.js"
-import { canShowDraftImagePreview, createDraftImagePreviewComponent } from "./draft-image-preview.js"
+import { createDraftImagePreviewComponent } from "./draft-image-preview.js"
 import { getSideChatHost } from "./side-chat/harness.js"
 import {
 	insertTextAtPromptCursor,
 	setImageDropHandler,
-	setImageMarkerClickHandler,
 	setImageMarkersEditedHandler,
 	setPasteImageHandler,
 	setPendingImageIndicator,
 } from "./ui.js"
-import {
-	cycleUserImagePreviewVisibility,
-	resolveUserImagePreviewVisibility,
-	type UserImagePreviewVisibility,
-} from "./user-image-preview-row.js"
-import {
-	readUserImagePreviewDisplaySettings,
-	readUserImagePreviewMode,
-	type UserImagePreviewMode,
-} from "./user-image-preview-settings.js"
+import { defaultUserImagePreviewVisibility } from "./user-image-preview-row.js"
+import { readUserImagePreviewDisplaySettings } from "./user-image-preview-settings.js"
 import {
 	clearRetained as clearRetainedSubmission,
 	consumePathSuppression,
@@ -69,8 +53,6 @@ let pendingImages: PendingImage[] = []
 let removedDrops: Map<number, PendingImage> = new Map()
 let currentCtx: ExtensionContext | null = null
 let currentPi: ExtensionAPI | null = null
-const draftPreviewVisibility = new Map<number, UserImagePreviewVisibility>()
-let draftPreviewSelectionId: number | undefined
 let draftPreviewWidgetSessionId: string | null = null
 const DRAFT_PREVIEW_WIDGET_KEY = "clipboard-image-preview"
 // Whether any session_start has fired in this process. The first one must
@@ -109,7 +91,6 @@ export function __resetClipboardImageForTest(): void {
 	inlineIdHighWater = 0
 	currentCtx = null
 	currentPi = null
-	clearDraftPreviewState()
 	draftPreviewWidgetSessionId = null
 	clipboardHasImage = false
 	pasteEpoch = 0
@@ -377,17 +358,12 @@ function inlineDraftImages(): Array<PendingImage & { inlineId: number }> {
 	return pendingImages.filter((entry): entry is PendingImage & { inlineId: number } => entry.inlineId !== null)
 }
 
-function clearDraftPreviewState(): void {
-	draftPreviewVisibility.clear()
-	draftPreviewSelectionId = undefined
-}
-
-function draftPreviewSources(mode: UserImagePreviewMode) {
+function draftPreviewSources() {
 	const inline = inlineDraftImages()
 	return inline.map((entry) => ({
 		id: entry.inlineId,
 		source: () => entry.image,
-		visibility: resolveUserImagePreviewVisibility(draftPreviewVisibility.get(entry.inlineId), mode, inline.length),
+		visibility: defaultUserImagePreviewVisibility(inline.length),
 	}))
 }
 
@@ -408,63 +384,13 @@ function updateDraftPreviewMount(): void {
 		(_tui, theme) =>
 			createDraftImagePreviewComponent({
 				sources: draftPreviewSources,
-				selectedId: () => draftPreviewSelectionId,
-				isFullscreen: () => getSideChatHost()?.isFullscreen() ?? false,
+				isFullscreen: () => getSideChatHost()?.isUserImagePreviewFullscreen() ?? false,
 				terminalSettings: () => readUserImagePreviewDisplaySettings(currentPi ?? undefined),
 				theme,
 			}),
 		{ placement: "aboveEditor" },
 	)
 }
-
-function toggleDraftPreview(id: number): boolean {
-	if (!pendingImages.some((entry) => entry.inlineId === id)) return false
-	draftPreviewSelectionId = id
-	draftPreviewVisibility.set(
-		id,
-		cycleUserImagePreviewVisibility(
-			draftPreviewVisibility.get(id),
-			readUserImagePreviewMode(),
-			inlineDraftImages().length,
-		),
-	)
-	updateDraftPreviewMount()
-	return true
-}
-
-function openDraftImageInDefaultViewer(id: number): void {
-	void (async () => {
-		const ctx = currentCtx
-		try {
-			const pending = pendingImages.find((entry) => entry.inlineId === id)
-			const registeredPath = pending ? undefined : getImagesByIds(sessionIdOf(ctx), [id])[0]?.path
-			const path = registeredPath ?? (pending ? draftImagePath(id, pending.image) : undefined)
-			if (!path) {
-				ctx?.ui.notify(imageOpenUnavailableMessage(id), "warning")
-				return
-			}
-			await openImageInDefaultViewer(path)
-		} catch (error) {
-			ctx?.ui.notify(imageOpenFailureMessage(id, error), "warning")
-		}
-	})()
-}
-
-setImageMarkerClickHandler((id, openDefaultViewer) => {
-	if (openDefaultViewer) {
-		openDraftImageInDefaultViewer(id)
-		return true
-	}
-	if (
-		!canShowDraftImagePreview({
-			isFullscreen: () => getSideChatHost()?.isFullscreen() ?? false,
-			terminalSettings: () => readUserImagePreviewDisplaySettings(currentPi ?? undefined),
-		})
-	) {
-		return false
-	}
-	return toggleDraftPreview(id)
-})
 
 function updateIndicator(): void {
 	const count = pendingImages.length
@@ -491,7 +417,6 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 			// the session and re-arm on a later draft that mentions `[Image #N]`.
 			pendingImages = []
 			removedDrops = new Map()
-			clearDraftPreviewState()
 			pasteEpoch++
 			updateIndicator()
 		},
@@ -536,7 +461,6 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 			if (sessionSeen && event.reason !== "reload" && event.reason !== "resume") {
 				pendingImages = []
 				removedDrops = new Map()
-				clearDraftPreviewState()
 				imageCounters.delete(sessionId)
 				inlineIdHighWater = 0
 				pasteEpoch++
@@ -560,7 +484,6 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 				// wipes (see commit 36e7eb5e).
 				pendingImages = []
 				removedDrops = new Map()
-				clearDraftPreviewState()
 				pasteEpoch++
 				clipboardHasImage = false
 				resetVisionGateState()
@@ -604,7 +527,6 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 		if (ctx.mode === "tui") {
 			currentCtx?.ui.setWidget(DRAFT_PREVIEW_WIDGET_KEY, undefined)
 			draftPreviewWidgetSessionId = null
-			clearDraftPreviewState()
 			currentCtx = null
 			currentPi = null
 			resetVisionGateState()
@@ -788,7 +710,6 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 		if (isInteractiveTui) {
 			pendingImages = []
 			removedDrops = new Map()
-			clearDraftPreviewState()
 		}
 		updateIndicator()
 
