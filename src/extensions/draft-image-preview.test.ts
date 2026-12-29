@@ -19,6 +19,15 @@ import type { FrameBox, LayoutRect } from "./side-chat/harness.js"
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC"
 const color = (text: string) => text
 
+let capabilities: TerminalCapabilities
+
+beforeEach(() => {
+	capabilities = { ...getCapabilities() }
+	setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false })
+})
+
+afterEach(() => setCapabilities(capabilities))
+
 function physicalCursorCells(line: string): number {
 	const imageCells = [...line.matchAll(/width=(\d+)/g)].reduce((total, match) => total + Number(match[1]), 0)
 	return Array.from(stripTerminalSequences(stripImageSequences(line))).length + imageCells
@@ -63,15 +72,6 @@ describe("draft image preview cursor selection", () => {
 })
 
 describe("draft image preview overlay", () => {
-	let capabilities: TerminalCapabilities
-
-	beforeEach(() => {
-		capabilities = { ...getCapabilities() }
-		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false })
-	})
-
-	afterEach(() => setCapabilities(capabilities))
-
 	it("floats without moving chat or focus and follows cursor, modal and disposal changes", () => {
 		const editor = editorWithMarkers("")
 		const altScreen = new TuiAltScreen({ columns: 80, rows: 24, write: () => {}, hideCursor: () => {} } as never, false)
