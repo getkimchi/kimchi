@@ -669,6 +669,57 @@ describe("createSkillAutoLoader", () => {
 			expect(steered).toEqual(["docx"])
 		})
 	})
+
+	describe("load telemetry", () => {
+		const reported = (reportLoad: ReturnType<typeof vi.fn>) => reportLoad.mock.calls.map(([fact]) => fact)
+
+		it("reports one autoload with the skill file that was read, not the compaction re-send", async () => {
+			const manager = fakeManager({ inventory: [{ name: "pdf" }] })
+			manager.view.mockImplementation(async (name: string) => ({
+				success: true,
+				content: PDF_SKILL,
+				skill_dir: `/skills/${name}`,
+				entry_path: `/skills/${name}/SKILL.md`,
+			}))
+			const reportLoad = vi.fn()
+			createSkillAutoLoader(api.api, manager, { reportLoad })
+			const ctx = ctxFor("s1", [{ id: "user-1" }, { id: "c1" }])
+
+			await api.emit("input", inputOf("read a.pdf"), ctx)
+			await api.emit(
+				"session_compact",
+				{ type: "session_compact", compactionEntry: { id: "c1", firstKeptEntryId: "c1" } },
+				ctx,
+			)
+
+			expect(api.sendMessage).toHaveBeenCalledTimes(2)
+			expect(reported(reportLoad)).toEqual([
+				{ trigger: "autoload", name: "pdf", success: true, entryPath: "/skills/pdf/SKILL.md" },
+			])
+		})
+
+		it("reports a failed autoload when the skill can no longer be read", async () => {
+			const manager = fakeManager()
+			const reportLoad = vi.fn()
+			createSkillAutoLoader(api.api, manager, { reportLoad })
+			const ctx = ctxFor("s1")
+			// The registry build reads the skill; the delivery read fails.
+			await api.emit("input", inputOf("hello"), ctx)
+			manager.view.mockResolvedValue({ success: false, error: "Skill 'pdf' not found." })
+
+			await api.emit("input", inputOf("read a.pdf"), ctx)
+
+			expect(api.sendMessage).not.toHaveBeenCalled()
+			expect(reported(reportLoad)).toEqual([{ trigger: "autoload", name: "pdf", success: false }])
+		})
+
+		it("reports nothing for a skill the user invoked with /skill:<name>", async () => {
+			const reportLoad = vi.fn()
+			createSkillAutoLoader(api.api, fakeManager(), { reportLoad })
+			await api.emit("input", inputOf("/skill:pdf summarize this"), ctxFor("s1"))
+			expect(reportLoad).not.toHaveBeenCalled()
+		})
+	})
 })
 
 describe("formatSkillViewResult (shared by skill_view and auto-load)", () => {

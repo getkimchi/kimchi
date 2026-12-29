@@ -1026,6 +1026,14 @@ describe("SessionContext", () => {
 			expect(ctx.stampUserMessageTurn()).toBe(1)
 			expect(ctx.advanceTurn()).toBe(1)
 		})
+
+		it("reset() during a turn leaves no turn running", () => {
+			const ctx = new TelemetryContext(makeConfig())
+			ctx.advanceTurn() // turn_start, then neither turn_end nor agent_end
+			ctx.reset()
+			expect(ctx.currentOrNextTurn()).toBe(1)
+			expect(ctx.currentOrNextPromptTurn()).toBe(1)
+		})
 	})
 
 	it("handleSessionStart captures the pi session id from ctx", async () => {

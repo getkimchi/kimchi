@@ -29,6 +29,7 @@ import { PERMISSION_EVENTS, type PermissionToolDecisionPayload } from "../permis
 import { PII_REDACTION_EVENTS } from "../pii-redaction/redaction-events.js"
 import { REMOTE_WORKSPACE_EVENTS } from "../remote-workspace/telemetry-events.js"
 import { SIDE_CHAT_EVENTS } from "../side-chat/side-chat-events.js"
+import { SKILLS_TELEMETRY_CHANNEL } from "../skills-manager/telemetry-events.js"
 import { STEER_EVENTS } from "../steer-events.js"
 import { WORK_COLLAPSE_EVENTS } from "../work-collapse/events.js"
 import type { TelemetryFermentV2Context } from "./ferment-v2-context.js"
@@ -56,6 +57,7 @@ import {
 	SIDE_CHAT_HISTORY_REOPENED_EVENT,
 	SIDE_CHAT_WRAPPED_EVENT,
 } from "./handlers/side-chat.js"
+import { handleSkillsTelemetry } from "./handlers/skills.js"
 import { handleSteerAborted, handleSteerFired, handleSteerOutcome } from "./handlers/steers.js"
 import { handleToolExecutionEnd, handleToolExecutionStart } from "./handlers/tools.js"
 import { getAcpAttributes } from "./handlers/utils.js"
@@ -716,6 +718,12 @@ export default function telemetryExtension(config: TelemetryConfig) {
 			handleMemoryTelemetry(telemetryCtx, raw)
 		})
 
+		// Skill counts per session and skill loads (skills-manager).
+		pi.events.on(SKILLS_TELEMETRY_CHANNEL, (raw) => {
+			if (!isCtxEnabled(telemetryCtx)) return
+			handleSkillsTelemetry(telemetryCtx, raw)
+		})
+
 		// Workflow domain events (kimchi-workflows): one envelope channel covers the whole contract.
 		pi.events.on(WORKFLOW_TELEMETRY_CHANNEL, (raw) => onWorkflowTelemetry(telemetryCtx, raw))
 
@@ -788,6 +796,7 @@ export default function telemetryExtension(config: TelemetryConfig) {
 			handleBeforeAgentStart(telemetryCtx, ctx, event)
 		})
 		pi.on("agent_end", async (event, ctx) => {
+			telemetryCtx.endTurn()
 			if (!telemetryCtx.canReport()) return
 			handleAgentEnd(telemetryCtx, ctx, event)
 		})
@@ -797,6 +806,9 @@ export default function telemetryExtension(config: TelemetryConfig) {
 			// upstream's event.turnIndex resets per agent run, so it is ignored
 			// in favor of kimchi's own 1-based strictly-increasing counter.
 			telemetryCtx.advanceTurn()
+		})
+		pi.on("turn_end", () => {
+			telemetryCtx.endTurn()
 		})
 		pi.on("before_provider_headers", (event) => {
 			if (!telemetryCtx.canReport()) return

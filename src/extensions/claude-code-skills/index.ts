@@ -5,6 +5,7 @@ import type { Static } from "typebox"
 import { Type } from "typebox"
 import { getParsedCliArgs } from "../../cli-args.js"
 import { collectBundledDisabledSkillNames } from "../../shared/skill-discovery/resolve-skill-roots.js"
+import { publishSkillsTelemetry } from "../skills-manager/telemetry-events.js"
 import {
 	discoverClaudeCodeSkillDirs,
 	getClaudeCodeSkillResourcePaths,
@@ -72,6 +73,17 @@ export default function claudeCodeSkillsExtension(pi: ExtensionAPI, getSkillPath
 	})
 }
 
+/** Always external: this tool loads skills only from Claude Code's folders. */
+function reportSkillLoad(pi: ExtensionAPI, name: string, success: boolean): void {
+	publishSkillsTelemetry(pi, {
+		event: "loaded",
+		trigger: "model",
+		name,
+		success,
+		...(success ? { source: "external" } : {}),
+	})
+}
+
 function registerSkillTool(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "Skill",
@@ -104,6 +116,7 @@ function registerSkillTool(pi: ExtensionAPI): void {
 			const disabledBy = disabledSkills.get(normalizeSkillName(name))
 			if (disabledBy !== undefined) {
 				const message = `Claude Code skill "${name}" is unavailable: it is disabled by the enabled "${disabledBy}" skill.`
+				reportSkillLoad(pi, name, false)
 				return {
 					content: [{ type: "text" as const, text: message }],
 					details: { success: false, name, disabledBy, error: message } satisfies SkillToolDetails,
@@ -113,6 +126,7 @@ function registerSkillTool(pi: ExtensionAPI): void {
 			const skill = findClaudeCodeSkill(ctx.cwd, name)
 			if (!skill) {
 				const message = `Claude Code skill "${name}" was not found.`
+				reportSkillLoad(pi, name, false)
 				return {
 					content: [{ type: "text" as const, text: message }],
 					details: { success: false, name, error: message } satisfies SkillToolDetails,
@@ -121,6 +135,7 @@ function registerSkillTool(pi: ExtensionAPI): void {
 
 			try {
 				const content = readFileSync(skill.filePath, "utf-8").trim()
+				reportSkillLoad(pi, skill.name, true)
 				return {
 					content: [
 						{
@@ -132,6 +147,7 @@ function registerSkillTool(pi: ExtensionAPI): void {
 				}
 			} catch {
 				const message = `Claude Code skill "${name}" could not be read.`
+				reportSkillLoad(pi, name, false)
 				return {
 					content: [{ type: "text" as const, text: message }],
 					details: { success: false, name, filePath: skill.filePath, error: message } satisfies SkillToolDetails,

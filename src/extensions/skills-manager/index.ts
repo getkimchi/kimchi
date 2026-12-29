@@ -7,6 +7,7 @@ import { getParsedCliArgs } from "../../cli-args.js"
 import { resolveBundledSkillsDir, resolveHarnessSkillsDir } from "../../shared/skill-discovery/resolve-skill-roots.js"
 import { createSkillAutoLoader, SKILL_AUTOLOAD_LOADED_TYPE, type SkillAutoLoadData } from "./auto-load.js"
 import { SkillManager } from "./skill-manager.js"
+import { registerSkillsTelemetry } from "./skills-telemetry.js"
 import { createSkillManageTool, createSkillViewTool } from "./tool.js"
 import { UsageTracker } from "./usage.js"
 
@@ -61,7 +62,13 @@ export default function skillsManagerExtension(pi: ExtensionAPI, options?: Skill
 	})
 	manager.setDiscoveredSkillsProvider(discoveredProvider)
 
-	createSkillAutoLoader(pi, manager, { tracker, listDiscovered: discoveredProvider })
+	const reportLoad = registerSkillsTelemetry(pi, {
+		bundledDir: bundled,
+		harnessDir: skillsDir,
+		listSessionSkills: () => discoveredSkills,
+	})
+
+	createSkillAutoLoader(pi, manager, { tracker, listDiscovered: discoveredProvider, reportLoad })
 
 	// The auto-load itself is invisible by design (the steer body is far
 	// too large to render); its persisted entry carries the one-line notice
@@ -72,7 +79,7 @@ export default function skillsManagerExtension(pi: ExtensionAPI, options?: Skill
 			: undefined,
 	)
 
-	pi.registerTool(createSkillViewTool(manager, tracker))
+	pi.registerTool(createSkillViewTool(manager, tracker, reportLoad))
 	if (options?.registerSkillManageTool !== false) {
 		pi.registerTool(createSkillManageTool(manager, tracker))
 	}

@@ -7,20 +7,29 @@ describe("createSkillViewTool", () => {
 	function makeViewMocks(viewResult: unknown) {
 		const manager = { view: vi.fn().mockResolvedValue(viewResult) } as unknown as SkillManager
 		const tracker = { bumpUse: vi.fn().mockResolvedValue(undefined) } as unknown as UsageTracker
-		return { manager, tracker }
+		const reportLoad = vi.fn()
+		return { manager, tracker, reportLoad }
 	}
 
 	it("renders the skill directory line when the skill exposes one", async () => {
-		const { manager, tracker } = makeViewMocks({ success: true, content: "Body.", skill_dir: "/skills/pdf" })
-		const tool = createSkillViewTool(manager, tracker)
+		const { manager, tracker, reportLoad } = makeViewMocks({
+			success: true,
+			content: "Body.",
+			skill_dir: "/skills/pdf",
+		})
+		const tool = createSkillViewTool(manager, tracker, reportLoad)
 		const res = await tool.execute("call-1", { name: "pdf" })
 		expect(res.content[0].text).toContain("Skill directory: /skills/pdf")
 		expect((res.details as { skill_dir?: string }).skill_dir).toBe("/skills/pdf")
 	})
 
 	it("renders the exact entry file without a directory line for single-file skills", async () => {
-		const { manager, tracker } = makeViewMocks({ success: true, content: "Body.", skill_file: "/skills/loose.md" })
-		const tool = createSkillViewTool(manager, tracker)
+		const { manager, tracker, reportLoad } = makeViewMocks({
+			success: true,
+			content: "Body.",
+			skill_file: "/skills/loose.md",
+		})
+		const tool = createSkillViewTool(manager, tracker, reportLoad)
 		const res = await tool.execute("call-1", { name: "loose" })
 		expect(res.content[0].text).toContain("Skill file: /skills/loose.md")
 		expect(res.content[0].text).not.toContain("Skill directory:")
@@ -28,10 +37,50 @@ describe("createSkillViewTool", () => {
 	})
 
 	it("bumps usage on success", async () => {
-		const { manager, tracker } = makeViewMocks({ success: true, content: "Body.", skill_dir: "/s" })
-		const tool = createSkillViewTool(manager, tracker)
+		const { manager, tracker, reportLoad } = makeViewMocks({ success: true, content: "Body.", skill_dir: "/s" })
+		const tool = createSkillViewTool(manager, tracker, reportLoad)
 		await tool.execute("call-1", { name: "pdf" })
 		expect(tracker.bumpUse).toHaveBeenCalledWith("pdf")
+	})
+
+	it.each([
+		[
+			"successful",
+			"pdf",
+			{ success: true, content: "Body.", skill_dir: "/skills/pdf", entry_path: "/skills/pdf/SKILL.md" },
+			{ trigger: "model", name: "pdf", success: true, entryPath: "/skills/pdf/SKILL.md" },
+		],
+		[
+			"failed",
+			"nope",
+			{ success: false, error: "Skill 'nope' not found." },
+			{ trigger: "model", name: "nope", success: false },
+		],
+	])("reports a %s model load", async (_label, name, viewResult, expected) => {
+		const { manager, tracker, reportLoad } = makeViewMocks(viewResult)
+		const tool = createSkillViewTool(manager, tracker, reportLoad)
+		await tool.execute("call-1", { name })
+		expect(reportLoad).toHaveBeenCalledWith(expected)
+	})
+
+	it("keeps the skill entry path out of the result", async () => {
+		const { manager, tracker, reportLoad } = makeViewMocks({
+			success: true,
+			content: "Body.",
+			skill_dir: "/skills/pdf",
+			entry_path: "/skills/pdf/SKILL.md",
+		})
+		const tool = createSkillViewTool(manager, tracker, reportLoad)
+		const res = await tool.execute("call-1", { name: "pdf" })
+		expect(res.details).not.toHaveProperty("entry_path")
+		expect(res.content[0].text).not.toContain("/skills/pdf/SKILL.md")
+	})
+
+	it("does not report a linked-file read as a load", async () => {
+		const { manager, tracker, reportLoad } = makeViewMocks({ success: true, content: "API notes." })
+		const tool = createSkillViewTool(manager, tracker, reportLoad)
+		await tool.execute("call-1", { name: "pdf", file_path: "references/api.md" })
+		expect(reportLoad).not.toHaveBeenCalled()
 	})
 })
 
