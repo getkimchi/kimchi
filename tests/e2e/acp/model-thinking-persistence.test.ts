@@ -507,6 +507,50 @@ describe("ACP integration — model Thinking level persistence", () => {
 		})
 	})
 
+	it("reports a refused agent model switch as failed without changing or saving the selection", async () => {
+		const fixture = await start({
+			artifactName: "model-thinking-refused-agent-switch",
+			models: CATALOG,
+			defaultModel: "alpha",
+			responses: [
+				{
+					toolCalls: [{ function: { name: "set_model", arguments: JSON.stringify({ model: "not-a-model" }) } }],
+				},
+				{ stream: ["The model switch was refused."] },
+			],
+			clientMeta: MODEL_THINKING_META,
+		})
+		const session = await newThinkingSession(fixture)
+		await setStandardThinkingLevel(fixture, session.sessionId, "low")
+		const savedDefaults = readDefaults(fixture.homeDir)
+
+		const turn = await fixture.conn.request("session/prompt", {
+			sessionId: session.sessionId,
+			prompt: [{ type: "text", text: "Attempt an invalid model switch" }],
+		})
+
+		expect(turn.stopReason).toBe("end_turn")
+		const toolUpdate = fixture.client.sessionUpdates
+			.map((notification) => notification.update)
+			.find(
+				(update) =>
+					update.sessionUpdate === "tool_call_update" && (update.status === "completed" || update.status === "failed"),
+			)
+		expect(toolUpdate).toMatchObject({
+			sessionUpdate: "tool_call_update",
+			status: "failed",
+			rawOutput: {
+				isError: true,
+				content: [{ type: "text", text: expect.stringContaining('Invalid model format: "not-a-model"') }],
+			},
+		})
+		const current = await fixture.conn.request(GET_MODEL_THINKING, { sessionId: session.sessionId })
+		expect(currentModel(current)).toBe(ALPHA_REF)
+		expect(currentThinkingLevel(current)).toBe("low")
+		expect(readDefaultModel(fixture.homeDir)).toBe("alpha")
+		expect(readDefaults(fixture.homeDir)).toEqual(savedDefaults)
+	})
+
 	it("keeps legacy behavior for non-opt-in clients without new persistence", async () => {
 		const fixture = await start({
 			artifactName: "model-thinking-persistence-no-opt-in",
