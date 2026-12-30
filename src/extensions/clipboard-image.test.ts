@@ -561,12 +561,71 @@ describe("clipboard-image extension", () => {
 			expect(mockSetPendingImageIndicator.mock.calls.at(-1)?.[0]).toMatch(/^📎 1 image /)
 		})
 
+		it("consumes a multi-image drop and inserts one ordered marker per image", () => {
+			startVisionSession()
+			const p1 = join(tmpDir, "a.png")
+			const p2 = join(tmpDir, "my cat.png")
+			writeFileSync(p1, PNG_BYTES)
+			writeFileSync(p2, PNG_BYTES)
+
+			expect(drop(`${p1} ${p2.replace(" ", "\\ ")} `)).toBe(true)
+			expect(mockInsertTextAtPromptCursor).toHaveBeenCalledOnce()
+			expect(mockInsertTextAtPromptCursor).toHaveBeenCalledWith("[Image #1] [Image #2]")
+			expect(mockSetPendingImageIndicator.mock.calls.at(-1)?.[0]).toMatch(/^📎 2 images /)
+		})
+
+		it("detaches only the removed marker from a multi-image drop and undo re-arms it", async () => {
+			const { pi, ctx } = startVisionSession()
+			const p1 = join(tmpDir, "a.png")
+			const p2 = join(tmpDir, "b.png")
+			writeFileSync(p1, PNG_BYTES)
+			writeFileSync(p2, PNG_BYTES)
+			expect(drop(`${p1} ${p2}`)).toBe(true)
+
+			markersEdited(new Set([2]))
+			expect(mockSetPendingImageIndicator.mock.calls.at(-1)?.[0]).toMatch(/^📎 1 image /)
+			markersEdited(new Set([1, 2]))
+			expect(mockSetPendingImageIndicator.mock.calls.at(-1)?.[0]).toMatch(/^📎 2 images /)
+
+			const result = (await callInput(pi, ctx, {
+				text: "[Image #1] [Image #2]",
+				images: [],
+				source: "interactive",
+			})) as { action?: string; images: ImageContent[] }
+			expect(result.action).toBe("transform")
+			expect(result.images).toHaveLength(2)
+			expect(Buffer.from(result.images[0].data, "base64")).toEqual(readFileSync(p1))
+			expect(Buffer.from(result.images[1].data, "base64")).toEqual(readFileSync(p2))
+		})
+
+		it("submits only the surviving marker after one image is removed from a multi-image drop", async () => {
+			const { pi, ctx } = startVisionSession()
+			const p1 = join(tmpDir, "a.png")
+			const p2 = join(tmpDir, "b.png")
+			writeFileSync(p1, PNG_BYTES)
+			writeFileSync(p2, PNG_BYTES)
+			expect(drop(`${p1} ${p2}`)).toBe(true)
+			markersEdited(new Set([2]))
+
+			const result = (await callInput(pi, ctx, {
+				text: "[Image #2]",
+				images: [],
+				source: "interactive",
+			})) as { action?: string; images: ImageContent[] }
+			expect(result.action).toBe("transform")
+			expect(result.images).toHaveLength(1)
+			expect(Buffer.from(result.images[0].data, "base64")).toEqual(readFileSync(p2))
+			expect(mockAddImage).toHaveBeenCalledTimes(1)
+			expect(mockAddImage).toHaveBeenCalledWith(2, expect.anything())
+		})
+
 		it("rejects non-image and multi-token drops without touching the editor", () => {
 			startVisionSession()
 			const p = join(tmpDir, "notes.txt")
 			writeFileSync(p, "hello")
 			expect(drop(p)).toBe(false)
 			expect(drop("/tmp/a.png /tmp/b.png")).toBe(false)
+			expect(drop(`${p} ${join(tmpDir, "missing.png")}`)).toBe(false)
 			expect(mockInsertTextAtPromptCursor).not.toHaveBeenCalled()
 		})
 

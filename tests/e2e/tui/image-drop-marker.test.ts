@@ -69,6 +69,64 @@ test("dropped image renders as [Image #1] instead of the file path", async ({ te
 	)
 })
 
+// iTerm2 delivers a multi-file drop as one bracketed paste of shell-escaped
+// paths. Both markers arrive in one editor insert, so deleting and undoing a
+// marker also exercises the editor's marker-set reporting for that insert.
+test("multi-image drop renders ordered markers and supports deleting and undoing one marker", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "image-drop-multiple",
+			models: [VISION_MODEL],
+			initialModel: "vision",
+			responses: [{ stream: ["I can see both dropped images."] }],
+			seedHome: (_homeDir, workDir) => {
+				writeFileSync(join(workDir, "cat.png"), VALID_PNG_BYTES)
+				writeFileSync(join(workDir, "my cat.png"), VALID_PNG_BYTES)
+			},
+		},
+		async (fixture, trace) => {
+			const firstPath = join(fixture.workDir, "cat.png")
+			const secondPath = join(fixture.workDir, "my cat.png")
+			terminal.write(`\x1b[200~${firstPath} ${secondPath.replace(" ", "\\ ")} \x1b[201~`)
+			await waitForText(terminal, "[Image #1]")
+			await waitForText(terminal, "[Image #2]")
+			await expect(waitForText(terminal, "cat.png", { timeoutMs: 2000 })).rejects.toThrow()
+			trace.step("two ordered drop markers visible, paths hidden")
+
+			terminal.write("\x7f")
+			await waitForText(terminal, (text) => text.includes("[Image #1]") && !text.includes("[Image #2]"), {
+				timeoutMs: INPUT_TIMEOUT_MS,
+				full: false,
+			})
+			trace.step("backspace detached only the second marker")
+
+			terminal.write("\x1f")
+			await waitForText(terminal, "[Image #2]")
+			// A real follow-up query also dismisses the path autocomplete left by
+			// the deletion, so Enter submits instead of accepting a suggestion.
+			terminal.write(" compare these")
+			terminal.submit("")
+			trace.step("undo restored the second marker and the drop was submitted")
+
+			await waitForText(terminal, "I can see both dropped images.")
+			const chatBodies = fixture.fake.requests
+				.filter((request) => request.url.startsWith("/openai/v1/chat/completions"))
+				.map((request) => request.body) as {
+				messages: { role: string; content: unknown }[]
+			}[]
+			expect(chatBodies).toHaveLength(1)
+			const content = chatBodies[0]?.messages.at(-1)?.content
+			expect(content).toEqual([
+				{ type: "text", text: "[Image #1] [Image #2] compare these" },
+				{ type: "image_url", image_url: { url: expect.stringMatching(/^data:image\/png;base64,/) } },
+				{ type: "image_url", image_url: { url: expect.stringMatching(/^data:image\/png;base64,/) } },
+			])
+			expect(JSON.stringify(content)).not.toContain("cat.png")
+		},
+	)
+})
+
 // A single backspace right after a dropped-image marker deletes the whole
 // marker and detaches the pending image — the submission carries no payload.
 test("backspace after a dropped-image marker deletes it atomically and detaches the image", async ({ terminal }) => {

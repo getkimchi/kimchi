@@ -251,24 +251,27 @@ setPasteImageHandler(() => {
 
 /**
  * File-drop paste: a terminal drag-and-drop arrives as a bracketed paste of
- * the file path. When it is a single readable local image, consume the paste
- * and render `[Image #N]` inline at the drop position instead of the raw
- * path. The number is monotonic for the session (nextInlineId), matching
- * the id the image receives at submit; a deleted marker's id is never reused.
- * The ui layer threads the session cwd in — drops never resolve against the
- * long-lived process cwd.
+ * one or more file paths. When every path is a readable local image, consume
+ * the paste and render one `[Image #N]` marker per image inline at the drop
+ * position instead of the raw paths. Numbers are monotonic for the session
+ * (nextInlineId), matching the ids the images receive at submit; a deleted
+ * marker's id is never reused. The ui layer threads the session cwd in —
+ * drops never resolve against the long-lived process cwd.
  */
 setImageDropHandler((pastedText, cwd) => {
-	const match = droppedImagePathCandidate(pastedText, cwd)
-	if (!match) return false
-	const base64 = Buffer.from(match.image.bytes).toString("base64")
-	const n = nextInlineId()
-	pendingImages.push({
-		image: { type: "image", data: base64, mimeType: match.image.mimeType },
-		inlineId: n,
+	const matches = droppedImagePathCandidate(pastedText, cwd)
+	if (!matches) return false
+	const markers = matches.map((match) => {
+		const base64 = Buffer.from(match.image.bytes).toString("base64")
+		const n = nextInlineId()
+		pendingImages.push({
+			image: { type: "image", data: base64, mimeType: match.image.mimeType },
+			inlineId: n,
+		})
+		return buildImageMarker(n)
 	})
 	updateIndicator()
-	insertTextAtPromptCursor(buildImageMarker(n))
+	insertTextAtPromptCursor(markers.join(" "))
 	return true
 })
 

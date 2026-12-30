@@ -3,16 +3,17 @@ import { extname, resolve } from "node:path"
 import { IMAGE_EXT_TO_MIME, readImageFileFromDisk } from "./image-utils.js"
 
 /**
- * Recognize a file drop in the prompt editor.
+ * Recognize file drops in the prompt editor.
  *
- * Terminals deliver drag-and-drop of a file as a bracketed paste containing
- * the file path — plain (`/tmp/cat.png`), quoted (`"/tmp/my cat.png"`), or
- * shell-escaped (`/tmp/my\ cat.png`, iTerm2 default). This module classifies
- * such a paste payload as a single local image file so the caller can replace
- * the raw path display with an inline `[Image #N]` marker. It is deliberately
- * strict: only a single-token, single-line payload qualifies, and the file
- * must actually be a readable image (same guard as typed paths) — anything
- * else returns null and the paste falls through to normal text insertion.
+ * Terminals deliver drag-and-drop as a bracketed paste containing file paths
+ * — plain (`/tmp/cat.png`), quoted (`"/tmp/my cat.png"`), or shell-escaped
+ * (`/tmp/my\ cat.png`, iTerm2 default). Multiple files arrive in one paste,
+ * separated by spaces. This module classifies the whole payload as local
+ * image files so the caller can replace the raw paths with inline
+ * `[Image #N]` markers, one per file. It is deliberately strict: only a
+ * single-line payload whose every token is a readable image qualifies —
+ * anything else returns null and the paste falls through to normal text
+ * insertion.
  */
 
 export interface DroppedImageMatch {
@@ -21,10 +22,6 @@ export interface DroppedImageMatch {
 	image: { bytes: Uint8Array; mimeType: string }
 }
 
-// A fully quoted span — double, single, or backtick. Content must contain no
-// newline; inner text is used verbatim (quotes make spaces legal).
-const QUOTED_RE = /^(?:"([^"\n]+)"|'([^'\n]+)'|`([^`\n]+)`)$/s
-
 function expandHome(raw: string): string {
 	if (raw === "~") return process.env.HOME || homedir()
 	if (raw.startsWith("~/")) return `${process.env.HOME || homedir()}${raw.slice(1)}`
@@ -32,59 +29,74 @@ function expandHome(raw: string): string {
 }
 
 /**
- * Unescape shell-style escapes (`\ `, `\(`, `\'`, …) and reject unescaped
- * whitespace. Only backslash before a NON-alphanumeric is consumed, so
- * Windows-style paths (`C:\dir\img.png`, backslash before alphanumeric) keep
- * their separators intact. Returns null when the payload is not a single
- * whitespace-free token (after unescaping).
+ * Split a single-line drop into paths and unescape shell-style escapes
+ * (`\ `, `\(`, `\'`, …). Only backslash before a NON-alphanumeric is consumed,
+ * so Windows-style paths (`C:\dir\img.png`, backslash before alphanumeric)
+ * keep their separators intact. Quoted paths keep their inner text verbatim.
  */
-function unescapeShellPath(raw: string): string | null {
-	let out = ""
-	for (let i = 0; i < raw.length; i++) {
-		const c = raw[i]
-		if (c === "\\" && i + 1 < raw.length) {
-			const next = raw[i + 1]
-			if (/[a-zA-Z0-9]/.test(next)) {
-				// Keep both characters — likely a Windows path separator.
-				out += c + next
-			} else {
-				out += next
-			}
-			i++
+function tokenizeDroppedPaths(text: string): string[] | null {
+	const tokens: string[] = []
+	let i = 0
+	while (i < text.length) {
+		while (i < text.length && /\s/.test(text[i])) i++
+		if (i === text.length) break
+
+		const quote = text[i]
+		if (quote === '"' || quote === "'" || quote === "`") {
+			const end = text.indexOf(quote, ++i)
+			if (end === -1) return null
+			tokens.push(text.slice(i, end).trim())
+			i = end + 1
+			// Separate paths must have whitespace between them.
+			if (i < text.length && !/\s/.test(text[i])) return null
 			continue
 		}
-		// Unescaped whitespace means multiple tokens — not a single drop.
-		if (/\s/.test(c)) return null
-		out += c
+
+		let token = ""
+		while (i < text.length && !/\s/.test(text[i])) {
+			const c = text[i]
+			if (c === "\\" && i + 1 < text.length) {
+				const next = text[i + 1]
+				token += /[a-zA-Z0-9]/.test(next) ? c + next : next
+				i += 2
+			} else {
+				token += c
+				i++
+			}
+		}
+		tokens.push(token)
 	}
-	return out
+	return tokens
 }
 
 /**
- * Classify a bracketed-paste payload as a dropped local image file.
- * Multi-line or multi-token payloads, URLs, non-image extensions, and
- * unreadable/oversized files all return null.
+ * Classify a bracketed-paste payload as dropped local image files, in drop
+ * order. Multi-line payloads, URLs, prose, non-image extensions, and
+ * unreadable/oversized files invalidate the entire drop. All extensions are
+ * checked before reading any file.
  *
  * `cwd` is required (the session cwd from the editor's session context) —
  * resolving relative drops against the long-running process cwd would be
  * wrong whenever the harness process outlives its session (e.g. ACP).
  */
-export function droppedImagePathCandidate(pastedText: string, cwd: string): DroppedImageMatch | null {
+export function droppedImagePathCandidate(pastedText: string, cwd: string): DroppedImageMatch[] | null {
 	const trimmed = pastedText.trim()
-	if (!trimmed || trimmed.includes("\n")) return null
+	if (!trimmed || /[\r\n\u2028\u2029]/.test(trimmed)) return null
+	const candidates = tokenizeDroppedPaths(trimmed)
+	if (!candidates?.length) return null
 
-	const quoted = trimmed.match(QUOTED_RE)
-	let candidate: string | null
-	if (quoted) {
-		// Quoted drops may contain spaces — the inner text is the path verbatim.
-		candidate = (quoted[1] ?? quoted[2] ?? quoted[3]).trim()
-	} else {
-		candidate = unescapeShellPath(trimmed)
+	for (const candidate of candidates) {
+		if (!candidate || candidate.includes("://") || !IMAGE_EXT_TO_MIME[extname(candidate).toLowerCase()]) {
+			return null
+		}
 	}
-	if (!candidate || candidate.includes("://")) return null
-	if (!IMAGE_EXT_TO_MIME[extname(candidate).toLowerCase()]) return null
 
-	const resolvedPath = resolve(cwd, expandHome(candidate))
-	const image = readImageFileFromDisk(resolvedPath)
-	return image ? { resolvedPath, image } : null
+	const matches: DroppedImageMatch[] = []
+	for (const candidate of candidates) {
+		const resolvedPath = resolve(cwd, expandHome(candidate))
+		const image = readImageFileFromDisk(resolvedPath)
+		if (!image) return null
+		matches.push({ resolvedPath, image })
+	}
+	return matches
 }
