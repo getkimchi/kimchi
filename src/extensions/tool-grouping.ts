@@ -10,12 +10,15 @@ import { ToolBlockView } from "../components/tool-block.js"
 import { formatThinkingTime } from "./format.js"
 import { brailleFrameAt } from "./spinner.js"
 import {
+	appendFoldedReadImagePreviews,
 	frameToolBlockLines,
+	handleImagePreviewMouse,
 	hasWorkedDuration,
 	isBlankLine,
 	isToolExecutionLike,
 	type ToolBackgroundMode,
 } from "./tool-rendering.js"
+import type { ImagePreviewHitRegion } from "./user-image-preview-row.js"
 import { WORK_COLLAPSE_EVENTS, type WorkCollapseSettingChangedPayload } from "./work-collapse/events.js"
 import type { FoldMemberPlacement, FoldPlan, FoldRole, FoldSegment, FoldToolUnit } from "./work-collapse/fold-plan.js"
 import { getFoldPlan, invalidateFoldPlans, resetFoldPlanCache } from "./work-collapse/fold-units.js"
@@ -401,6 +404,10 @@ interface RowHitRegion {
 interface RowMouseRegions {
 	header?: RowHitRegion
 	footer?: RowHitRegion
+	/** Gallery hit regions of a folded row's read images, below the row box. */
+	images?: ImagePreviewHitRegion[]
+	/** Start of the owner's classic lines; their preview regions are relative to it. */
+	selfStart?: number
 }
 
 const rowMouseRegions = new WeakMap<object, RowMouseRegions>()
@@ -570,7 +577,21 @@ export function patchToolGroupRendering(): void {
 		}
 		try {
 			const row = renderRow(role.segment, width)
-			rowMouseRegions.set(this, { header: { segment: role.segment, start: 0, height: row.length } })
+			const rowHeight = row.length
+			const images = role.segment.open
+				? []
+				: appendFoldedReadImagePreviews(
+						this,
+						width,
+						row,
+						role.segment.tools.map((tool) => tool.ref),
+					)
+			// selfStart counts the gallery lines the append just added.
+			rowMouseRegions.set(this, {
+				header: { segment: role.segment, start: 0, height: rowHeight },
+				images,
+				selfStart: role.renderSelf ? row.length : undefined,
+			})
 			// An open row, or a running owner without quiet work, keeps its output under the row.
 			const self = role.renderSelf ? originalRender.call(this, width) : []
 			const lines = [...row, ...self]
@@ -583,18 +604,23 @@ export function patchToolGroupRendering(): void {
 	}
 
 	proto.handleMouse = function patchedToolGroupHandleMouse(event: TuiMouseEvent) {
+		const regions = rowMouseRegions.get(this)
+		// The folded gallery sits below the row box, in row-relative coordinates.
+		const gallery = regions?.images ? handleImagePreviewMouse(this, event, regions.images) : undefined
+		if (gallery) return gallery
 		const hit = rowRegionMouse(this, event)
 		if (hit !== OUTSIDE_ROW_REGION) return hit
-		const header = rowMouseRegions.get(this)?.header
-		// Below the header the tool's own lines start, so shift the event to them.
-		if (header && event.y >= header.height) {
-			return originalHandleMouse.call(this, {
-				...event,
-				y: event.y - header.height,
-				height: Math.max(0, event.height - header.height),
-			})
+		const selfStart = regions?.selfStart
+		if (selfStart === undefined || event.y < selfStart) {
+			// The tool's own regions count only while its own lines are on screen:
+			// a normal render without a row, or below selfStart. A folded row must
+			// not consult the regions its opened view left behind.
+			const own = regions?.header === undefined ? handleImagePreviewMouse(this, event) : undefined
+			return own ?? originalHandleMouse.call(this, event)
 		}
-		return originalHandleMouse.call(this, event)
+		// Below the row the owner's classic lines start, so shift the event to them.
+		const toolEvent = { ...event, y: event.y - selfStart, height: Math.max(0, event.height - selfStart) }
+		return handleImagePreviewMouse(this, toolEvent) ?? originalHandleMouse.call(this, toolEvent)
 	}
 
 	proto[TOOL_RENDER_PATCH_FLAG] = true
@@ -732,16 +758,27 @@ export function patchAssistantTextFolding(): void {
 		// tool the owner. So the row goes below the kept lines.
 		const before = lines.every(isBlankLine) ? [] : lines
 		const row = renderRow(owner.segment, width)
+		const rowHeight = row.length
+		const content = [...before, ...row]
+		const images = owner.segment.open
+			? []
+			: appendFoldedReadImagePreviews(
+					component,
+					width,
+					content,
+					owner.segment.tools.map((tool) => tool.ref),
+				)
 		rowMouseRegions.set(component, {
 			...rowMouseRegions.get(component),
-			header: { segment: owner.segment, start: before.length, height: row.length },
+			header: { segment: owner.segment, start: before.length, height: rowHeight },
+			images,
 		})
 		const self = owner.renderSelf ? owner.part.render(width) : []
-		if (self.length > 0)
-			ownerLines.set(component, { part: owner.part, start: before.length + row.length, height: self.length })
+		if (self.length > 0) ownerLines.set(component, { part: owner.part, start: content.length, height: self.length })
 		// The row's tools come after this message, so its footer is never drawn here.
-		recordOpenMemberHeight(plan, owner.part, row.length + self.length)
-		return [...before, ...row, ...self]
+		// Its height counts the row box, its gallery and the owner's lines — not the text above.
+		recordOpenMemberHeight(plan, owner.part, content.length - before.length + self.length)
+		return [...content, ...self]
 	}
 
 	proto.render = function patchedAssistantFoldRender(width: number): string[] {
@@ -758,6 +795,9 @@ export function patchAssistantTextFolding(): void {
 
 	if (typeof originalHandleMouse === "function") {
 		proto.handleMouse = function patchedAssistantFoldHandleMouse(event: TuiMouseEvent) {
+			const regions = rowMouseRegions.get(this)
+			const gallery = regions?.images ? handleImagePreviewMouse(this, event, regions.images) : undefined
+			if (gallery) return gallery
 			const hit = rowRegionMouse(this, event)
 			if (hit !== OUTSIDE_ROW_REGION) return hit
 			// The owner part is drawn outside the kept layout the original

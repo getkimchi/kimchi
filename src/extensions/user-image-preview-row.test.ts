@@ -199,6 +199,10 @@ describe("user image preview layout", () => {
 		expect(rendered.regions.map((region) => region.endX - region.startX)).toEqual([74, 28, 28])
 	})
 
+	it("uses the singular label for one hidden image", () => {
+		expect(gallery(entries(4, "small")).lines.at(-1)).toBe("+1 image")
+	})
+
 	it("changes only border color on hover and reuses every image upload", () => {
 		const renderer = createUserImagePreviewGalleryRenderer()
 		const initial = gallery(entries(2, "small"), {}, renderer)

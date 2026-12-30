@@ -55,7 +55,7 @@ export interface UserImagePreviewEntry {
 	visibility: UserImagePreviewVisibility
 }
 
-interface UserImagePreviewGalleryOptions {
+export interface UserImagePreviewGalleryOptions {
 	terminalColumns: number
 	terminalRows: number
 	availableWidth: number
@@ -224,6 +224,6 @@ function renderGallery(
 		return { id: entry.id, startX, endX: nextRegionX, startY: 0, endY: lines.length }
 	})
 	const remainder = entries.length - shown.length
-	if (remainder > 0) rowLines.push(options.color(`+${remainder} images`))
+	if (remainder > 0) rowLines.push(options.color(`+${remainder} image${remainder === 1 ? "" : "s"}`))
 	return { lines: rowLines, regions }
 }
