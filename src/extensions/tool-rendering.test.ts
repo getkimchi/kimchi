@@ -429,6 +429,12 @@ describe("user image previews", () => {
 		expect(stripSgr(lines.join("\n"))).toContain("ctrl+o to expand")
 		expect(Reflect.get(component, "imageComponents")).toHaveLength(1)
 		expect(Reflect.get(component, "imageSources")).toHaveLength(1)
+
+		for (const width of [1, 12, 20]) {
+			Object.assign(getSideChatHostMock().ui.terminal, { columns: width })
+			const narrow = component.render(width)
+			expect(narrow.every((line) => visibleWidth(line) <= width)).toBe(true)
+		}
 	})
 
 	it("keeps read image components and sources aligned across display updates", () => {
