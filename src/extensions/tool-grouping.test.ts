@@ -6,12 +6,10 @@ import {
 	type Component,
 	Container,
 	getCapabilities,
-	ProcessTerminal,
 	SettingsList,
 	type SettingsListTheme,
 	setCapabilities,
 	type TerminalCapabilities,
-	TuiMainScreen,
 	type TuiMouseEvent,
 	visibleWidth,
 } from "@earendil-works/pi-tui"
@@ -20,6 +18,7 @@ import { liveTheme } from "../components/live-theme.js"
 import { ToolBlockView } from "../components/tool-block.js"
 import { createContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
+import { createReadImageComponent } from "./__mocks__/read-image-tool.js"
 import { createSideChatHost } from "./__mocks__/side-chat-host.js"
 import { testTheme } from "./__mocks__/theme.js"
 import { retainThinkingStepsPatch } from "./thinking-steps/internal-patch.js"
@@ -2535,31 +2534,7 @@ describe("fold render patches", () => {
 		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false })
 		const rendering = createExtensionApi()
 		toolRenderingExtension(rendering.api)
-		const definition = rendering.getRegisteredTool("read")
-		const tui = new TuiMainScreen(new ProcessTerminal())
-		vi.spyOn(tui, "requestRender").mockImplementation(() => {})
-		const data = Buffer.from(
-			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-			"base64",
-		)
-		data.writeUInt32BE(800, 16)
-		data.writeUInt32BE(500, 20)
-		const component = new ToolExecutionComponent(
-			"read",
-			"read-image",
-			{ path: "shot.png" },
-			{ showImages: true, imageWidthCells: 32 },
-			definition,
-			tui,
-			"/tmp",
-		)
-		component.updateResult({
-			content: [
-				{ type: "text", text: "Read image file [image/png]" },
-				{ type: "image", data: data.toString("base64"), mimeType: "image/png" },
-			],
-			isError: false,
-		})
+		const component = createReadImageComponent(rendering, { path: "shot.png" })
 		return {
 			component,
 			write,

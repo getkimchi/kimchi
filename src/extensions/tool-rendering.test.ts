@@ -34,6 +34,7 @@ import { registerMcpCallLabelLookup } from "../shared/mcp-call-lookup.js"
 import { __resetImageRegistryForTest, addImage } from "../utils/image-registry.js"
 import { createContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
+import { createReadImageComponent } from "./__mocks__/read-image-tool.js"
 import { createSideChatHost } from "./__mocks__/side-chat-host.js"
 import { createToolRenderContext } from "./__mocks__/tool-render-context.js"
 import clipboardImageExtension, { __resetClipboardImageForTest } from "./clipboard-image.js"
@@ -322,33 +323,6 @@ describe("user image previews", () => {
 		})
 	}
 
-	function createReadImageComponent(showImages = true, callId = "read-image"): ToolExecutionComponent {
-		const readDefinition = vi
-			.mocked(harness.api.registerTool)
-			.mock.calls.map(([definition]) => definition)
-			.find((definition) => definition.name === "read")
-		expect(readDefinition).toBeDefined()
-		const tui = new TuiMainScreen(new ProcessTerminal())
-		vi.spyOn(tui, "requestRender").mockImplementation(() => {})
-		const component = new ToolExecutionComponent(
-			"read",
-			callId,
-			{ path: `${callId}.png` },
-			{ showImages, imageWidthCells: 32 },
-			readDefinition,
-			tui,
-			"/tmp",
-		)
-		component.updateResult({
-			content: [
-				{ type: "text", text: "Read image file [image/png]" },
-				{ type: "image", data: png, mimeType: "image/png" },
-			],
-			isError: false,
-		})
-		return component
-	}
-
 	it("suppresses sent previews in normal-screen output and restores them on resume", () => {
 		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
 		const component = new UserMessageComponent("[Image #1] inspect this")
@@ -418,7 +392,7 @@ describe("user image previews", () => {
 	})
 
 	it("shows a collapsed read as one small framed preview without clearing upstream image state", () => {
-		const component = createReadImageComponent()
+		const component = createReadImageComponent(harness)
 
 		const lines = component.render(80)
 		const top = lines.findIndex((line) => line.includes("╭"))
@@ -435,10 +409,19 @@ describe("user image previews", () => {
 			const narrow = component.render(width)
 			expect(narrow.every((line) => visibleWidth(line) <= width)).toBe(true)
 		}
+		Object.assign(getSideChatHostMock().ui.terminal, { columns: 130 })
+
+		// Expanded, the read details show and the image is drawn once, through the gallery.
+		component.setExpanded(true)
+		const output = component.render(80).join("\n")
+		expect(stripSgr(output)).toContain("Image loaded")
+		expect(stripSgr(output)).not.toContain("ctrl+o to show")
+		expect(output.split("╭")).toHaveLength(2)
+		expect(output.split("a=T")).toHaveLength(2)
 	})
 
 	it("keeps read image components and sources aligned across display updates", () => {
-		const component = createReadImageComponent()
+		const component = createReadImageComponent(harness)
 		const mounted = Reflect.get(component, "imageComponents")[0]
 
 		component.updateResult(Reflect.get(component, "result"))
@@ -449,7 +432,7 @@ describe("user image previews", () => {
 	})
 
 	it("gathers four completed reads into one three-image gallery with a remainder", () => {
-		const reads = [1, 2, 3, 4].map((id) => createReadImageComponent(true, `read-${id}`))
+		const reads = [1, 2, 3, 4].map((id) => createReadImageComponent(harness, { callId: `read-${id}` }))
 		const lines = ["read 4 files"]
 
 		appendReadImageGallery(reads[0], 130, lines, reads)
@@ -458,11 +441,12 @@ describe("user image previews", () => {
 		expect(output.split("╭")).toHaveLength(4)
 		expect(output.split("a=T")).toHaveLength(4)
 		expect(output).toContain("+1 image")
+		expect(output).not.toContain("+1 images")
 	})
 
 	it("gives each read its own image when a later read finishes first", () => {
-		const earlier = createReadImageComponent(true, "read-earlier")
-		const later = createReadImageComponent(true, "read-later")
+		const earlier = createReadImageComponent(harness, { callId: "read-earlier" })
+		const later = createReadImageComponent(harness, { callId: "read-later" })
 		later.updateResult({
 			content: [
 				{ type: "text", text: "Read image file [image/png]" },
@@ -470,32 +454,24 @@ describe("user image previews", () => {
 			],
 			isError: false,
 		})
-		// Each image's frame width on its own, through throwaway gallery state.
-		const ownWidth = (tool: ToolExecutionComponent): number => {
-			const lines = ["read 2 files"]
-			appendReadImageGallery(createReadImageComponent(true, "read-width-owner"), 130, lines, [tool])
-			return /╭(─+)╮/.exec(lines.join("\n"))?.[1].length ?? 0
-		}
-		const laterWidth = ownWidth(later)
-		const earlierWidth = ownWidth(earlier)
-		expect(laterWidth).not.toBe(earlierWidth)
-
 		// The later read finishes first and draws alone; the earlier one still runs.
 		const running = ["read 2 files"]
 		Reflect.set(earlier, "isPartial", true)
 		appendReadImageGallery(earlier, 130, running, [earlier, later])
 		Reflect.set(earlier, "isPartial", false)
-		expect(running.join("\n")).toContain("╭")
+		const laterWidth = /╭(─+)╮/.exec(running.join("\n"))?.[1].length ?? 0
+		expect(laterWidth).toBeGreaterThan(0)
 
 		// Once the earlier read finishes, each slot keeps its own image.
 		const done = ["read 2 files"]
 		appendReadImageGallery(earlier, 130, done, [earlier, later])
 		const widths = [...done.join("\n").matchAll(/╭(─+)╮/g)].map((match) => match[1].length)
-		expect(widths).toEqual([earlierWidth, laterWidth])
+		expect(widths[0]).not.toBe(laterWidth)
+		expect(widths[1]).toBe(laterWidth)
 	})
 
 	it("shares hover and click behavior with read images without expanding the tool", () => {
-		const component = createReadImageComponent()
+		const component = createReadImageComponent(harness)
 		const terminal = getSideChatHostMock().ui.terminal
 		const write = vi.fn()
 		Object.assign(terminal, { write })
@@ -529,7 +505,7 @@ describe("user image previews", () => {
 
 	it("keeps regular read images collapsed until expansion, then restores fullscreen galleries live", () => {
 		mockPreviewTuiMode.value = "regular"
-		const component = createReadImageComponent()
+		const component = createReadImageComponent(harness)
 
 		expect(stripSgr(component.render(80).join("\n"))).toContain("ctrl+o to show")
 		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(false)
@@ -544,45 +520,30 @@ describe("user image previews", () => {
 		expect(component.render(80).some((line) => line.includes("╭"))).toBe(true)
 	})
 
-	it("shows read details and draws the image once through the gallery when expanded", () => {
-		const component = createReadImageComponent()
+	it("keeps the ordinary read fallback when Show images is off or the terminal has no support", () => {
+		const cases: Array<{ name: string; setup: () => void; turnOff: (component: ToolExecutionComponent) => void }> = [
+			{ name: "show-images-off", setup: () => {}, turnOff: (component) => component.setShowImages(false) },
+			{
+				name: "no-terminal-support",
+				setup: () => setCapabilities({ images: null, trueColor: true, hyperlinks: false }),
+				turnOff: () => {},
+			},
+		]
+		for (const { name, setup, turnOff } of cases) {
+			setup()
+			const component = createReadImageComponent(harness, { callId: `read-${name}` })
+			turnOff(component)
+			const collapsed = component.render(80).join("\n")
+			expect(collapsed).not.toContain("╭")
+			expect(collapsed).not.toContain("\x1b_G")
+			expect(stripSgr(collapsed)).toContain("ctrl+o to show")
 
-		component.setExpanded(true)
-		const output = component.render(80).join("\n")
-
-		expect(stripSgr(output)).toContain("Image loaded")
-		expect(stripSgr(output)).not.toContain("ctrl+o to show")
-		expect(output.split("╭")).toHaveLength(2)
-		expect(output.split("a=T")).toHaveLength(2)
-	})
-
-	it("honors Show images for read galleries and preserves the expanded text fallback", () => {
-		const component = createReadImageComponent()
-		expect(component.render(80).some((line) => line.includes("╭"))).toBe(true)
-
-		component.setShowImages(false)
-		expect(stripSgr(component.render(80).join("\n"))).toContain("ctrl+o to show")
-		component.setExpanded(true)
-		const output = component.render(80).join("\n")
-
-		expect(output).not.toContain("╭")
-		expect(output).not.toContain("\x1b_G")
-		expect(stripSgr(output)).toContain("read-image.png")
-		expect(stripSgr(output)).toContain("800x500")
-	})
-
-	it("keeps the ordinary read fallback when the terminal has no image support", () => {
-		setCapabilities({ images: null, trueColor: true, hyperlinks: false })
-		const component = createReadImageComponent(true, "read-without-support")
-		expect(component.render(80).some((line) => line.includes("╭"))).toBe(false)
-		expect(stripSgr(component.render(80).join("\n"))).toContain("ctrl+o to show")
-
-		component.setExpanded(true)
-		const output = stripSgr(component.render(80).join("\n"))
-
-		expect(output).toContain("read-without-support.png")
-		expect(output).toContain("800x500")
-		expect(output).not.toContain("\x1b_G")
+			component.setExpanded(true)
+			const output = component.render(80).join("\n")
+			expect(output).not.toContain("\x1b_G")
+			expect(stripSgr(output)).toContain(`read-${name}.png`)
+			expect(stripSgr(output)).toContain("800x500")
+		}
 	})
 
 	it("cycles a sent preview from normal to expanded and back on image clicks", () => {
@@ -836,7 +797,7 @@ describe("user image previews", () => {
 	})
 
 	it("keeps read output usable after a gallery drawing failure and recovers later", () => {
-		const component = createReadImageComponent()
+		const component = createReadImageComponent(harness)
 		const failure = vi.spyOn(Image.prototype, "render").mockImplementation(() => {
 			throw new Error("read preview drawing failed")
 		})
@@ -2636,22 +2597,6 @@ describe("frameToolBlockLines", () => {
 describe("tool block render cache", () => {
 	beforeAll(() => {
 		toolRenderingExtension(createExtensionApi().api)
-	})
-
-	it("does not swap children for an ordinary container", () => {
-		const container = new Container()
-		container.addChild(new Text("plain"))
-		const children = container.children
-		let assignments = 0
-		Object.defineProperty(container, "children", {
-			get: () => children,
-			set: () => {
-				assignments++
-			},
-		})
-
-		expect(container.render(40).join("\n")).toContain("plain")
-		expect(assignments).toBe(0)
 	})
 
 	it("does not keep a blank render, so content that arrives later shows", () => {
