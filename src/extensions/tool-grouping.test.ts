@@ -2671,6 +2671,14 @@ describe("fold render patches", () => {
 				() => false,
 			)
 			const owner = tool("owner", { running: true })
+			// A tall clickable region in the owner's classic output: a click on the
+			// row's padding must not fall through to it at shifted-wrong coordinates.
+			const clickable = {
+				render: () => Array.from({ length: 24 }, (_, row) => `padding-${row}`),
+				invalidate: () => {},
+				handleMouse: () => ({ handled: true }),
+			}
+			owner.contentBox.children = [...owner.contentBox.children, clickable]
 			chat(owner, component)
 
 			// Folded row with a live owner: the row box, its gallery, then the
@@ -2690,6 +2698,9 @@ describe("fold render patches", () => {
 			// The row stays folded: the read's classic result never shows.
 			expect(after).not.toContain("Image loaded")
 			expect(after).toContain("reading 1 file")
+
+			// A click beside the gallery, on the row's padding, reaches nothing.
+			expect(owner.handleMouse(mouseEvent("click", 60, frame - 1, lines.length))).toBeUndefined()
 		} finally {
 			await restore()
 		}

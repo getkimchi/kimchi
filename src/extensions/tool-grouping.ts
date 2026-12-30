@@ -610,15 +610,14 @@ export function patchToolGroupRendering(): void {
 		if (gallery) return gallery
 		const hit = rowRegionMouse(this, event)
 		if (hit !== OUTSIDE_ROW_REGION) return hit
-		const selfStart = regions?.selfStart
-		if (selfStart === undefined || event.y < selfStart) {
-			// The tool's own regions count only while its own lines are on screen:
-			// a normal render without a row, or below selfStart. A folded row must
-			// not consult the regions its opened view left behind.
-			const own = regions?.header === undefined ? handleImagePreviewMouse(this, event) : undefined
-			return own ?? originalHandleMouse.call(this, event)
+		if (regions?.header === undefined) {
+			// No row: the classic render's own regions and children take the event.
+			return handleImagePreviewMouse(this, event) ?? originalHandleMouse.call(this, event)
 		}
-		// Below the row the owner's classic lines start, so shift the event to them.
+		// A row swallows the padding around it; below selfStart the owner's
+		// classic lines start, so shift the event to them.
+		const selfStart = regions.selfStart
+		if (selfStart === undefined || event.y < selfStart) return undefined
 		const toolEvent = { ...event, y: event.y - selfStart, height: Math.max(0, event.height - selfStart) }
 		return handleImagePreviewMouse(this, toolEvent) ?? originalHandleMouse.call(this, toolEvent)
 	}

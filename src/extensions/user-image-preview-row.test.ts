@@ -222,6 +222,17 @@ describe("user image preview layout", () => {
 		expect(prepareKittyScreen(altScreen, left.lines).lines.join("\n")).not.toContain("a=T")
 	})
 
+	it("returns the last render while nothing changed, rebuilding on hover, expansion and theme colours", () => {
+		const renderer = createUserImagePreviewGalleryRenderer()
+		const initial = gallery(entries(2, "small"), {}, renderer)
+		expect(gallery(entries(2, "small"), {}, renderer)).toBe(initial)
+		expect(gallery(entries(2, "small"), { hoveredId: 1 }, renderer)).not.toBe(initial)
+		expect(gallery(entries(2, "expanded"), {}, renderer)).not.toBe(initial)
+		const themed = gallery(entries(2, "small"), { borderColor: (text) => `<theme>${text}</theme>` }, renderer)
+		expect(themed).not.toBe(initial)
+		expect(themed.lines[0]).toContain("<theme>")
+	})
+
 	it("recomputes expanded height on a height-only terminal resize", () => {
 		const renderer = createUserImagePreviewGalleryRenderer()
 		expect(gallery(entries(1, "expanded"), {}, renderer).lines).toHaveLength(32)
