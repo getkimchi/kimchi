@@ -2,7 +2,7 @@ import type { ImageContent } from "@earendil-works/pi-ai"
 import type { Component, OverlayHandle, OverlayOptions } from "@earendil-works/pi-tui"
 import { getCapabilities, visibleWidth } from "@earendil-works/pi-tui"
 import { trailingImageMarker } from "../utils/image-marker.js"
-import type { FrameBox, LayoutRect, SideChatHost } from "./side-chat/harness.js"
+import { type LayoutRect, rectOf, type SideChatHost } from "./side-chat/harness.js"
 import { createUserImagePreviewGalleryRenderer } from "./user-image-preview-row.js"
 import type { UserImagePreviewDisplaySettings } from "./user-image-preview-settings.js"
 
@@ -39,16 +39,6 @@ export interface DraftImagePreviewOverlay {
 	dispose(): void
 }
 
-function componentRect(root: FrameBox, component: Component | undefined): LayoutRect | undefined {
-	if (!component) return undefined
-	if (root.component === component) return root.rect
-	for (const child of root.children) {
-		const rect = componentRect(child, component)
-		if (rect) return rect
-	}
-	return undefined
-}
-
 function sameEditorRect(a: LayoutRect, b: LayoutRect): boolean {
 	return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
 }
@@ -79,7 +69,8 @@ export function createDraftImagePreviewOverlay(options: DraftImagePreviewOverlay
 			layoutSettleScheduled = false
 			if (disposed) return
 			const frame = host.frame()
-			const currentRect = frame && componentRect(frame.root, options.editorContainer())
+			const editorContainer = options.editorContainer()
+			const currentRect = frame && editorContainer ? rectOf(frame, editorContainer) : undefined
 			if (currentRect && !sameEditorRect(usedRect, currentRect)) host.ui.requestRender()
 		})
 	}
@@ -100,8 +91,9 @@ export function createDraftImagePreviewOverlay(options: DraftImagePreviewOverlay
 		const cursorImageId = draftImagePreviewIdAtCursor(editor)
 		const image = options.images().find((entry) => entry.id === cursorImageId)
 		const frame = host.frame()
-		if (!image || !frame) return undefined
-		const rect = componentRect(frame.root, options.editorContainer())
+		const editorContainer = options.editorContainer()
+		if (!image || !frame || !editorContainer) return undefined
+		const rect = rectOf(frame, editorContainer)
 		if (!rect) return undefined
 		const rendered = gallery.render(
 			[{ ...image, visibility: "small" }],

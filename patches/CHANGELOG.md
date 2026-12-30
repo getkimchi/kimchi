@@ -15,6 +15,18 @@ next rebaser must avoid. Keep patch headers to the three durable fields.
 
 ---
 
+## pi-tui 1.6.0 (mid-version, refactor) — retain only shared-line Kitty support
+
+The crop-safe iTerm2 fullscreen lifecycle and non-capturing overlay input behavior moved out of the patch into `src/extensions/user-image-preview-harness.ts`. The clipboard-image extension installs that harness before interactive-mode initialization, whether or not side chat is enabled. It checks every required `TuiAltScreen` member before wrapping it, preserves upstream's saved-capability restoration, and restores the real overlay stack after each synchronous input gate. Regular mode, ACP, `hasOverlay()`, capturing overlays, and overlay release/motion dispatch retain upstream behavior.
+
+The `compositeTuiLine` preservation hunk deliberately stays in pi-tui. Wrapping only `compositeLineAt` would cover overlay rendering but miss direct calls from layout, `HStack`, and the jump-to-latest label. Behavior coverage composites a chat image and side panel through a real `HStack`; existing jump-label cases remain in `src/extensions/user-image-preview-row.test.ts`.
+
+The remaining image helpers now share one complete-transmission walker for per-image rows, columns, and metadata. One cropping function handles top and current-source bottom crops with optional horizontal clipping, and the unused first-image placement wrapper and per-line replacement property are gone. The compositor checks each remaining transmission instead of the union of all remaining images: covering only the middle of three images now preserves both neighbours and every overlay cell. Overlay clipping reuses the walker's geometry rather than parsing rows and columns again.
+
+Regression coverage retains the lifecycle, input, crop, cache, direct-layout, and jump-label behavior suites, plus the middle-image case. Remove the remaining image hunks when upstream handles every logical image on a shared line and preserves complete transmissions in direct layout and overlay composition. Remove the adapters when upstream provides equivalent extension seams or native lifecycle/input behavior.
+
+---
+
 ## pi-tui 1.6.0 (mid-version, additive) — scrollbar and selection for non-capturing overlays
 
 Any visible overlay previously caused `TuiAltScreen` to disable scrollbar interaction and scroll-view selection. With the draft preview shown, that made chat text copy screen-contiguous with the overlay border and prevented ordinary scrolling.

@@ -4,6 +4,7 @@ import type { ImageContent } from "@earendil-works/pi-ai"
 import {
 	detectCapabilities,
 	getCapabilities,
+	HStack,
 	ScrollView,
 	setCapabilities,
 	setImageTranscoder,
@@ -14,14 +15,14 @@ import { getScrollViewBox, renderLayoutFrame } from "@earendil-works/pi-tui/dist
 import {
 	cropKittyImageLine,
 	getCellDimensions,
-	getKittyImagePlacement,
 	registerKittyImageMetadata,
 	setCellDimensions,
 	stripImageSequences,
 } from "@earendil-works/pi-tui/dist/terminal-image.js"
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { loadThemeFromPath } from "../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js"
 import { themeBgRgb } from "../utils/theme-rgb.js"
+import { installUserImagePreviewHarnessPatch } from "./user-image-preview-harness.js"
 import {
 	createUserImagePreviewGalleryRenderer,
 	type UserImagePreviewEntry,
@@ -30,6 +31,10 @@ import {
 } from "./user-image-preview-row.js"
 
 const PNG = "iVBORw0KGgoAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC"
+beforeAll(() => {
+	expect(installUserImagePreviewHarnessPatch()).toBe(true)
+})
+
 type GalleryOptions = Parameters<ReturnType<typeof createUserImagePreviewGalleryRenderer>["render"]>
 
 function sourceWithSize(widthPx: number, heightPx: number): ImageContent {
@@ -299,6 +304,41 @@ describe("pi-tui image-aware overlay composition", () => {
 		expect(draw()[0]).toBe(imageLine)
 	})
 
+	it("keeps both neighbours and the full overlay row when only the middle image intersects it", () => {
+		const imageLine = gallery(entries(3, "small"), { borderColor: (text) => text }).lines[1] ?? ""
+		const originalIds = kittyImageIds(imageLine)
+		const altScreen = createFullscreenAltScreen()
+		altScreen.showOverlay(
+			{ render: () => ["X".repeat(28)], invalidate: () => {} },
+			{ nonCapturing: true, row: 0, col: 28, width: 28 },
+		)
+
+		const covered = Reflect.get(altScreen, "compositeOverlays").call(altScreen, [imageLine, "", ""], 130, 3) as string[]
+
+		expect(kittyImageIds(covered[0] ?? "")).toEqual([originalIds[0], originalIds[2]])
+		expect(covered[0]).toContain("X".repeat(28))
+	})
+
+	it("preserves a chat image when HStack draws a side panel on the same row", () => {
+		const imageLine = gallery(entries(1, "small")).lines[1] ?? ""
+		const originalIds = kittyImageIds(imageLine)
+		const stack = new HStack([
+			{
+				component: { render: () => [imageLine], invalidate: () => {} },
+				basis: 84,
+				grow: 0,
+				shrink: 0,
+				minSize: 84,
+			},
+			{ component: { render: () => ["SIDE PANEL"], invalidate: () => {} }, basis: 16, grow: 0, shrink: 0, minSize: 16 },
+		])
+
+		const composed = stack.render(100)[0] ?? ""
+
+		expect(kittyImageIds(composed)).toEqual(originalIds)
+		expect(composed).toContain("SIDE PANEL")
+	})
+
 	it("adds Kitty below-text layering only to the first command in each chunked transmission", () => {
 		const imageLine = gallery([chunkedEntry(1), chunkedEntry(2)]).lines.find((line) => line.includes("\x1b_G"))
 		// biome-ignore lint/suspicious/noControlCharactersInRegex: Kitty fixture parser
@@ -346,7 +386,12 @@ describe("pi-tui image-aware overlay composition", () => {
 		expect(cropKittyImageLine(imageLine, 1, 2)).toBe(
 			"before\x1b_Ga=T,f=100,q=2,c=2,i=101,y=40,h=80,r=2;AAAA\x1b\\after",
 		)
-		expect(getKittyImagePlacement(imageLine)?.replacementLine).toContain("after")
+		const altScreen = Object.create(TuiAltScreen.prototype)
+		altScreen.uploadedKittyImages = new Map()
+		prepareKittyScreen(altScreen, [imageLine])
+		const cached = prepareKittyScreen(altScreen, [imageLine]).lines[0] ?? ""
+		expect(cached).toContain("a=p")
+		expect(cached).toContain("after")
 	})
 })
 

@@ -20,12 +20,19 @@ import {
 import { Container } from "@earendil-works/pi-tui"
 import { beforeAll, describe, expect, it } from "vitest"
 import { patchUserMessageRender } from "./tool-rendering.js"
+import { missingUserImagePreviewHarnessMembers } from "./user-image-preview-harness.js"
 
 // ToolExecutionComponent and UserMessageComponent constructors access the theme
 // singleton at construction time. Initialise it once with the default theme so
 // tests can instantiate these classes without a "Theme not initialized" error.
 beforeAll(() => {
 	initTheme("default")
+})
+
+describe("User image preview harness compatibility", () => {
+	it("has every pinned TuiAltScreen method used by the adapters", () => {
+		expect(missingUserImagePreviewHarnessMembers()).toEqual([])
+	})
 })
 
 // ---------------------------------------------------------------------------

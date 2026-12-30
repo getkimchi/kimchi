@@ -13,7 +13,7 @@ import {
 } from "@earendil-works/pi-tui"
 import { stripImageSequences } from "@earendil-works/pi-tui/dist/terminal-image.js"
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { createChatViewport } from "../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/chat-viewport.js"
 import {
 	loadThemeFromPath,
@@ -24,12 +24,17 @@ import { liveTheme } from "../components/live-theme.js"
 import { createSideChatHost, frameBox, frameOf } from "./__mocks__/side-chat-host.js"
 import { createDraftImagePreviewOverlay, draftImagePreviewIdAtCursor } from "./draft-image-preview.js"
 import type { FrameBox, LayoutRect } from "./side-chat/harness.js"
+import { installUserImagePreviewHarnessPatch } from "./user-image-preview-harness.js"
 import { userImagePreviewFrameColor } from "./user-image-preview-row.js"
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC"
 const color = (text: string) => text
 
 let capabilities: TerminalCapabilities
+
+beforeAll(() => {
+	expect(installUserImagePreviewHarnessPatch()).toBe(true)
+})
 
 beforeEach(() => {
 	initTheme("default")

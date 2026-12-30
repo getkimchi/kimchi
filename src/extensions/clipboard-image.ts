@@ -7,6 +7,7 @@ import type {
 	SessionStartEvent,
 } from "@earendil-works/pi-coding-agent"
 import { liveTheme } from "../components/live-theme.js"
+import { IS_ACP_MODE } from "../modes/acp/state.js"
 import { getNativeClipboard } from "../utils/clipboard-native-harness.js"
 import { readClipboardImage } from "../utils/clipboard-read.js"
 import { droppedImagePathCandidate } from "../utils/dropped-image-path.js"
@@ -33,6 +34,7 @@ import {
 	setPasteImageHandler,
 	setPendingImageIndicator,
 } from "./ui.js"
+import { installUserImagePreviewHarnessPatch } from "./user-image-preview-harness.js"
 import { userImagePreviewFrameColor } from "./user-image-preview-row.js"
 import { readUserImagePreviewDisplaySettings } from "./user-image-preview-settings.js"
 import {
@@ -418,6 +420,7 @@ function updateIndicator(): void {
 }
 
 export default function clipboardImageExtension(pi: ExtensionAPI): void {
+	if (!IS_ACP_MODE) installUserImagePreviewHarnessPatch()
 	registerVisionGateSideEffects({
 		clearPendingAttachments: () => {
 			// Only the vision gate's "remove" outcome reaches this — the
