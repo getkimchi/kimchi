@@ -28,7 +28,7 @@ import type {
 	PublishDiagnosticsParams,
 	ServerConfig,
 } from "./types.js"
-import { detectLanguageId, fileToUri } from "./utils.js"
+import { detectLanguageId, fileToUri, normalizeFileUri } from "./utils.js"
 
 // =============================================================================
 // Client State
@@ -235,7 +235,8 @@ async function startMessageReader(client: LspClient): Promise<void> {
 				} else if ("method" in message) {
 					if (message.method === "textDocument/publishDiagnostics" && message.params) {
 						const params = message.params as PublishDiagnosticsParams
-						client.diagnostics.set(params.uri, {
+						const diagUri = normalizeFileUri(params.uri)
+						client.diagnostics.set(diagUri, {
 							diagnostics: params.diagnostics,
 							version: params.version ?? null,
 						})
@@ -243,10 +244,10 @@ async function startMessageReader(client: LspClient): Promise<void> {
 						// Resolve any waiters waiting for diagnostics on this URI.
 						// Single-shot: once resolved, the waiter is removed; a subsequent
 						// publishDiagnostics for the same URI won't re-resolve it.
-						const waiters = client.diagnosticWaiters.get(params.uri)
+						const waiters = client.diagnosticWaiters.get(diagUri)
 						if (waiters) {
-							client.diagnosticWaiters.delete(params.uri)
-							client.pendingDiagBaseline.delete(params.uri)
+							client.diagnosticWaiters.delete(diagUri)
+							client.pendingDiagBaseline.delete(diagUri)
 							for (const waiter of waiters) {
 								waiter.resolve()
 							}

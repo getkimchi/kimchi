@@ -2,6 +2,7 @@
 import { realpathSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import type { Diagnostic } from "./types.js"
 
 // =============================================================================
@@ -62,20 +63,42 @@ export function isNormalizedPathWithin(normalizedFile: string, normalizedRoot: s
 // =============================================================================
 
 export function fileToUri(filePath: string): string {
-	const resolved = path.resolve(filePath)
-	if (process.platform === "win32") {
-		return `file:///${resolved.replace(/\\/g, "/")}`
-	}
-	return `file://${resolved}`
+	return normalizeFileUri(pathToFileURL(path.resolve(filePath)).href)
 }
 
 export function uriToFile(uri: string): string {
 	if (!uri.startsWith("file://")) return uri
-	let filePath = decodeURIComponent(uri.slice(7))
-	if (process.platform === "win32" && filePath.startsWith("/") && /^[A-Za-z]:/.test(filePath.slice(1))) {
-		filePath = filePath.slice(1)
+	try {
+		return fileURLToPath(uri)
+	} catch {
+		let filePath = uri.slice(7)
+		try {
+			filePath = decodeURIComponent(filePath)
+		} catch {
+			// Keep raw slice if percent-encoding is malformed.
+		}
+		if (process.platform === "win32" && filePath.startsWith("/") && /^[A-Za-z]:/.test(filePath.slice(1))) {
+			filePath = filePath.slice(1)
+		}
+		return filePath
 	}
-	return filePath
+}
+
+/** Canonicalize a `file://` URI so lookups match across servers that vary in
+ *  percent-encoding or Windows drive-letter formatting (e.g. pyright's
+ *  `file:///c%3A/...` vs Node's `file:///C:/...`). */
+export function normalizeFileUri(uri: string): string {
+	if (!uri.startsWith("file://")) return uri
+	try {
+		const parsed = new URL(uri)
+		parsed.pathname = parsed.pathname.replace(
+			/^\/([a-zA-Z])(?::|%3[aA])(\/|$)/,
+			(_, drive: string, sep: string) => `/${drive.toUpperCase()}:${sep}`,
+		)
+		return parsed.href
+	} catch {
+		return uri
+	}
 }
 
 // =============================================================================

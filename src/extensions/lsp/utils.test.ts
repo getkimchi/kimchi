@@ -1,6 +1,6 @@
 // src/extensions/lsp/utils.test.ts
 import { describe, expect, it } from "vitest"
-import { detectLanguageId, fileToUri, formatDiagnostic, uriToFile } from "./utils.js"
+import { detectLanguageId, fileToUri, formatDiagnostic, normalizeFileUri, uriToFile } from "./utils.js"
 
 describe("fileToUri", () => {
 	it("converts absolute unix path to file URI", () => {
@@ -77,5 +77,31 @@ describe("formatDiagnostic", () => {
 			message: "something wrong",
 		})
 		expect(result).toContain("error")
+	})
+})
+
+describe("fileToUri special characters (#2211)", () => {
+	it("percent-encodes spaces, #, and % in paths", () => {
+		expect(fileToUri("/tmp/my app/a.go")).toBe("file:///tmp/my%20app/a.go")
+		expect(fileToUri("/tmp/c#/a.go")).toBe("file:///tmp/c%23/a.go")
+		expect(fileToUri("/tmp/100%/a.go")).toBe("file:///tmp/100%25/a.go")
+	})
+
+	it("round-trips paths with spaces, #, and % through uriToFile", () => {
+		for (const p of ["/tmp/my app/a.go", "/tmp/c#/a.go", "/tmp/100%/a.go"]) {
+			expect(uriToFile(fileToUri(p))).toBe(p)
+		}
+	})
+})
+
+describe("normalizeFileUri", () => {
+	it("normalizes Windows drive-letter casing and encoded colons", () => {
+		expect(normalizeFileUri("file:///c%3A/Users/my%20app/a.py")).toBe("file:///C:/Users/my%20app/a.py")
+		expect(normalizeFileUri("file:///C%3a/Users/a.py")).toBe("file:///C:/Users/a.py")
+		expect(normalizeFileUri("file:///C:/Users/a.py")).toBe("file:///C:/Users/a.py")
+	})
+
+	it("passes through non-file URIs unchanged", () => {
+		expect(normalizeFileUri("untitled:foo")).toBe("untitled:foo")
 	})
 })
