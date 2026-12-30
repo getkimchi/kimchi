@@ -51,7 +51,7 @@ import {
 	type ToolOutputStore,
 } from "./tool-output-store.js"
 import toolRenderingExtension, {
-	appendFoldedReadImagePreviews,
+	appendReadImageGallery,
 	claimRenderSession,
 	createErrorTruncatingResultRenderer,
 	explainRedactedEditFailure,
@@ -452,7 +452,7 @@ describe("user image previews", () => {
 		const reads = [1, 2, 3, 4].map((id) => createReadImageComponent(true, `read-${id}`))
 		const lines = ["read 4 files"]
 
-		appendFoldedReadImagePreviews(reads[0], 130, lines, reads)
+		appendReadImageGallery(reads[0], 130, lines, reads)
 
 		const output = lines.join("\n")
 		expect(output.split("╭")).toHaveLength(4)
@@ -473,7 +473,7 @@ describe("user image previews", () => {
 		// Each image's frame width on its own, through throwaway gallery state.
 		const ownWidth = (tool: ToolExecutionComponent): number => {
 			const lines = ["read 2 files"]
-			appendFoldedReadImagePreviews(createReadImageComponent(true, "read-width-owner"), 130, lines, [tool])
+			appendReadImageGallery(createReadImageComponent(true, "read-width-owner"), 130, lines, [tool])
 			return /╭(─+)╮/.exec(lines.join("\n"))?.[1].length ?? 0
 		}
 		const laterWidth = ownWidth(later)
@@ -483,13 +483,13 @@ describe("user image previews", () => {
 		// The later read finishes first and draws alone; the earlier one still runs.
 		const running = ["read 2 files"]
 		Reflect.set(earlier, "isPartial", true)
-		appendFoldedReadImagePreviews(earlier, 130, running, [earlier, later])
+		appendReadImageGallery(earlier, 130, running, [earlier, later])
 		Reflect.set(earlier, "isPartial", false)
 		expect(running.join("\n")).toContain("╭")
 
 		// Once the earlier read finishes, each slot keeps its own image.
 		const done = ["read 2 files"]
-		appendFoldedReadImagePreviews(earlier, 130, done, [earlier, later])
+		appendReadImageGallery(earlier, 130, done, [earlier, later])
 		const widths = [...done.join("\n").matchAll(/╭(─+)╮/g)].map((match) => match[1].length)
 		expect(widths).toEqual([earlierWidth, laterWidth])
 	})

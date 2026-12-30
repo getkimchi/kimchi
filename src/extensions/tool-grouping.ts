@@ -10,7 +10,7 @@ import { ToolBlockView } from "../components/tool-block.js"
 import { formatThinkingTime } from "./format.js"
 import { brailleFrameAt } from "./spinner.js"
 import {
-	appendFoldedReadImagePreviews,
+	appendReadImageGallery,
 	frameToolBlockLines,
 	handleImagePreviewMouse,
 	hasWorkedDuration,
@@ -580,7 +580,7 @@ export function patchToolGroupRendering(): void {
 			const rowHeight = row.length
 			const images = role.segment.open
 				? []
-				: appendFoldedReadImagePreviews(
+				: appendReadImageGallery(
 						this,
 						width,
 						row,
@@ -761,7 +761,7 @@ export function patchAssistantTextFolding(): void {
 		const content = [...before, ...row]
 		const images = owner.segment.open
 			? []
-			: appendFoldedReadImagePreviews(
+			: appendReadImageGallery(
 					component,
 					width,
 					content,

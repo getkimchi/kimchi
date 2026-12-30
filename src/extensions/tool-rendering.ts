@@ -439,20 +439,20 @@ function patchGlobalToolBorders(): void {
 			}
 		}
 
-		// Same gate as the gallery itself, so the upstream image children are
-		// hidden exactly when the preview below replaces them.
-		const previewReadImage =
-			imageState !== undefined && !this.isPartial && readPreviewDisplayActive(imageState) && this.showImages !== false
+		// Hide the upstream image children exactly when the preview below
+		// replaces them: a completed read whose gallery draws.
 		const hideReadImages =
 			isToolExecutionLike<{
 				children: Component[]
 				imageComponents: Component[]
 				imageSpacers: Component[]
 				expanded?: boolean
+				isPartial?: boolean
+				showImages?: boolean
 			}>(this) &&
-			this.toolName === "read" &&
+			imageState !== undefined &&
 			this.imageComponents?.length > 0 &&
-			(this.expanded !== true || previewReadImage)
+			(this.expanded !== true || (!this.isPartial && readPreviewDisplayActive(imageState) && this.showImages !== false))
 		let rendered: string[]
 		if (hideReadImages) {
 			const children = this.children
@@ -469,16 +469,7 @@ function patchGlobalToolBorders(): void {
 		if (!Array.isArray(rendered) || rendered.length === 0) return rendered
 		if (!isToolExecutionLike(this)) return rendered
 		const result = frameToolBlockLines([...rendered], width)
-		if (imageState) {
-			const textLineCount = result.length
-			try {
-				appendReadImagePreviews(this, width, result, imageState)
-			} catch (error) {
-				result.length = textLineCount
-				userImagePreviewComponentState(this).regions = []
-				reportUserImagePreviewError(error)
-			}
-		}
+		if (imageState) userImagePreviewComponentState(this).regions = appendReadImageGallery(this, width, result, [this])
 		// A framed mode does not keep a blank render: the block may fill in later
 		// without a call that clears the cache.
 		if (toolBackgroundMode === "default" || !rendered.every(isBlankLine)) {
@@ -798,20 +789,11 @@ function appendUserImagePreviews(
 		},
 		visibility: componentState.expandedId === entry.id ? "expanded" : "small",
 	}))
-	appendImagePreviewGallery(
+	componentState.regions = appendImagePreviewGallery(
 		component,
 		lines,
-		componentState.regions,
 		entries,
-		{
-			terminalColumns: state.terminalColumns,
-			terminalRows: state.terminalRows,
-			availableWidth: Math.max(1, width - rightPaddingCells),
-			hoveredId:
-				userImagePreviewHover && userImagePreviewHover.component === component ? userImagePreviewHover.id : undefined,
-			color: (text) => liveTheme()?.fg("userMessageText", text) ?? text,
-			borderColor: (text, hovered) => userImagePreviewFrameColor(liveTheme(), text, hovered),
-		},
+		imagePreviewGalleryOptions(component, width - rightPaddingCells, state, "userMessageText"),
 		sessionId,
 	)
 }
@@ -840,25 +822,24 @@ export function handleImagePreviewMouse(
 
 /** Render `entries` as one gallery under `lines`, recording its hit regions in
  * `regions`, offset by the blank separator line above the gallery. */
+/** Render `entries` as one gallery under `lines`, returning its hit regions
+ * offset by the blank separator line above the gallery. */
 function appendImagePreviewGallery(
 	component: any,
 	lines: string[],
-	regions: ImagePreviewHitRegion[],
 	entries: readonly UserImagePreviewEntry[],
 	options: UserImagePreviewGalleryOptions,
 	sessionId?: string,
-): void {
+): ImagePreviewHitRegion[] {
 	const gallery = userImagePreviewComponentState(component).gallery.render(entries, options, sessionId)
-	if (gallery.lines.length === 0) return
+	if (gallery.lines.length === 0) return []
 	const startY = lines.length
 	lines.push("", ...gallery.lines)
-	regions.push(
-		...gallery.regions.map((region) => ({
-			...region,
-			startY: startY + 1 + region.startY,
-			endY: startY + 1 + region.endY,
-		})),
-	)
+	return gallery.regions.map((region) => ({
+		...region,
+		startY: startY + 1 + region.startY,
+		endY: startY + 1 + region.endY,
+	}))
 }
 
 /** The images of the completed reads in `tools`. An entry id is its read's
@@ -880,69 +861,49 @@ function readImageEntries(component: any, tools: readonly any[]): UserImagePrevi
 	return entries
 }
 
-function readImageGalleryOptions(
+/** Gallery options differ only by the text role and the available width. */
+function imagePreviewGalleryOptions(
 	component: any,
-	width: number,
+	availableWidth: number,
 	state: ReturnType<typeof getUserImagePreviewRenderState>,
+	role: "userMessageText" | "toolOutput",
 ): UserImagePreviewGalleryOptions {
 	return {
 		terminalColumns: state.terminalColumns,
 		terminalRows: state.terminalRows,
-		availableWidth: Math.max(1, width),
+		availableWidth: Math.max(1, availableWidth),
 		hoveredId:
 			userImagePreviewHover && userImagePreviewHover.component === component ? userImagePreviewHover.id : undefined,
-		color: (text) => liveTheme()?.fg("toolOutput", text) ?? text,
+		color: (text) => liveTheme()?.fg(role, text) ?? text,
 		borderColor: (text, hovered) => userImagePreviewFrameColor(liveTheme(), text, hovered),
 	}
 }
 
-/** The tool's own gallery, under its framed output. Its regions stay with the
- * component state, so they remain valid when a later render comes from the cache. */
-function appendReadImagePreviews(
-	component: any,
-	width: number,
-	lines: string[],
-	state: ReturnType<typeof getUserImagePreviewRenderState>,
-): void {
-	const componentState = userImagePreviewComponentState(component)
-	componentState.regions = []
-	if (!readPreviewDisplayActive(state)) return
-	appendImagePreviewGallery(
-		component,
-		lines,
-		componentState.regions,
-		readImageEntries(component, [component]),
-		readImageGalleryOptions(component, width, state),
-	)
-}
-
-/** The folded row's gallery, under the row box. Its regions belong to the row
- * layout (rowMouseRegions), which every render resets — a cached classic render
- * of the owner must not leave them behind. Returns the regions it drew. */
-export function appendFoldedReadImagePreviews(
+/** Append the read gallery for `tools` under `lines`, restoring `lines` and
+ * reporting when it fails to draw. The caller owns the returned regions: the
+ * opened view keeps them as its own, the folded row in its row layout — a
+ * cached classic render must not leave folded regions behind. */
+export function appendReadImageGallery(
 	component: any,
 	width: number,
 	lines: string[],
 	tools: readonly any[],
 ): ImagePreviewHitRegion[] {
 	const state = getUserImagePreviewRenderState()
-	const regions: ImagePreviewHitRegion[] = []
-	if (!readPreviewDisplayActive(state)) return regions
+	if (!readPreviewDisplayActive(state)) return []
 	const textLineCount = lines.length
 	try {
-		appendImagePreviewGallery(
+		return appendImagePreviewGallery(
 			component,
 			lines,
-			regions,
 			readImageEntries(component, tools),
-			readImageGalleryOptions(component, width, state),
+			imagePreviewGalleryOptions(component, width, state, "toolOutput"),
 		)
 	} catch (error) {
 		lines.length = textLineCount
-		regions.length = 0
 		reportUserImagePreviewError(error)
+		return []
 	}
-	return regions
 }
 
 export function splitLeadingOsc133Markers(line: string): { markers: string; rest: string } {
