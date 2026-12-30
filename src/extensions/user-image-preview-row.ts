@@ -9,6 +9,7 @@ import {
 } from "@earendil-works/pi-tui"
 import { getImageLineExtent } from "@earendil-works/pi-tui/dist/terminal-image.js"
 import { themeBgRgb } from "../utils/theme-rgb.js"
+import type { UserImagePreviewMode } from "./user-image-preview-settings.js"
 import { calculateUserImagePreviewSize } from "./user-image-preview-size.js"
 
 const KITTY_IMAGE_PREFIX = "\x1b_G"
@@ -21,7 +22,7 @@ const SMALL_MIN_INNER_COLUMNS = 24
 const EXPANDED_VERTICAL_CHROME_ROWS = 12
 const MAX_GALLERY_IMAGES = 3
 
-export type UserImagePreviewVisibility = "small" | "expanded"
+export type UserImagePreviewVisibility = "collapsed" | "small" | "expanded"
 
 export interface ImagePreviewHitRegion {
 	id: number
@@ -59,6 +60,7 @@ interface UserImagePreviewGalleryOptions {
 	terminalColumns: number
 	terminalRows: number
 	availableWidth: number
+	selectedId?: number
 	hoveredId?: number
 	color: (text: string) => string
 	borderColor: (text: string, hovered: boolean) => string
@@ -87,10 +89,71 @@ interface CachedPreviewEntry {
 type UserImagePreviewImageCache = Map<number, CachedPreviewEntry>
 type RenderedEntry = { entry: UserImagePreviewEntry; lines: readonly string[]; cellWidth: number }
 
+function fallbackVisibility(mode: UserImagePreviewMode): UserImagePreviewVisibility {
+	return mode === "always" ? "small" : "collapsed"
+}
+
+/** Resolve a stored interaction against automatic preview visibility. */
+export function resolveUserImagePreviewVisibility(
+	selection: UserImagePreviewVisibility | undefined,
+	mode: UserImagePreviewMode,
+): UserImagePreviewVisibility {
+	const fallback = fallbackVisibility(mode)
+	return mode === "always" && selection === "collapsed" ? fallback : (selection ?? fallback)
+}
+
+/** Return the visibility after one marker click, or current when it cannot enlarge. */
+export function cycleUserImagePreviewVisibility(
+	selection: UserImagePreviewVisibility | undefined,
+	mode: UserImagePreviewMode,
+): UserImagePreviewVisibility {
+	const current = resolveUserImagePreviewVisibility(selection, mode)
+	return mode === "always"
+		? current === "expanded"
+			? "small"
+			: "expanded"
+		: current === "small"
+			? "expanded"
+			: current === "collapsed"
+				? "small"
+				: "collapsed"
+}
+
+/** Apply one image/marker click to an owner's visibility map, keeping at most one expanded image. */
+export function applyUserImagePreviewClick(
+	visibility: Map<number, UserImagePreviewVisibility>,
+	id: number,
+	mode: UserImagePreviewMode,
+): void {
+	const next = cycleUserImagePreviewVisibility(visibility.get(id), mode)
+	if (next === "expanded") {
+		for (const [otherId, otherVisibility] of visibility) {
+			if (otherId !== id && otherVisibility === "expanded") {
+				if (mode === "always") visibility.delete(otherId)
+				else visibility.set(otherId, "small")
+			}
+		}
+		visibility.set(id, "expanded")
+		return
+	}
+	if (mode === "always") visibility.delete(id)
+	else visibility.set(id, next)
+}
+
+/** Keep the selected image in the three-cell row, preserving first-marker order. */
+function selectGalleryEntries<T extends { id: number }>(entries: readonly T[], selectedId: number | undefined): T[] {
+	const latest = entries.slice(-MAX_GALLERY_IMAGES)
+	const selected = entries.find((entry) => entry.id === selectedId)
+	if (!selected || latest.includes(selected)) return latest
+	const recent = latest.slice(-2)
+	return entries.filter((entry) => entry.id === selected.id || recent.includes(entry))
+}
+
 /** Component-owned image instances, retained only for the current layout. */
 export function createUserImagePreviewGalleryRenderer(): UserImagePreviewGalleryRenderer {
 	const images: UserImagePreviewImageCache = new Map()
 	let cacheKey: string | undefined
+
 	return {
 		render(entries, options, sessionId) {
 			const nextKey = JSON.stringify([
@@ -188,9 +251,10 @@ function renderGallery(
 	options: UserImagePreviewGalleryOptions,
 	imageCache: UserImagePreviewImageCache,
 ): UserImagePreviewGallery {
-	if (entries.length === 0) return { lines: [], regions: [] }
+	const visibleEntries = entries.filter((entry) => entry.visibility !== "collapsed")
+	if (visibleEntries.length === 0) return { lines: [], regions: [] }
 	const availableWidth = Math.max(1, Math.floor(options.availableWidth))
-	const shown = entries.slice(-MAX_GALLERY_IMAGES)
+	const shown = selectGalleryEntries(visibleEntries, options.selectedId)
 	if (availableWidth < shown.length * 3) return { lines: [], regions: [] }
 
 	const expandedIndex = shown.findIndex((entry) => entry.visibility === "expanded")
@@ -223,7 +287,7 @@ function renderGallery(
 		nextRegionX += cellWidth
 		return { id: entry.id, startX, endX: nextRegionX, startY: 0, endY: lines.length }
 	})
-	const remainder = entries.length - shown.length
+	const remainder = visibleEntries.length - shown.length
 	if (remainder > 0) rowLines.push(options.color(`+${remainder} images`))
 	return { lines: rowLines, regions }
 }

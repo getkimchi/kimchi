@@ -50,6 +50,13 @@ import { liveTheme } from "../components/live-theme.js"
 import { formatDuration, formatWorkedDuration } from "../extensions/format.js"
 import { isDefaultToolEnabled, onThemeChange } from "../settings-watcher.js"
 import { lookupMcpCallLabel } from "../shared/mcp-call-lookup.js"
+import { collectImageMarkerRegions, type ImagePreviewHitRegion, imagePreviewRegionAt } from "../utils/image-marker.js"
+import {
+	imageOpenFailureMessage,
+	imageOpenUnavailableMessage,
+	openImageInDefaultViewer,
+	shouldOpenImageInDefaultViewer,
+} from "../utils/image-open.js"
 import { getImagesByIds, parseImageReferences, resolveImageContentById } from "../utils/image-registry.js"
 import { sanitizeTerminalDisplayText } from "../utils/terminal-text.js"
 import { safeFgAnsi, themeBgRgb, themeFgRgb } from "../utils/theme-rgb.js"
@@ -73,13 +80,20 @@ import {
 import { addMouseObserver, getSideChatHost } from "./side-chat/harness.js"
 import { reportUserImagePreviewError } from "./user-image-preview-error.js"
 import {
+	clearUserImagePreviewNotifier,
+	notifyUserImagePreviewWarning,
+	setUserImagePreviewNotifier,
+} from "./user-image-preview-notifier.js"
+import {
+	applyUserImagePreviewClick,
 	createUserImagePreviewGalleryRenderer,
-	type ImagePreviewHitRegion,
-	imagePreviewRegionAt,
+	resolveUserImagePreviewVisibility,
 	type UserImagePreviewEntry,
+	type UserImagePreviewVisibility,
 	userImagePreviewFrameColor,
 } from "./user-image-preview-row.js"
-import { readUserImagePreviewDisplaySettings } from "./user-image-preview-settings.js"
+import { readUserImagePreviewDisplaySettings, readUserImagePreviewMode } from "./user-image-preview-settings.js"
+import { patchUserImagePreviewSettingsEntry } from "./user-image-preview-settings-ui.js"
 import { fetchErrorLine, uncheckedAddressLine } from "./web-fetch/fetch-error.js"
 
 /**
@@ -648,7 +662,9 @@ const OSC133_MARKER_RE = /^(?:\x1b\]133;[ABC]\x07)+/
 
 /* Only the TUI owns these prototype components; ACP never renders them. */
 let userImagePreviewSessionId: string | undefined
-let userImagePreviewHover: { component: any; id: number; write: (value: string) => void } | undefined
+let userImagePreviewHover:
+	| { component: any; id: number; pointerOnly: boolean; write: (value: string) => void }
+	| undefined
 let userImagePreviewObserverRegistered = false
 let userImagePreviewTargetReached = false
 
@@ -658,18 +674,27 @@ export function clearUserImagePreviewHover(restorePointer = true): void {
 	userImagePreviewHover = undefined
 	delete hovered.component[MESSAGE_RENDER_CACHE]
 	if (restorePointer) hovered.write("\x1b]22;default\x07")
-	getSideChatHost()?.requestRender()
+	if (!hovered.pointerOnly) getSideChatHost()?.requestRender()
 }
 
-function setUserImagePreviewHover(component: any, id: number): void {
-	if (userImagePreviewHover && userImagePreviewHover.component === component && userImagePreviewHover.id === id) return
+function setUserImagePreviewHover(component: any, id: number, pointerOnly = false): void {
+	if (
+		userImagePreviewHover &&
+		userImagePreviewHover.component === component &&
+		userImagePreviewHover.id === id &&
+		userImagePreviewHover.pointerOnly === pointerOnly
+	) {
+		return
+	}
 	clearUserImagePreviewHover(false)
 	const host = getSideChatHost()
 	if (!host) return
-	userImagePreviewHover = { component, id, write: (value) => host.ui.terminal.write(value) }
-	delete component[MESSAGE_RENDER_CACHE]
+	userImagePreviewHover = { component, id, pointerOnly, write: (value) => host.ui.terminal.write(value) }
+	if (!pointerOnly) {
+		delete component[MESSAGE_RENDER_CACHE]
+		host.requestRender()
+	}
 	host.ui.terminal.write("\x1b]22;pointer\x07")
-	host.requestRender()
 }
 
 function installUserImagePreviewHoverObserver(): void {
@@ -697,9 +722,11 @@ function getUserImagePreviewRenderState() {
 }
 
 interface UserImagePreviewComponentState {
-	expandedId: number | undefined
+	visibility: Map<number, UserImagePreviewVisibility>
 	regions: ImagePreviewHitRegion[]
+	markerRegions: ImagePreviewHitRegion[]
 	gallery: ReturnType<typeof createUserImagePreviewGalleryRenderer>
+	selectedId?: number
 }
 
 const USER_IMAGE_PREVIEW_COMPONENT_STATE = Symbol.for("pi-claude-style-tools:user-image-preview-state")
@@ -707,7 +734,12 @@ const USER_IMAGE_PREVIEW_COMPONENT_STATE = Symbol.for("pi-claude-style-tools:use
 function userImagePreviewComponentState(component: any): UserImagePreviewComponentState {
 	let state = component[USER_IMAGE_PREVIEW_COMPONENT_STATE] as UserImagePreviewComponentState | undefined
 	if (!state) {
-		state = { expandedId: undefined, regions: [], gallery: createUserImagePreviewGalleryRenderer() }
+		state = {
+			visibility: new Map(),
+			regions: [],
+			markerRegions: [],
+			gallery: createUserImagePreviewGalleryRenderer(),
+		}
 		component[USER_IMAGE_PREVIEW_COMPONENT_STATE] = state
 	}
 	return state
@@ -726,13 +758,16 @@ function appendUserImagePreviews(
 
 	const sessionId = state.sessionId
 	const registered = getImagesByIds(sessionId, parseImageReferences(component.text))
+	const registeredIds = new Set(registered.map((entry) => entry.id))
+	componentState.markerRegions = collectImageMarkerRegions(lines, (id) => registeredIds.has(id))
+	componentState.regions.push(...componentState.markerRegions)
 	const entries: UserImagePreviewEntry[] = registered.map((entry) => ({
 		id: entry.id,
 		source: () => {
 			const resolved = resolveImageContentById(sessionId, entry.id)
 			return resolved.kind === "ok" ? resolved.image : undefined
 		},
-		visibility: componentState.expandedId === entry.id ? "expanded" : "small",
+		visibility: resolveUserImagePreviewVisibility(componentState.visibility.get(entry.id), state.previewMode),
 	}))
 	const gallery = componentState.gallery.render(
 		entries,
@@ -740,8 +775,11 @@ function appendUserImagePreviews(
 			terminalColumns: state.terminalColumns,
 			terminalRows: state.terminalRows,
 			availableWidth: Math.max(1, width - rightPaddingCells),
+			selectedId: componentState.selectedId,
 			hoveredId:
-				userImagePreviewHover && userImagePreviewHover.component === component ? userImagePreviewHover.id : undefined,
+				userImagePreviewHover && !userImagePreviewHover.pointerOnly && userImagePreviewHover.component === component
+					? userImagePreviewHover.id
+					: undefined,
 			color: (text) => liveTheme()?.fg("userMessageText", text) ?? text,
 			borderColor: (text, hovered) => userImagePreviewFrameColor(liveTheme(), text, hovered),
 		},
@@ -762,7 +800,9 @@ function appendUserImagePreviews(
 
 function cycleUserImagePreview(component: any, id: number): { handled: true } {
 	const state = userImagePreviewComponentState(component)
-	state.expandedId = state.expandedId === id ? undefined : id
+	const mode = readUserImagePreviewMode()
+	applyUserImagePreviewClick(state.visibility, id, mode)
+	state.selectedId = id
 	delete component[MESSAGE_RENDER_CACHE]
 	return { handled: true }
 }
@@ -801,6 +841,7 @@ export function patchUserMessageRender(): void {
 			cached?.imageState?.fullscreen === imageState.fullscreen &&
 			cached?.imageState?.protocol === imageState.protocol &&
 			cached?.imageState?.showImages === imageState.showImages &&
+			cached?.imageState?.previewMode === imageState.previewMode &&
 			cached?.imageState?.terminalColumns === imageState.terminalColumns &&
 			cached?.imageState?.terminalRows === imageState.terminalRows
 		) {
@@ -873,8 +914,19 @@ export function patchUserMessageRender(): void {
 		const region = imagePreviewRegionAt(state.regions, event.x, event.y)
 		if (region) userImagePreviewTargetReached = true
 		if (event.type === "move" && region) {
-			setUserImagePreviewHover(this, region.id)
+			setUserImagePreviewHover(this, region.id, state.markerRegions.includes(region))
 		} else if (event.type === "click" && event.button === "left" && region) {
+			if (shouldOpenImageInDefaultViewer(event.ctrl)) {
+				const entry = userImagePreviewSessionId ? getImagesByIds(userImagePreviewSessionId, [region.id])[0] : undefined
+				if (!entry) {
+					notifyUserImagePreviewWarning(imageOpenUnavailableMessage(region.id))
+				} else {
+					void openImageInDefaultViewer(entry.path).catch((error) => {
+						notifyUserImagePreviewWarning(imageOpenFailureMessage(region.id, error))
+					})
+				}
+				return { handled: true }
+			}
 			return cycleUserImagePreview(this, region.id)
 		}
 		return originalHandleMouse.call(this, event)
@@ -4449,6 +4501,7 @@ export default function (pi: ExtensionAPI) {
 	patchToolExecutionRenderers()
 	patchUserMessageRender()
 	patchAssistantMessageRender()
+	patchUserImagePreviewSettingsEntry()
 	applyDiffPalette()
 	registerThinkingLabels(pi)
 	// Cached settled-message renders must not outlive a theme switch.
@@ -5375,6 +5428,7 @@ export default function (pi: ExtensionAPI) {
 		claimRenderSession(pi, ctx.hasUI)
 		if (ctx.mode === "tui") {
 			userImagePreviewSessionId = ctx.sessionManager.getSessionId()
+			setUserImagePreviewNotifier((message) => ctx.ui.notify(message, "warning"))
 		}
 		registerOpenAiToolOverrides()
 		registerMcpToolOverrides()
@@ -5384,6 +5438,7 @@ export default function (pi: ExtensionAPI) {
 		releaseRenderSession(pi)
 		if (ctx.mode === "tui" && userImagePreviewSessionId === ctx.sessionManager.getSessionId()) {
 			userImagePreviewSessionId = undefined
+			clearUserImagePreviewNotifier()
 		}
 	})
 	pi.on("before_agent_start", async () => {

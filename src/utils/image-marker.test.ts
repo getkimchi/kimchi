@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest"
 import {
 	buildImageMarker,
+	collectImageMarkerRegions,
+	imagePreviewRegionAt,
 	leadingImageMarker,
 	parseImageMarkers,
 	stripImageMarkers,
@@ -43,6 +45,22 @@ describe("stripImageMarkers", () => {
 
 	it("is a no-op for an empty id list", () => {
 		expect(stripImageMarkers("[Image #1] hi", [])).toBe("[Image #1] hi")
+	})
+})
+
+describe("collectImageMarkerRegions", () => {
+	it("makes both halves of a marker wrapped at its space clickable", () => {
+		const regions = collectImageMarkerRegions(["  prefix [Image      ", "  #12] following text"])
+
+		expect(regions).toEqual([
+			{ id: 12, startX: 9, endX: 15, startY: 0, endY: 1 },
+			{ id: 12, startX: 2, endX: 6, startY: 1, endY: 2 },
+		])
+		expect(imagePreviewRegionAt(regions, 2, 1)?.id).toBe(12)
+	})
+
+	it("does not match non-space breaks or narrower marker fragments", () => {
+		expect(collectImageMarkerRegions(["[Imag", "#1]"])).toEqual([])
 	})
 })
 

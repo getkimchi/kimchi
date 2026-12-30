@@ -4,7 +4,12 @@ import { expect, test } from "@microsoft/tui-test"
 import type { Terminal } from "@microsoft/tui-test/lib/terminal/term.js"
 import { INPUT_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
 import type { FakeModel } from "./support/fake-openai-server.js"
-import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
+import {
+	harnessSettingsPath,
+	readHarnessSettings,
+	runKimchiSession,
+	TUI_TEST_CONFIG,
+} from "./support/kimchi-fixture.js"
 import { makeSolidPng } from "./support/png.js"
 import { captureRawTerminalOutput } from "./support/raw-terminal.js"
 
@@ -23,6 +28,13 @@ const KITTY_ENV = { PI_IMAGE_PROTOCOL: "kitty" }
 
 function seedDroppedImage(workDir: string): void {
 	writeFileSync(join(workDir, "cat.png"), makeSolidPng(32, 32))
+}
+
+function setOnClickMode(homeDir: string): void {
+	writeFileSync(
+		harnessSettingsPath(homeDir),
+		JSON.stringify({ ...readHarnessSettings(homeDir), userImagePreviews: "on-click" }, null, "\t"),
+	)
 }
 
 function previewBorder(innerWidth: number): string {
@@ -69,6 +81,36 @@ test("fullscreen cursor movement hides and restores a draft preview", async ({ t
 			terminal.keyLeft()
 			await waitForText(terminal, hasImagePreviewBorder, { full: false })
 			trace.step("moving back after the marker restores the same preview")
+		},
+	)
+})
+
+test("fullscreen sent on-click reveals the sent image only after a real marker click", async ({ terminal }) => {
+	await runKimchiSession(
+		terminal,
+		{
+			artifactName: "image-preview-on-click",
+			sessionTuiMode: "fullscreen",
+			env: KITTY_ENV,
+			models: [VISION_MODEL],
+			initialModel: "vision",
+			responses: [{ stream: ["Image received."] }],
+			seedHome: (homeDir, workDir) => {
+				seedDroppedImage(workDir)
+				setOnClickMode(homeDir)
+			},
+		},
+		async (fixture, trace) => {
+			terminal.write(`\x1b[200~${join(fixture.workDir, "cat.png")}\x1b[201~`)
+			await waitForText(terminal, "[Image #1]", { full: false })
+			await waitForText(terminal, hasImagePreviewBorder, { full: false })
+			trace.step("sent on-click leaves the cursor-driven draft visible before sending")
+
+			terminal.submit("")
+			await waitForText(terminal, "Image received.", { full: false })
+			clickText(terminal, "[Image #1]")
+			await waitForText(terminal, hasImagePreviewBorder, { timeoutMs: INPUT_TIMEOUT_MS, full: false })
+			trace.step("after sending, a real marker click revealed the sent image")
 		},
 	)
 })
