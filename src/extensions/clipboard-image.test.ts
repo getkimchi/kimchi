@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { getCapabilities, setCapabilities, TuiAltScreen } from "@earendil-works/pi-tui"
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 // All mock functions must be vi.hoisted — vi.mock is hoisted and its factory
@@ -19,8 +20,12 @@ const {
 	mockExecFile,
 	mockReadClipboardImage,
 	mockResolveImageContentById,
+	mockGetImagesByIds,
 	mockRemoveSessionScope,
 	mockRestoreSessionImages,
+	mockGetSideChatHost,
+	mockPreviewTuiMode,
+	mockPreviewAltScreenActive,
 } = vi.hoisted(() => ({
 	mockSetPendingImageIndicator: vi.fn(),
 	mockSetPasteImageHandler: vi.fn(),
@@ -34,8 +39,12 @@ const {
 	mockExecFile: vi.fn(),
 	mockReadClipboardImage: vi.fn(),
 	mockResolveImageContentById: vi.fn(),
+	mockGetImagesByIds: vi.fn(() => []),
 	mockRemoveSessionScope: vi.fn(),
 	mockRestoreSessionImages: vi.fn(() => 0),
+	mockGetSideChatHost: vi.fn(),
+	mockPreviewTuiMode: { value: "fullscreen" },
+	mockPreviewAltScreenActive: { value: true },
 }))
 
 vi.mock("node:child_process", () => ({
@@ -50,6 +59,14 @@ vi.mock("./ui.js", () => ({
 	setPendingImageIndicator: mockSetPendingImageIndicator,
 }))
 
+vi.mock("./side-chat/harness.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./side-chat/harness.js")>()
+	return {
+		...actual,
+		getSideChatHost: mockGetSideChatHost,
+	}
+})
+
 vi.mock("../utils/clipboard-native-harness.js", () => ({
 	getNativeClipboard: mockGetNativeClipboard,
 }))
@@ -58,12 +75,20 @@ vi.mock("../utils/clipboard-read.js", () => ({
 	readClipboardImage: mockReadClipboardImage,
 }))
 
+vi.mock("./user-image-preview-settings.js", () => ({
+	readUserImagePreviewDisplaySettings: (pi: ExtensionAPI | undefined) => {
+		const terminal = pi?.getSettings().terminal
+		return { showImages: terminal?.showImages ?? true }
+	},
+}))
+
 vi.mock("../utils/image-registry.js", () => ({
 	// The real registry is session-scoped (sessionId first); the mocks adapt
 	// so existing assertions stay about ids, not session plumbing. Session
 	// scoping itself is covered by the registry's own unit tests.
 	addImage: (_sessionId: string, id: number, image: ImageContent) => mockAddImage(id, image),
 	clearSessionImages: mockClearSessionImages,
+	getImagesByIds: mockGetImagesByIds,
 	setImageCacheDir: (_sessionId: string, dir: string | null) => mockSetImageCacheDir(dir),
 	resolveImageContentById: mockResolveImageContentById,
 	removeSessionScope: mockRemoveSessionScope,
@@ -85,6 +110,7 @@ import { makeBackspaceKeybindings, makeEditor } from "../components/__mocks__/ed
 import { PNG_SIGNATURE, RIFF_SIGNATURE, WEBP_SIGNATURE } from "../utils/image-utils.js"
 import { createContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
+import { createSideChatHost, frameBox, frameOf } from "./__mocks__/side-chat-host.js"
 import clipboardImageExtension, { __resetClipboardImageForTest } from "./clipboard-image.js"
 import { __resetVisionGateForTest } from "./vision-gate.js"
 
@@ -208,6 +234,34 @@ describe("clipboard-image extension", () => {
 		if (!markersEditedHandler) throw new Error("markers-edited handler not registered")
 		markersEditedHandler(present)
 	}
+
+	async function pasteDraftPreview() {
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false })
+		const { editor } = makeEditor(makeBackspaceKeybindings())
+		const altScreen = new TuiAltScreen(
+			{ columns: 80, rows: 24, write: () => {}, hideCursor: () => {}, showCursor: () => {} } as never,
+			false,
+		)
+		const host = mockGetSideChatHost()
+		if (!host) throw new Error("side-chat host missing")
+		const frame = frameOf(80, 24, [frameBox(editor, { x: 0, y: 18, width: 80, height: 6 })])
+		Object.assign(host, {
+			mainEditor: () => editor,
+			mainEditorContainer: () => editor,
+			ui: altScreen,
+			frame: () => frame,
+		})
+		mockInsertTextAtPromptCursor.mockImplementation((text) => editor.handleInput(`\x1b[200~${text}\x1b[201~`))
+		mockReadClipboardImage.mockResolvedValue({ bytes: Buffer.from([1, 2, 3, 4]), mimeType: "image/png" })
+		pasteHandler?.()
+		await settle()
+		const base = Array.from({ length: 24 }, (_, row) => `chat row ${row}`)
+		return {
+			editor,
+			altScreen,
+			draw: () => Reflect.get(altScreen, "compositeOverlays").call(altScreen, base, 80, 24) as string[],
+		}
+	}
 	beforeAll(() => {
 		pasteHandler = mockSetPasteImageHandler.mock.calls[0]?.[0] as (() => void) | undefined
 		dropHandler = mockSetImageDropHandler.mock.calls[0]?.[0] as ((text: string, cwd: string) => boolean) | undefined
@@ -221,6 +275,14 @@ describe("clipboard-image extension", () => {
 	})
 
 	beforeEach(() => {
+		mockPreviewTuiMode.value = "fullscreen"
+		mockPreviewAltScreenActive.value = true
+		const { host } = createSideChatHost()
+		vi.mocked(host.isFullscreen).mockImplementation(() => mockPreviewTuiMode.value === "fullscreen")
+		vi.mocked(host.isUserImagePreviewFullscreen).mockImplementation(
+			() => mockPreviewTuiMode.value === "fullscreen" && mockPreviewAltScreenActive.value,
+		)
+		mockGetSideChatHost.mockReturnValue(host)
 		// session_start clears clipboardHasImage before the indicator paint. A Darwin
 		// start/shutdown drops a stale proactive hint without reading the clipboard.
 		Object.defineProperty(process, "platform", { value: "darwin" })
@@ -779,6 +841,27 @@ describe("clipboard-image extension", () => {
 			expect(mockInsertTextAtPromptCursor).toHaveBeenCalledWith("[Image #2]")
 		})
 
+		it("disposes and recreates the draft preview overlay after extension reload", () => {
+			const firstHandle = { hide: vi.fn() }
+			const secondHandle = { hide: vi.fn() }
+			const showOverlay = vi.fn().mockReturnValueOnce(firstHandle).mockReturnValueOnce(secondHandle)
+			const host = mockGetSideChatHost()
+			if (!host) throw new Error("side-chat host missing")
+			Object.assign(host, {
+				ui: { ...host.ui, showOverlay },
+				mainEditor: () => ({ getCursor: () => ({ line: 0, col: 0 }), getLines: () => [] }),
+			})
+			const { pi, ctx } = startVisionSession()
+			const p = join(tmpDir, "cat.png")
+			writeFileSync(p, PNG_BYTES)
+			drop(p)
+
+			startSession(pi, ctx, "reload")
+
+			expect(firstHandle.hide).toHaveBeenCalledOnce()
+			expect(showOverlay).toHaveBeenCalledTimes(2)
+		})
+
 		it("marker removal detaches the pending drop and clears the indicator", async () => {
 			const { pi, ctx } = startVisionSession()
 			const p = join(tmpDir, "cat.png")
@@ -1084,6 +1167,53 @@ describe("clipboard-image extension", () => {
 	})
 
 	describe("paste", () => {
+		it("follows paste, alternate-screen and cursor changes, then disposes on submit", async () => {
+			const capabilities = { ...getCapabilities() }
+			try {
+				setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false })
+				const { editor } = makeEditor(makeBackspaceKeybindings())
+				const altScreen = new TuiAltScreen(
+					{ columns: 80, rows: 24, write: () => {}, hideCursor: () => {} } as never,
+					false,
+				)
+				const host = mockGetSideChatHost()
+				if (!host) throw new Error("side-chat host missing")
+				const frame = frameOf(80, 24, [frameBox(editor, { x: 0, y: 18, width: 80, height: 6 })])
+				Object.assign(host, {
+					mainEditor: () => editor,
+					mainEditorContainer: () => editor,
+					ui: altScreen,
+					frame: () => frame,
+				})
+				mockInsertTextAtPromptCursor.mockImplementation((text) => editor.handleInput(`\x1b[200~${text}\x1b[201~`))
+				const pi = makeMockPi()
+				clipboardImageExtension(pi)
+				const ctx = makeMockCtx()
+				startSession(pi, ctx)
+				mockReadClipboardImage.mockResolvedValue({ bytes: Buffer.from([1, 2, 3, 4]), mimeType: "image/png" })
+				pasteHandler?.()
+				await settle()
+				const base = Array.from({ length: 24 }, (_, row) => `chat row ${row}`)
+				const draw = () => Reflect.get(altScreen, "compositeOverlays").call(altScreen, base, 80, 24) as string[]
+
+				expect(draw().join("\n")).toContain("╭")
+				mockPreviewAltScreenActive.value = false
+				expect(draw()).toEqual(base)
+				mockPreviewAltScreenActive.value = true
+				expect(draw().join("\n")).toContain("╭")
+				editor.handleInput(" ")
+				expect(draw()).toEqual(base)
+				editor.handleInput("\x7f")
+				expect(draw().join("\n")).toContain("╭")
+
+				await callInput(pi, ctx, { text: "[Image #1]", images: [img("first-turn")], source: "interactive" })
+				expect(Reflect.get(altScreen, "overlayStack")).toHaveLength(0)
+				expect(draw()).toEqual(base)
+			} finally {
+				setCapabilities(capabilities)
+			}
+		})
+
 		it("inserts an inline [Image #N] marker at the cursor, continuing the session sequence", async () => {
 			const pi = makeMockPi()
 			clipboardImageExtension(pi)
@@ -1346,6 +1476,23 @@ describe("clipboard-image extension", () => {
 			expect(mockReadClipboardImage).toHaveBeenCalledTimes(1)
 			expect(mockGetNativeClipboard).toHaveBeenCalledTimes(1)
 			expect(mockExecFile).not.toHaveBeenCalled()
+		})
+
+		it("keeps the draft preview after a gate cancellation", async () => {
+			const capabilities = { ...getCapabilities() }
+			try {
+				const { pi, ctx, resolveDialog } = startGateSession()
+				const { draw } = await pasteDraftPreview()
+				expect(draw().join("\n")).toContain("╭")
+
+				const attempt = callInput(pi, ctx, { text: "[Image #1] hello", images: [], source: "interactive" })
+				resolveDialog(0, { kind: "cancel" })
+				await expect(attempt).resolves.toEqual({ action: "handled" })
+
+				expect(draw().join("\n")).toContain("╭")
+			} finally {
+				setCapabilities(capabilities)
+			}
 		})
 
 		it("pasted images flow through the gate and survive cancel exactly once", async () => {
@@ -1658,6 +1805,29 @@ describe("clipboard-image extension", () => {
 	})
 
 	describe("vision gate — streaming submissions", () => {
+		it("keeps the draft preview when a submission is deferred during streaming", async () => {
+			const capabilities = { ...getCapabilities() }
+			try {
+				const { pi, ctx } = startGateSession()
+				const { draw } = await pasteDraftPreview()
+				expect(draw().join("\n")).toContain("╭")
+
+				await expect(
+					callInput(pi, ctx, {
+						text: "[Image #1] during stream",
+						images: [],
+						source: "interactive",
+						streamingBehavior: "steer",
+					}),
+				).resolves.toEqual({ action: "handled" })
+
+				expect(ctx.ui.setEditorText).toHaveBeenCalledWith("[Image #1] during stream")
+				expect(draw().join("\n")).toContain("╭")
+			} finally {
+				setCapabilities(capabilities)
+			}
+		})
+
 		it("restores the draft, notifies, and defers the dialog until the run finishes", async () => {
 			const harness = startGateSession()
 			const { pi, ctx, custom, resolveDialog } = harness

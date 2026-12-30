@@ -38,6 +38,7 @@ import {
 	imageFallback,
 	Markdown,
 	Text,
+	type TuiMouseEvent,
 	truncateToWidth,
 	visibleWidth,
 	wrapTextWithAnsi,
@@ -49,7 +50,9 @@ import { liveTheme } from "../components/live-theme.js"
 import { formatDuration, formatWorkedDuration } from "../extensions/format.js"
 import { isDefaultToolEnabled, onThemeChange } from "../settings-watcher.js"
 import { lookupMcpCallLabel } from "../shared/mcp-call-lookup.js"
+import { getImagesByIds, parseImageReferences, resolveImageContentById } from "../utils/image-registry.js"
 import { sanitizeTerminalDisplayText } from "../utils/terminal-text.js"
+import { safeFgAnsi, themeBgRgb, themeFgRgb } from "../utils/theme-rgb.js"
 import { readCodemodeContextReduction } from "./codemode/outcome.js"
 import {
 	codemodeActionSummary,
@@ -67,6 +70,16 @@ import {
 	vaultForPaint,
 	vaultForSession,
 } from "./pii-redaction/vault.js"
+import { addMouseObserver, getSideChatHost } from "./side-chat/harness.js"
+import { reportUserImagePreviewError } from "./user-image-preview-error.js"
+import {
+	createUserImagePreviewGalleryRenderer,
+	type ImagePreviewHitRegion,
+	imagePreviewRegionAt,
+	type UserImagePreviewEntry,
+	userImagePreviewFrameColor,
+} from "./user-image-preview-row.js"
+import { readUserImagePreviewDisplaySettings } from "./user-image-preview-settings.js"
 import { fetchErrorLine, uncheckedAddressLine } from "./web-fetch/fetch-error.js"
 
 /**
@@ -633,6 +646,127 @@ export function patchAssistantMessageRender(): void {
 // rendered lines are the same physical line.
 const OSC133_MARKER_RE = /^(?:\x1b\]133;[ABC]\x07)+/
 
+/* Only the TUI owns these prototype components; ACP never renders them. */
+let userImagePreviewSessionId: string | undefined
+let userImagePreviewHover: { component: any; id: number; write: (value: string) => void } | undefined
+let userImagePreviewObserverRegistered = false
+let userImagePreviewTargetReached = false
+
+export function clearUserImagePreviewHover(restorePointer = true): void {
+	const hovered = userImagePreviewHover
+	if (!hovered) return
+	userImagePreviewHover = undefined
+	delete hovered.component[MESSAGE_RENDER_CACHE]
+	if (restorePointer) hovered.write("\x1b]22;default\x07")
+	getSideChatHost()?.requestRender()
+}
+
+function setUserImagePreviewHover(component: any, id: number): void {
+	if (userImagePreviewHover && userImagePreviewHover.component === component && userImagePreviewHover.id === id) return
+	clearUserImagePreviewHover(false)
+	const host = getSideChatHost()
+	if (!host) return
+	userImagePreviewHover = { component, id, write: (value) => host.ui.terminal.write(value) }
+	delete component[MESSAGE_RENDER_CACHE]
+	host.ui.terminal.write("\x1b]22;pointer\x07")
+	host.requestRender()
+}
+
+function installUserImagePreviewHoverObserver(): void {
+	if (userImagePreviewObserverRegistered) return
+	userImagePreviewObserverRegistered = true
+	addMouseObserver((event) => {
+		const host = getSideChatHost()
+		const clear = !event || (event.button & 64) !== 0 || Boolean(host?.modalDialog()) || !userImagePreviewTargetReached
+		userImagePreviewTargetReached = false
+		if (clear) clearUserImagePreviewHover()
+	})
+}
+
+function getUserImagePreviewRenderState() {
+	const settings = readUserImagePreviewDisplaySettings(renderSessionPi)
+	const host = getSideChatHost()
+	return {
+		sessionId: userImagePreviewSessionId,
+		fullscreen: host?.isUserImagePreviewFullscreen() ?? false,
+		protocol: getCapabilities().images,
+		terminalColumns: host?.ui.terminal.columns ?? 0,
+		terminalRows: host?.ui.terminal.rows ?? 0,
+		...settings,
+	}
+}
+
+interface UserImagePreviewComponentState {
+	expandedId: number | undefined
+	regions: ImagePreviewHitRegion[]
+	gallery: ReturnType<typeof createUserImagePreviewGalleryRenderer>
+}
+
+const USER_IMAGE_PREVIEW_COMPONENT_STATE = Symbol.for("pi-claude-style-tools:user-image-preview-state")
+
+function userImagePreviewComponentState(component: any): UserImagePreviewComponentState {
+	let state = component[USER_IMAGE_PREVIEW_COMPONENT_STATE] as UserImagePreviewComponentState | undefined
+	if (!state) {
+		state = { expandedId: undefined, regions: [], gallery: createUserImagePreviewGalleryRenderer() }
+		component[USER_IMAGE_PREVIEW_COMPONENT_STATE] = state
+	}
+	return state
+}
+
+function appendUserImagePreviews(
+	component: any,
+	width: number,
+	lines: string[],
+	state: ReturnType<typeof getUserImagePreviewRenderState>,
+	rightPaddingCells: number,
+): void {
+	const componentState = userImagePreviewComponentState(component)
+	componentState.regions = []
+	if (!state.fullscreen || !state.sessionId || !state.protocol || !state.showImages) return
+
+	const sessionId = state.sessionId
+	const registered = getImagesByIds(sessionId, parseImageReferences(component.text))
+	const entries: UserImagePreviewEntry[] = registered.map((entry) => ({
+		id: entry.id,
+		source: () => {
+			const resolved = resolveImageContentById(sessionId, entry.id)
+			return resolved.kind === "ok" ? resolved.image : undefined
+		},
+		visibility: componentState.expandedId === entry.id ? "expanded" : "small",
+	}))
+	const gallery = componentState.gallery.render(
+		entries,
+		{
+			terminalColumns: state.terminalColumns,
+			terminalRows: state.terminalRows,
+			availableWidth: Math.max(1, width - rightPaddingCells),
+			hoveredId:
+				userImagePreviewHover && userImagePreviewHover.component === component ? userImagePreviewHover.id : undefined,
+			color: (text) => liveTheme()?.fg("userMessageText", text) ?? text,
+			borderColor: (text, hovered) => userImagePreviewFrameColor(liveTheme(), text, hovered),
+		},
+		sessionId,
+	)
+	if (gallery.lines.length === 0) return
+
+	const startY = lines.length
+	lines.push("", ...gallery.lines)
+	componentState.regions.push(
+		...gallery.regions.map((region) => ({
+			...region,
+			startY: startY + 1 + region.startY,
+			endY: startY + 1 + region.endY,
+		})),
+	)
+}
+
+function cycleUserImagePreview(component: any, id: number): { handled: true } {
+	const state = userImagePreviewComponentState(component)
+	state.expandedId = state.expandedId === id ? undefined : id
+	delete component[MESSAGE_RENDER_CACHE]
+	return { handled: true }
+}
+
 export function splitLeadingOsc133Markers(line: string): { markers: string; rest: string } {
 	const match = line.match(OSC133_MARKER_RE)
 	if (!match) return { markers: "", rest: line }
@@ -641,23 +775,34 @@ export function splitLeadingOsc133Markers(line: string): { markers: string; rest
 }
 
 export function patchUserMessageRender(): void {
+	installUserImagePreviewHoverObserver()
 	const proto = UserMessageComponent.prototype as any
 	if (proto[USER_MESSAGE_PATCH_FLAG]) return
 	const originalRender = proto.render
 	if (typeof originalRender !== "function") return
+	const originalHandleMouse = proto.handleMouse
+	const originalInvalidate = proto.invalidate
 	// User message text is immutable after construction; rebuild() (the
 	// only mutation, via setOutputPad) replaces the content box's children
-	// array, so a children-identity check covers invalidation without
-	// method patching (same reasoning as the assistant cache above).
+	// array, so children-identity detection covers ordinary content updates.
+	// Upstream's async transcoder registration calls invalidate() without
+	// changing children, so wrap it too: clear my cache and delegate.
 	proto.render = function patchedUserMessageRender(width: number) {
 		const component = this as any
 		const cached = component[MESSAGE_RENDER_CACHE]
+		const imageState = getUserImagePreviewRenderState()
 		if (
 			cached?.width === width &&
 			cached?.style === renderStyleGeneration &&
 			cached?.theme === liveTheme() &&
 			cached?.text === component.text &&
-			cached?.children === component.children
+			cached?.children === component.children &&
+			cached?.imageState?.sessionId === imageState.sessionId &&
+			cached?.imageState?.fullscreen === imageState.fullscreen &&
+			cached?.imageState?.protocol === imageState.protocol &&
+			cached?.imageState?.showImages === imageState.showImages &&
+			cached?.imageState?.terminalColumns === imageState.terminalColumns &&
+			cached?.imageState?.terminalRows === imageState.terminalRows
 		) {
 			return cached.lines
 		}
@@ -699,15 +844,40 @@ export function patchUserMessageRender(): void {
 			const styled = hasBg ? theme.bg("userMessageBg", composed + " ".repeat(pad)) : composed
 			lines[i] = markers + styled
 		}
+		const previewLineCount = lines.length
+		try {
+			appendUserImagePreviews(component, width, lines, imageState, prefixW)
+		} catch (error) {
+			lines.length = previewLineCount
+			userImagePreviewComponentState(component).regions = []
+			reportUserImagePreviewError(error)
+		}
 		component[MESSAGE_RENDER_CACHE] = {
 			width,
 			style: renderStyleGeneration,
 			theme: liveTheme(),
 			text: component.text,
 			children: component.children,
+			imageState,
 			lines,
 		}
 		return lines
+	}
+	proto.invalidate = function patchedUserImagePreviewInvalidate() {
+		delete this[MESSAGE_RENDER_CACHE]
+		userImagePreviewComponentState(this).gallery.invalidate()
+		originalInvalidate.call(this)
+	}
+	proto.handleMouse = function patchedUserImagePreviewMouse(event: TuiMouseEvent) {
+		const state = userImagePreviewComponentState(this)
+		const region = imagePreviewRegionAt(state.regions, event.x, event.y)
+		if (region) userImagePreviewTargetReached = true
+		if (event.type === "move" && region) {
+			setUserImagePreviewHover(this, region.id)
+		} else if (event.type === "click" && event.button === "left" && region) {
+			return cycleUserImagePreview(this, region.id)
+		}
+		return originalHandleMouse.call(this, event)
 	}
 	proto[USER_MESSAGE_PATCH_FLAG] = true
 }
@@ -1627,58 +1797,6 @@ function loadDiffConfig(): DiffUserConfig {
 	return { diffTheme: settings.diffTheme, diffColors: settings.diffColors }
 }
 
-// 6x6x6 color cube channel values used by pi's 256color fallback.
-const CUBE_VALUES = [0, 95, 135, 175, 215, 255]
-
-function xterm256ToRgb(index: number): { r: number; g: number; b: number } | null {
-	if (!Number.isInteger(index) || index < 0 || index > 255) return null
-	if (index < 16) {
-		// Standard 16 ANSI colors — terminal-defined, approximate with VS Code defaults.
-		const basic: Array<[number, number, number]> = [
-			[0, 0, 0],
-			[128, 0, 0],
-			[0, 128, 0],
-			[128, 128, 0],
-			[0, 0, 128],
-			[128, 0, 128],
-			[0, 128, 128],
-			[192, 192, 192],
-			[128, 128, 128],
-			[255, 0, 0],
-			[0, 255, 0],
-			[255, 255, 0],
-			[0, 0, 255],
-			[255, 0, 255],
-			[0, 255, 255],
-			[255, 255, 255],
-		]
-		const [r, g, b] = basic[index]
-		return { r, g, b }
-	}
-	if (index < 232) {
-		const i = index - 16
-		return {
-			r: CUBE_VALUES[Math.floor(i / 36) % 6],
-			g: CUBE_VALUES[Math.floor(i / 6) % 6],
-			b: CUBE_VALUES[i % 6],
-		}
-	}
-	const level = 8 + (index - 232) * 10
-	return { r: level, g: level, b: level }
-}
-
-function parseAnsiRgb(ansi: string): { r: number; g: number; b: number } | null {
-	if (!ansi) return null
-	const esc = "\u001b"
-	// Truecolor: \e[38;2;R;G;Bm or \e[48;2;R;G;Bm
-	const tc = ansi.match(new RegExp(`${esc}\\[(?:38|48);2;(\\d+);(\\d+);(\\d+)m`))
-	if (tc) return { r: +tc[1], g: +tc[2], b: +tc[3] }
-	// 256-color: \e[38;5;Nm or \e[48;5;Nm — happens on Apple Terminal, screen, etc.
-	const idx = ansi.match(new RegExp(`${esc}\\[(?:38|48);5;(\\d+)m`))
-	if (idx) return xterm256ToRgb(+idx[1])
-	return null
-}
-
 function hexToBgAnsi(hex: string): string {
 	if (!hex || !/^#[0-9a-fA-F]{6}$/.test(hex)) return ""
 	const r = Number.parseInt(hex.slice(1, 3), 16)
@@ -1693,45 +1811,6 @@ function hexToFgAnsi(hex: string): string {
 	const g = Number.parseInt(hex.slice(3, 5), 16)
 	const b = Number.parseInt(hex.slice(5, 7), 16)
 	return `\x1b[38;2;${r};${g};${b}m`
-}
-
-// ---------------------------------------------------------------------------
-// Theme palette extraction — pull RGB from the active pi theme so our
-// hardcoded greys and accent colors track the user's selected theme.
-//
-// `theme.getFgAnsi(name)` / `theme.getBgAnsi(name)` return raw ANSI escapes
-// (either truecolor or 256color depending on the terminal). We parse those
-// back into RGB so we can mix tints for diff backgrounds.
-// ---------------------------------------------------------------------------
-
-type Rgb = { r: number; g: number; b: number }
-
-function safeFgAnsi(theme: Theme, key: string): string | null {
-	try {
-		const ansi = theme?.getFgAnsi?.(key as Parameters<Theme["getFgAnsi"]>[0])
-		return typeof ansi === "string" && ansi.length > 0 ? ansi : null
-	} catch {
-		return null
-	}
-}
-
-function safeBgAnsi(theme: Theme, key: string): string | null {
-	try {
-		const ansi = theme?.getBgAnsi?.(key as Parameters<Theme["getBgAnsi"]>[0])
-		return typeof ansi === "string" && ansi.length > 0 ? ansi : null
-	} catch {
-		return null
-	}
-}
-
-function themeFgRgb(theme: Theme, key: string): Rgb | null {
-	const ansi = safeFgAnsi(theme, key)
-	return ansi ? parseAnsiRgb(ansi) : null
-}
-
-function themeBgRgb(theme: Theme, key: string): Rgb | null {
-	const ansi = safeBgAnsi(theme, key)
-	return ansi ? parseAnsiRgb(ansi) : null
 }
 
 // Cache theme identity so we only recompute on theme change. The Theme
@@ -5292,11 +5371,21 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
+		clearUserImagePreviewHover()
 		claimRenderSession(pi, ctx.hasUI)
+		if (ctx.mode === "tui") {
+			userImagePreviewSessionId = ctx.sessionManager.getSessionId()
+		}
 		registerOpenAiToolOverrides()
 		registerMcpToolOverrides()
 	})
-	pi.on("session_shutdown", async () => releaseRenderSession(pi))
+	pi.on("session_shutdown", async (_event, ctx) => {
+		clearUserImagePreviewHover()
+		releaseRenderSession(pi)
+		if (ctx.mode === "tui" && userImagePreviewSessionId === ctx.sessionManager.getSessionId()) {
+			userImagePreviewSessionId = undefined
+		}
+	})
 	pi.on("before_agent_start", async () => {
 		registerOpenAiToolOverrides()
 		registerMcpToolOverrides()

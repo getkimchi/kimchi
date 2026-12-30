@@ -23,8 +23,8 @@
  *
  * Nothing changes until an extension registers a compositor/interceptor or
  * mounts a side panel. Upstream internals touched here are private members of
- * pi-coding-agent / pi-tui 1.3.0; keep this file the only place that does so.
- * Installation is a no-op (and the side chat reports itself unavailable) when
+ * pi-coding-agent / pi-tui 1.3.0; preview-specific wrappers live separately in
+ * `user-image-preview-harness.ts`. Installation is a no-op (and the side chat reports itself unavailable) when
  * any patched member is missing, so an upstream upgrade degrades the feature
  * instead of breaking the TUI.
  *
@@ -111,6 +111,8 @@ export type Compositor = (screen: string[], frame: Frame, width: number) => stri
 export type KeyboardInterceptor = (data: string) => boolean
 export type MouseInterceptor = (event: RawMouseEvent) => boolean
 export type WheelInterceptor = (x: number, y: number, delta: number) => boolean
+/** Receives every mouse/wheel event after dispatch; undefined means the alternate screen has stopped. */
+export type MouseObserver = (event: RawMouseEvent | undefined) => void
 /** Names a modal dialog that must keep keyboard focus (typically `SideChatHost.modalDialog`), or undefined. */
 export type FocusGuard = () => Component | undefined
 
@@ -118,6 +120,7 @@ const compositors = new Set<Compositor>()
 const keyboardInterceptors = new Set<KeyboardInterceptor>()
 const mouseInterceptors = new Set<MouseInterceptor>()
 const wheelInterceptors = new Set<WheelInterceptor>()
+const mouseObservers = new Set<MouseObserver>()
 const focusGuards = new Set<FocusGuard>()
 
 export function addCompositor(compositor: Compositor): () => void {
@@ -138,6 +141,15 @@ export function addMouseInterceptor(interceptor: MouseInterceptor): () => void {
 export function addWheelInterceptor(interceptor: WheelInterceptor): () => void {
 	wheelInterceptors.add(interceptor)
 	return () => wheelInterceptors.delete(interceptor)
+}
+
+export function addMouseObserver(observer: MouseObserver): () => void {
+	mouseObservers.add(observer)
+	return () => mouseObservers.delete(observer)
+}
+
+function notifyMouseObservers(event: RawMouseEvent | undefined): void {
+	for (const observer of mouseObservers) observer(event)
 }
 
 export function addFocusGuard(guard: FocusGuard): () => void {
@@ -217,8 +229,14 @@ export function rectContains(rect: LayoutRect, x: number, y: number): boolean {
 	return x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height
 }
 
+/** Preview-only activity: suppress image output after the alternate screen closes. */
+export function isAltScreenPreviewActive(renderer: unknown): boolean {
+	return renderer instanceof TuiAltScreen && Reflect.get(renderer, "altScreenActive") === true
+}
+
 /** Private `TuiAltScreen` members the side chat reads. */
 interface AltScreenInternals {
+	altScreenActive: boolean
 	currentLayout?: Frame
 	selectionPressActive: boolean
 	getSelectionBounds(): SelectionBounds | undefined
@@ -226,6 +244,7 @@ interface AltScreenInternals {
 	compositeScrollToEndIndicator(screen: string[], layout: Frame, width: number): string[]
 	handleViewportInput(data: string): TuiInputListenerResult | undefined
 	handleMouseEvent(event: RawMouseEvent): void
+	afterTerminalStop(options: unknown): void
 	routeWheel(event: { x: number; y: number }, delta: number): void
 	requestRender(): void
 }
@@ -269,6 +288,7 @@ const PATCHED_ALT_SCREEN_METHODS = [
 	"compositeScrollToEndIndicator",
 	"handleViewportInput",
 	"handleMouseEvent",
+	"afterTerminalStop",
 	"routeWheel",
 	"getSelectionBounds",
 	"getActiveSelectionText",
@@ -327,8 +347,12 @@ export function installSideChatHarnessPatch(): boolean {
 
 	const originalHandleMouse = altProto.handleMouseEvent
 	altProto.handleMouseEvent = function patchedHandleMouse(this: AltScreenInternals, event: RawMouseEvent) {
-		if (interceptMouse(event)) return
+		if (interceptMouse(event)) {
+			notifyMouseObservers(event)
+			return
+		}
 		originalHandleMouse.call(this, event)
+		notifyMouseObservers(event)
 		if (activeMode) applyFocusGuards(activeMode.ui as unknown as FocusReader)
 	}
 
@@ -336,6 +360,13 @@ export function installSideChatHarnessPatch(): boolean {
 	altProto.routeWheel = function patchedRouteWheel(this: AltScreenInternals, event: { x: number; y: number }, delta) {
 		if (interceptWheel(event.x, event.y, delta)) this.requestRender()
 		else originalRouteWheel.call(this, event, delta)
+		notifyMouseObservers({ button: 64, x: event.x, y: event.y, release: false })
+	}
+
+	const originalAfterTerminalStop = altProto.afterTerminalStop
+	altProto.afterTerminalStop = function patchedAfterTerminalStop(this: AltScreenInternals, options: unknown) {
+		originalAfterTerminalStop.call(this, options)
+		notifyMouseObservers(undefined)
 	}
 	return true
 }
@@ -362,9 +393,12 @@ export interface SideChatHost {
 	readonly editorTheme: EditorTheme
 	readonly outputPad: number
 	isFullscreen(): boolean
+	isUserImagePreviewFullscreen(): boolean
 	markdownTheme(): MarkdownTheme
 	toolDefinition(name: string): ToolDefinition | undefined
 	mainEditor(): DecoratableEditor
+	/** The live editor's layout container, whose rectangle owns overlay anchoring. */
+	mainEditorContainer(): Component | undefined
 	/**
 	 * The main session's active modal dialog: a permission ask (`ctx.ui.select`),
 	 * an extension input/editor, a `ctx.ui.custom` dialog in the editor slot (the
@@ -443,6 +477,11 @@ export function resolveModalDialog(mode: ModalDialogSource): Component | undefin
 	return child && child !== mode.editor ? child : undefined
 }
 
+function isRenderableEditorContainer(value: unknown): value is Component {
+	const candidate = value as Partial<Component>
+	return typeof candidate.render === "function" && typeof candidate.invalidate === "function"
+}
+
 /** The live interactive session; undefined before `InteractiveMode.init`, outside the TUI, or when not installed. */
 export function getSideChatHost(): SideChatHost | undefined {
 	const mode = installState === "installed" ? activeMode : undefined
@@ -458,9 +497,14 @@ export function getSideChatHost(): SideChatHost | undefined {
 		editorTheme: mode.defaultEditor.theme,
 		outputPad: mode.outputPad,
 		isFullscreen: () => isViewportTUI(mode.renderer),
+		isUserImagePreviewFullscreen: () => isAltScreenPreviewActive(altScreen()),
 		markdownTheme: () => mode.getMarkdownThemeWithSettings(),
 		toolDefinition: (name) => mode.getRegisteredToolDefinition(name),
 		mainEditor: () => mode.editor,
+		mainEditorContainer: () => {
+			const container = mode.editorContainer
+			return isRenderableEditorContainer(container) ? container : undefined
+		},
 		modalDialog,
 		focusComponent,
 		focusMainEditor: () => focusComponent(mode.editor),

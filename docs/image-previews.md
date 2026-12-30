@@ -1,0 +1,23 @@
+# User image previews
+
+User-attached images can render in draft and sent `[Image #N]` messages. This is a TUI-only presentation feature: it works only in **fullscreen** and does not add ACP output. Regular mode keeps plain markers.
+
+The existing **Show images** terminal setting disables all image previews. Image sizing no longer uses the terminal image-width setting. A shared geometry calculation preserves the complete image's aspect ratio, never crops, and never enlarges beyond twice its natural pixel size. Small previews—including drafts and every sent image by default—use at most 8 image rows. Their frame is at most one third of the terminal width, with at least 24 inner columns allowed but never more than the space available. Clicking a visible sent image enlarges only that image to the available width minus its frame, capped at `terminal rows - 12` rows; in a gallery, its small neighbours retain their space. Clicking again restores the small size. Terminal resizes, including height-only changes, recompute these bounds and reuse existing uploads where possible.
+
+Every preview has a rounded `╭ ╮ ╰ ╯` frame that hugs the scaled image and uses the theme's `borderMuted` colour on light user-message backgrounds and `dim` otherwise. **Show images** keeps working independently of resizing.
+
+Exactly one **draft image** previews while the prompt cursor is directly after its `[Image #N]` marker. A paste leaves the cursor there, so its preview appears; typing, moving away, deleting the marker, or sending hides it. In `[Image #1][Image #2]`, the space between markers selects #1 and the end selects #2. The draft preview floats bottom-right directly above the editor instead of using widget rows, so chat content does not move. It follows editor growth, terminal resizes, and the main chat pane when side chat opens. It is omitted if it does not fit or another dialog is open. The overlay is non-capturing and follows the normal frame colour, reusing the same rendered image when it reappears. Cancelled and streaming-deferred submissions retain it. There is no draft gallery, `+N` label, draft clicking, or draft hover.
+
+Sent galleries draw at most three images side by side; additional images are summarized as `+N images`, whose hidden images cannot be brought forward. A missing cache file is omitted without an empty preview box. Sent `[Image #N]` markers stay plain text.
+
+Pointing at a sent image highlights only its frame in the theme's accent colour and changes the terminal pointer to a hand. Moving to another image transfers the highlight without resending image data; moving away restores the normal frame and default pointer. The hover and click area is the visible frame, not the whole row. Hover clears on mouse wheel or keyboard scrolling, leaving fullscreen, the next mouse event after a dialog opens, session changes, and exit. Existing scrollbar hover, selection, dragging, and other mouse behavior continue unchanged.
+
+Non-capturing draft overlays keep chat scrollbar presses, scroll-view selection, and drag auto-scroll working. Pointers that land on the overlay are still routed by overlay hit-testing instead of activating the chat scrollbar.
+
+If drawing a preview fails, Kimchi logs the first failure and leaves the message or prompt usable without preview UI; a later render tries again.
+
+Previews require Kitty graphics support and an active alternate screen. Fullscreen on iTerm2 requires **3.7.7 or newer**: that release fixed the source band used by vertically cropped Kitty placements, so supported versions render Kitty instead of native iTerm2 images; older or unidentified versions keep plain markers. Previews are not written into the ordinary terminal transcript when the alternate screen exits (for example, on Ctrl+Z or while using an external editor), and return after resuming.
+
+Kimchi's preview harness adapts the crop-safe iTerm2 fullscreen lifecycle and makes non-capturing overlays transparent to chat selection and scrollbar targeting. It installs independently of side chat and checks the pinned renderer methods before wrapping them.
+
+The remaining pi-tui patch handles multiple Kitty images on one line independently for clipping, visibility, upload caching, and renderer accounting. It also preserves complete Kitty transmissions when an overlay or side pane draws beside a base image without intersecting it; direct layout and `HStack` callers need this compositor behavior too. Overlay hit-testing removes only the covered image, so neighbours and the full overlay row survive. Native iTerm2 base-image rows pass through unchanged. See [patches/CHANGELOG.md](../patches/CHANGELOG.md) for the exact behavior, test coverage, and removal criteria.

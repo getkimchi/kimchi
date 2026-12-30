@@ -1,5 +1,5 @@
 import { InteractiveMode } from "@earendil-works/pi-coding-agent"
-import type { Component } from "@earendil-works/pi-tui"
+import { type Component, TuiAltScreen } from "@earendil-works/pi-tui"
 import { afterEach, describe, expect, it } from "vitest"
 import { frameBox, frameOf } from "../__mocks__/side-chat-host.js"
 import {
@@ -15,6 +15,7 @@ import {
 	interceptKeyboard,
 	interceptMouse,
 	interceptWheel,
+	isAltScreenPreviewActive,
 	isLeftPress,
 	isMouseMotion,
 	missingHarnessMembers,
@@ -46,6 +47,20 @@ describe("upstream compatibility", () => {
 	it("installs once", () => {
 		expect(installSideChatHarnessPatch()).toBe(true)
 		expect(installSideChatHarnessPatch()).toBe(true)
+	})
+})
+
+describe("preview alternate-screen activity", () => {
+	it("hides images after preserveScreen:false and restores them on resume", () => {
+		const altScreen = new TuiAltScreen({ columns: 80, rows: 24, write: () => {} } as never, false)
+		expect(isAltScreenPreviewActive(altScreen)).toBe(false)
+
+		Reflect.get(altScreen, "beforeTerminalStart").call(altScreen)
+		expect(isAltScreenPreviewActive(altScreen)).toBe(true)
+		Reflect.get(altScreen, "afterTerminalStop").call(altScreen, { preserveScreen: false })
+		expect(isAltScreenPreviewActive(altScreen)).toBe(false)
+		Reflect.get(altScreen, "beforeTerminalStart").call(altScreen)
+		expect(isAltScreenPreviewActive(altScreen)).toBe(true)
 	})
 })
 

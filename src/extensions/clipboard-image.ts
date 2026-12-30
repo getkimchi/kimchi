@@ -6,6 +6,8 @@ import type {
 	SessionShutdownEvent,
 	SessionStartEvent,
 } from "@earendil-works/pi-coding-agent"
+import { liveTheme } from "../components/live-theme.js"
+import { IS_ACP_MODE } from "../modes/acp/state.js"
 import { getNativeClipboard } from "../utils/clipboard-native-harness.js"
 import { readClipboardImage } from "../utils/clipboard-read.js"
 import { matchDroppedImages } from "../utils/dropped-image-path.js"
@@ -20,12 +22,21 @@ import {
 } from "../utils/image-registry.js"
 import { extractTypedImagePaths } from "../utils/typed-image-paths.js"
 import {
+	createDraftImagePreviewOverlay,
+	type DraftImagePreviewOverlay,
+	supportsDraftCursorEditor,
+} from "./draft-image-preview.js"
+import { getSideChatHost } from "./side-chat/harness.js"
+import {
 	insertTextAtPromptCursor,
 	setImageDropHandler,
 	setImageMarkersEditedHandler,
 	setPasteImageHandler,
 	setPendingImageIndicator,
 } from "./ui.js"
+import { installUserImagePreviewHarnessPatch } from "./user-image-preview-harness.js"
+import { userImagePreviewFrameColor } from "./user-image-preview-row.js"
+import { readUserImagePreviewDisplaySettings } from "./user-image-preview-settings.js"
 import {
 	clearRetained as clearRetainedSubmission,
 	consumePathSuppression,
@@ -48,6 +59,9 @@ let pendingImages: PendingImage[] = []
 // complete again — e.g. via undo — re-arms the attachment at submit.
 let removedDrops: Map<number, PendingImage> = new Map()
 let currentCtx: ExtensionContext | null = null
+let currentPi: ExtensionAPI | null = null
+let draftPreviewOverlay: DraftImagePreviewOverlay | undefined
+let draftPreviewOverlaySessionId: string | undefined
 // Whether any session_start has fired in this process. The first one must
 // not wipe pending state (drops/pastes can predate it); only replacement
 // sessions reset.
@@ -83,6 +97,8 @@ export function __resetClipboardImageForTest(): void {
 	imageCounters.clear()
 	inlineIdHighWater = 0
 	currentCtx = null
+	currentPi = null
+	disposeDraftImagePreview()
 	clipboardHasImage = false
 	pasteEpoch = 0
 }
@@ -348,6 +364,48 @@ async function handlePaste(): Promise<void> {
 	// retracted once the model switches): it clears itself on model_select.
 }
 
+function inlineDraftImages(): Array<PendingImage & { inlineId: number }> {
+	return pendingImages.filter((entry): entry is PendingImage & { inlineId: number } => entry.inlineId !== null)
+}
+
+function disposeDraftImagePreview(): void {
+	draftPreviewOverlay?.dispose()
+	draftPreviewOverlay = undefined
+	draftPreviewOverlaySessionId = undefined
+}
+
+function updateDraftPreviewMount(): void {
+	const ctx = currentCtx
+	const images = inlineDraftImages()
+	if (!ctx || images.length === 0) {
+		disposeDraftImagePreview()
+		return
+	}
+	const sessionId = sessionIdOf(ctx)
+	if (draftPreviewOverlay && draftPreviewOverlaySessionId === sessionId) {
+		draftPreviewOverlay.sync()
+		return
+	}
+	disposeDraftImagePreview()
+	const host = getSideChatHost()
+	const editor = host?.mainEditor()
+	if (!host || !editor || !supportsDraftCursorEditor(editor)) return
+	draftPreviewOverlaySessionId = sessionId
+	draftPreviewOverlay = createDraftImagePreviewOverlay({
+		host: getSideChatHost,
+		editor: () => {
+			const current = host.mainEditor()
+			return current && supportsDraftCursorEditor(current) ? current : editor
+		},
+		editorContainer: () => host.mainEditorContainer(),
+		images: () => inlineDraftImages().map((entry) => ({ id: entry.inlineId, source: () => entry.image })),
+		terminalSettings: () => readUserImagePreviewDisplaySettings(currentPi ?? undefined),
+		sessionId,
+		color: (text) => userImagePreviewFrameColor(liveTheme(), text),
+	})
+	draftPreviewOverlay.sync()
+}
+
 function updateIndicator(): void {
 	const count = pendingImages.length
 	if (count > 0) {
@@ -361,9 +419,11 @@ function updateIndicator(): void {
 	} else {
 		setPendingImageIndicator(null)
 	}
+	updateDraftPreviewMount()
 }
 
 export default function clipboardImageExtension(pi: ExtensionAPI): void {
+	if (!IS_ACP_MODE) installUserImagePreviewHarnessPatch()
 	registerVisionGateSideEffects({
 		clearPendingAttachments: () => {
 			// Only the vision gate's "remove" outcome reaches this — the
@@ -398,6 +458,10 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 		// would renumber a concurrently open TUI session's draft markers.
 		if (ctx.mode === "tui") {
 			currentCtx = ctx
+			currentPi = pi
+			// Upstream disposes extension widgets during extension reload but
+			// retains pending drops. Force their remount before the update below.
+			if (event.reason === "reload") disposeDraftImagePreview()
 			// Only a REPLACEMENT session starts clean. The very first
 			// session_start can fire moments AFTER the editor already accepted a
 			// paste/drop (the prompt renders before the session finishes
@@ -476,7 +540,9 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 		// The gate state and the editor context are TUI-owned: an ACP session
 		// ending must not reset a concurrently open TUI session's vision gate.
 		if (ctx.mode === "tui") {
+			disposeDraftImagePreview()
 			currentCtx = null
+			currentPi = null
 			resetVisionGateState()
 		}
 		// Memory only: free the closed session's registry scope so a
