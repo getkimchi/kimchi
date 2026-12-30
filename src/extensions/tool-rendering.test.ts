@@ -584,6 +584,18 @@ describe("user image previews", () => {
 		mouse(1, 32 + secondLines.findIndex((line) => line.includes("╭")), 32)
 		Reflect.get(altScreen, "routeWheel").call(altScreen, { x: 1, y: 30 }, 1)
 		expect(pointerWrites().at(-1)).toBe("\x1b]22;default\x07")
+
+		const keyboardScrollClearsHover = (data: string) => {
+			mouse(1, 32 + secondLines.findIndex((line) => line.includes("╭")), 32)
+			const defaultsBefore = pointerWrites().filter((value) => value === "\x1b]22;default\x07").length
+			expect(Reflect.get(altScreen, "handleViewportInput").call(altScreen, data)).toEqual({ consume: true })
+			expect(second.render(80).join("\n")).not.toContain(bright)
+			expect(pointerWrites().filter((value) => value === "\x1b]22;default\x07")).toHaveLength(defaultsBefore + 1)
+		}
+		keyboardScrollClearsHover("\x1b[5~")
+		keyboardScrollClearsHover("\x1b[1;5A")
+		keyboardScrollClearsHover("\x1b[1;5B")
+
 		mouse(1, 32 + secondLines.findIndex((line) => line.includes("╭")), 32)
 		vi.mocked(host.modalDialog).mockReturnValueOnce({ render: () => [], invalidate: () => {} })
 		mouse(1, 32 + secondLines.findIndex((line) => line.includes("╭")), 32)

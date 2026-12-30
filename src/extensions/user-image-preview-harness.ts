@@ -11,6 +11,7 @@
 
 import { getCapabilities, setCapabilities, type TerminalCapabilities, TuiAltScreen } from "@earendil-works/pi-tui"
 import type { RawMouseEvent } from "./side-chat/harness.js"
+import { clearUserImagePreviewHover } from "./tool-rendering.js"
 
 interface OverlayEntry {
 	options?: { nonCapturing?: boolean }
@@ -21,6 +22,10 @@ interface AltScreenInternals {
 	overlayStack?: OverlayEntry[]
 	beforeTerminalStart(): void
 	invalidate(): void
+	scrollBy(lines: number): void
+	scrollToPrompt(direction: number): void
+	scrollToTop(): void
+	scrollToBottom(): void
 	getScrollbarTargetAt(x: number, y: number, includeHiddenAuto?: boolean): unknown
 	handleSelectionMouseEvent(event: RawMouseEvent): void
 }
@@ -29,6 +34,10 @@ const altProto = TuiAltScreen.prototype as unknown as AltScreenInternals
 const PATCHED_ALT_SCREEN_METHODS = [
 	"beforeTerminalStart",
 	"invalidate",
+	"scrollBy",
+	"scrollToPrompt",
+	"scrollToTop",
+	"scrollToBottom",
 	"getScrollbarTargetAt",
 	"handleSelectionMouseEvent",
 ] as const
@@ -107,6 +116,27 @@ export function installUserImagePreviewHarnessPatch(): boolean {
 		const isPress = !event.release && (event.button & 32) === 0 && (event.button & 3) === 0
 		if (!isPress) return originalHandleSelectionMouseEvent.call(this, event)
 		return withCapturingOverlays(this, () => originalHandleSelectionMouseEvent.call(this, event))
+	}
+
+	const originalScrollBy = altProto.scrollBy
+	altProto.scrollBy = function patchedScrollBy(this: AltScreenInternals, lines: number) {
+		originalScrollBy.call(this, lines)
+		clearUserImagePreviewHover()
+	}
+	const originalScrollToPrompt = altProto.scrollToPrompt
+	altProto.scrollToPrompt = function patchedScrollToPrompt(this: AltScreenInternals, direction: number) {
+		originalScrollToPrompt.call(this, direction)
+		clearUserImagePreviewHover()
+	}
+	const originalScrollToTop = altProto.scrollToTop
+	altProto.scrollToTop = function patchedScrollToTop(this: AltScreenInternals) {
+		originalScrollToTop.call(this)
+		clearUserImagePreviewHover()
+	}
+	const originalScrollToBottom = altProto.scrollToBottom
+	altProto.scrollToBottom = function patchedScrollToBottom(this: AltScreenInternals) {
+		originalScrollToBottom.call(this)
+		clearUserImagePreviewHover()
 	}
 	return true
 }

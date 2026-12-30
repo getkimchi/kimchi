@@ -651,7 +651,7 @@ let userImagePreviewHover: { component: any; id: number; write: (value: string) 
 let userImagePreviewObserverRegistered = false
 let userImagePreviewTargetReached = false
 
-function clearUserImagePreviewHover(restorePointer = true): void {
+export function clearUserImagePreviewHover(restorePointer = true): void {
 	const hovered = userImagePreviewHover
 	if (!hovered) return
 	userImagePreviewHover = undefined
