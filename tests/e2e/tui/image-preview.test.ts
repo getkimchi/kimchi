@@ -6,6 +6,7 @@ import { INPUT_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js
 import type { FakeModel } from "./support/fake-openai-server.js"
 import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 import { makeSolidPng } from "./support/png.js"
+import { captureRawTerminalOutput } from "./support/raw-terminal.js"
 
 test.use(TUI_TEST_CONFIG)
 
@@ -25,11 +26,15 @@ function seedDroppedImage(workDir: string): void {
 }
 
 function previewBorder(innerWidth: number): string {
-	return `┌${"─".repeat(innerWidth)}┐`
+	return `╭${"─".repeat(innerWidth)}╮`
+}
+
+function previewInnerWidth(text: string): number {
+	return /╭(─+)╮/.exec(text)?.[1]?.length ?? 0
 }
 
 function hasImagePreviewBorder(text: string): boolean {
-	return /[ \t]*┌─+┐\n(?:[ \t]*│[ \t]*│[ \t]*\n)+/.test(text)
+	return /[ \t]*╭─+╮\n(?:[ \t]*│[ \t]*│[ \t]*\n)+/.test(text)
 }
 
 function clickText(terminal: Terminal, text: string): void {
@@ -85,12 +90,29 @@ test("fullscreen shows a sent image and a real click expands it", async ({ termi
 			await waitForText(terminal, "[Image #1]", { full: false })
 			terminal.submit("")
 			await waitForText(terminal, "Image received.", { full: false })
-			await waitForText(terminal, previewBorder(60), { full: false })
+			await waitForText(terminal, hasImagePreviewBorder, { full: false })
+			const smallWidth = previewInnerWidth(viewText(terminal))
+			expect(smallWidth).toBeGreaterThan(0)
 			trace.step("sent image preview is visible in fullscreen")
 
-			clickText(terminal, previewBorder(60))
-			await waitForText(terminal, previewBorder(96), { timeoutMs: INPUT_TIMEOUT_MS, full: false })
-			trace.step("real preview image click expanded the sent image from 60 to 96 cells")
+			const rawOutput = captureRawTerminalOutput(terminal)
+			const frame = previewBorder(smallWidth)
+			const lines = viewText(terminal).split("\n")
+			const row = lines.findIndex((line) => line.includes(frame))
+			const column = lines[row]?.indexOf(frame) ?? -1
+			expect(column).toBeGreaterThanOrEqual(0)
+			terminal.mouseTo(column, row)
+			await waitForText(terminal, () => rawOutput().includes("\x1b]22;pointer\x07"), { full: false })
+			terminal.mouseTo(0, 0)
+			await waitForText(terminal, () => rawOutput().includes("\x1b]22;default\x07"), { full: false })
+			trace.step("moving over the image writes pointer once, then moving away restores default")
+
+			clickText(terminal, previewBorder(smallWidth))
+			await waitForText(terminal, (text) => previewInnerWidth(text) > smallWidth, {
+				timeoutMs: INPUT_TIMEOUT_MS,
+				full: false,
+			})
+			trace.step("real preview image click enlarged the sent image")
 		},
 	)
 })

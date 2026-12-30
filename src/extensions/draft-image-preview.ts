@@ -39,9 +39,6 @@ export interface DraftImagePreviewOverlay {
 	dispose(): void
 }
 
-const DRAFT_PREVIEW_MIN_HEIGHT_CELLS = 4
-const DRAFT_PREVIEW_HEIGHT_DIVISOR = 3
-
 function componentRect(root: FrameBox, component: Component | undefined): LayoutRect | undefined {
 	if (!component) return undefined
 	if (root.component === component) return root.rect
@@ -106,24 +103,18 @@ export function createDraftImagePreviewOverlay(options: DraftImagePreviewOverlay
 		if (!image || !frame) return undefined
 		const rect = componentRect(frame.root, options.editorContainer())
 		if (!rect) return undefined
-		const terminalRows = Math.max(0, Math.floor(host.ui.terminal.rows))
-		if (terminalRows < DRAFT_PREVIEW_MIN_HEIGHT_CELLS) return undefined
-		const maxHeightCells = Math.max(
-			DRAFT_PREVIEW_MIN_HEIGHT_CELLS,
-			Math.floor(terminalRows / DRAFT_PREVIEW_HEIGHT_DIVISOR),
-		)
 		const rendered = gallery.render(
-			[{ ...image, visibility: "configured" }],
+			[{ ...image, visibility: "small" }],
 			{
-				width: rect.width,
+				terminalColumns: host.ui.terminal.columns,
+				terminalRows: host.ui.terminal.rows,
 				availableWidth: rect.width,
-				configuredWidth: settings.imageWidthCells,
-				maxHeightCells: maxHeightCells - 2,
 				color: options.color,
+				borderColor: (text) => options.color(text),
 			},
 			options.sessionId,
 		)
-		if (rendered.lines.length === 0 || rendered.lines.length > maxHeightCells) return undefined
+		if (rendered.lines.length === 0) return undefined
 		const width = visibleWidth(rendered.lines[0])
 		const row = rect.y - rendered.lines.length
 		const col = rect.x + rect.width - width

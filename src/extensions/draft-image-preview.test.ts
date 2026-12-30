@@ -84,7 +84,7 @@ describe("draft image preview overlay", () => {
 			Object.assign(host, { frame: () => next })
 		}
 		setFrame(frameOf(80, 24, [frameBox(layoutContainer, { x: 0, y: 18, width: 80, height: 6 })]))
-		const settings = { showImages: true, imageWidthCells: 60 }
+		const settings = { showImages: true }
 		const preview = createDraftImagePreviewOverlay({
 			host: () => host,
 			editor: () => editor,
@@ -116,8 +116,8 @@ describe("draft image preview overlay", () => {
 		expect(bounds.col).toBeGreaterThan(0)
 		expect(bounds.col + bounds.width).toBe(80)
 		expect(bounds.height).toBeLessThanOrEqual(8)
-		const frameRow = shown.findIndex((line) => line.includes("┌"))
-		const frameCol = shown[frameRow]?.indexOf("┌") ?? -1
+		const frameRow = shown.findIndex((line) => line.includes("╭"))
+		const frameCol = shown[frameRow]?.indexOf("╭") ?? -1
 		expect(frameRow).toBe(bounds.row)
 		expect(physicalCursorCells(shown[frameRow]?.slice(0, frameCol) ?? "")).toBe(bounds.col)
 		for (const row of shown.keys()) {
@@ -129,19 +129,19 @@ describe("draft image preview overlay", () => {
 		settings.showImages = false
 		expect(draw()).toEqual(base)
 		settings.showImages = true
-		expect(draw().join("\n")).toContain("┌")
+		expect(draw().join("\n")).toContain("╭")
 
 		editor.handleInput(" ")
 		expect(draw()).toEqual(base)
 		editor.handleInput("\x7f")
-		expect(draw().join("\n")).toContain("┌")
+		expect(draw().join("\n")).toContain("╭")
 		expect(uploadCounts(draw())).toEqual({ transmissions: 0, placements: 1 })
 		setModal({ render: () => [], invalidate: () => {} })
 		preview.sync()
 		expect(draw()).toEqual(base)
 		setModal(undefined)
 		preview.sync()
-		expect(draw().join("\n")).toContain("┌")
+		expect(draw().join("\n")).toContain("╭")
 
 		Object.assign(altScreen.terminal, { columns: 120, rows: 40 })
 		const resize = (frame: ReturnType<typeof frameOf>) => {
@@ -189,7 +189,7 @@ it("resolves the host's current editor when the mounted instance is replaced", (
 		editor: () => current.value,
 		editorContainer: () => host.mainEditorContainer(),
 		images: () => [{ id: 1, source: () => ({ type: "image", mimeType: "image/png", data: PNG }) }],
-		terminalSettings: () => ({ showImages: true, imageWidthCells: 60 }),
+		terminalSettings: () => ({ showImages: true }),
 		sessionId: "draft-editor-replacement",
 		color,
 	})
@@ -201,7 +201,7 @@ it("resolves the host's current editor when the mounted instance is replaced", (
 	preview.sync()
 
 	const shown = Reflect.get(altScreen, "compositeOverlays").call(altScreen, base, 80, 24) as string[]
-	expect(shown.join("\n")).toContain("┌")
+	expect(shown.join("\n")).toContain("╭")
 	expect(altScreen.getFocusedComponent()).toBe(original)
 	preview.dispose()
 })
@@ -249,7 +249,7 @@ describe("draft preview settles against the current viewport", () => {
 			editor: () => editor,
 			editorContainer: () => wrappedEditor,
 			images: () => [{ id: 1, source: () => ({ type: "image", mimeType: "image/png", data: PNG }) }],
-			terminalSettings: () => ({ showImages: true, imageWidthCells: 60 }),
+			terminalSettings: () => ({ showImages: true }),
 			sessionId: "draft-relayout",
 			color,
 		})

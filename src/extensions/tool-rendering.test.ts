@@ -12,6 +12,7 @@ import {
 	Container,
 	getCapabilities,
 	ProcessTerminal,
+	ScrollView,
 	setCapabilities,
 	setImageTranscoder,
 	type TerminalCapabilities,
@@ -32,6 +33,7 @@ import clipboardImageExtension, { __resetClipboardImageForTest } from "./clipboa
 import { FERMENT_V2_TOOL_NAMES } from "./ferment-v2/constants.js"
 import { parseLocalPolicy } from "./pii-redaction/policy.js"
 import { installVaultLifecycle, resetTokenVaults, tokenFor, vaultForSession } from "./pii-redaction/vault.js"
+import { installSideChatHarnessPatch } from "./side-chat/harness.js"
 import { __resetCheckinGate, recordGateBlockedToolCall } from "./todos/checkin-gate.js"
 import {
 	createToolOutputStore,
@@ -235,8 +237,17 @@ describe("user message render patch", () => {
 
 describe("user image previews", () => {
 	const sessionId = "user-image-preview-test"
-	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-	const secondPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=="
+	function sizedPng(widthPx: number, heightPx: number): string {
+		const data = Buffer.from(
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+			"base64",
+		)
+		data.writeUInt32BE(widthPx, 16)
+		data.writeUInt32BE(heightPx, 20)
+		return data.toString("base64")
+	}
+	const png = sizedPng(800, 500)
+	const secondPng = sizedPng(800, 500)
 	let cacheDir: string
 	let capabilities: TerminalCapabilities
 	let harness: ReturnType<typeof createExtensionApi>
@@ -319,7 +330,7 @@ describe("user image previews", () => {
 		mockPreviewTuiMode.value = "regular"
 		const regularLines = component.render(80)
 		expect(regularLines.some((line) => line.includes("\x1b_G"))).toBe(false)
-		expect(regularLines.some((line) => line.includes("┌"))).toBe(false)
+		expect(regularLines.some((line) => line.includes("╭"))).toBe(false)
 		expect(stripSgr(regularLines.join("\n"))).toContain("[Image #1] inspect this")
 		expect(regularLines).toHaveLength(1)
 		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(false)
@@ -334,14 +345,14 @@ describe("user image previews", () => {
 		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
 		const component = new UserMessageComponent("[Image #1] inspect this")
 		const normalImage = component.render(80).find((line) => line.includes("\x1b_G"))
-		expect(normalImage).toContain("c=60")
+		expect(normalImage).toContain("c=26")
 
 		expect(clickAt(component, 1, component.render(80).indexOf(normalImage ?? ""))).toMatchObject({ handled: true })
 		const expandedImage = component.render(80).find((line) => line.includes("\x1b_G"))
-		expect(expandedImage).toContain("c=64")
+		expect(expandedImage).toContain("c=74")
 
 		expect(clickAt(component, 1, component.render(80).indexOf(expandedImage ?? ""))).toMatchObject({ handled: true })
-		expect(component.render(80).find((line) => line.includes("\x1b_G"))).toContain("c=60")
+		expect(component.render(80).find((line) => line.includes("\x1b_G"))).toContain("c=26")
 	})
 
 	it("enlarges only the clicked gallery image and transfers or clears the expansion", () => {
@@ -350,11 +361,11 @@ describe("user image previews", () => {
 		const component = new UserMessageComponent("[Image #1] [Image #2]")
 		const cells = () => {
 			const lines = component.render(80)
-			const row = lines.findIndex((line) => line.includes("┌"))
+			const row = lines.findIndex((line) => line.includes("╭"))
 			const topBorder = stripSgr(lines[row] ?? "")
 			return {
 				row,
-				cells: [...topBorder.matchAll(/┌(─*)┐/g)].map((match) => ({
+				cells: [...topBorder.matchAll(/╭(─*)╮/g)].map((match) => ({
 					start: match.index,
 					width: (match[1]?.length ?? 0) + 2,
 				})),
@@ -368,10 +379,10 @@ describe("user image previews", () => {
 			return cells().cells.map(({ width }) => width)
 		}
 
-		expect(cells().cells.map(({ width }) => width)).toEqual([22, 22])
-		expect(clickCell(0)).toEqual([55, 22])
-		expect(clickCell(1)).toEqual([22, 55])
-		expect(clickCell(1)).toEqual([22, 22])
+		expect(cells().cells.map(({ width }) => width)).toEqual([28, 28])
+		expect(clickCell(0)).toEqual([49, 28])
+		expect(clickCell(1)).toEqual([28, 49])
+		expect(clickCell(1)).toEqual([28, 28])
 	})
 
 	it("reuses sent image uploads across repeated expansion clicks", () => {
@@ -392,7 +403,7 @@ describe("user image previews", () => {
 			clickAt(
 				component,
 				1,
-				lines.findIndex((line) => line.includes("┌")),
+				lines.findIndex((line) => line.includes("╭")),
 			)
 		}
 
@@ -406,6 +417,89 @@ describe("user image previews", () => {
 
 		expect(counts.map(({ transmissions }) => transmissions)).toEqual([2, 1, 0, 0])
 		expect(counts.map(({ placements }) => placements)).toEqual([0, 1, 2, 2])
+	})
+
+	it("emits pointer and theme only on hover changes and clears on leave, scroll, and fullscreen stop", async () => {
+		expect(installSideChatHarnessPatch()).toBe(true)
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		addImage(sessionId, 2, { type: "image", data: secondPng, mimeType: "image/png" })
+		const first = new UserMessageComponent("[Image #1] first")
+		const second = new UserMessageComponent("[Image #2] second")
+		const write = vi.fn()
+		const altScreen = new TuiAltScreen(
+			{
+				columns: 130,
+				rows: 42,
+				write,
+				hideCursor: () => {},
+				showCursor: () => {},
+				start: () => {},
+				stop: () => {},
+			} as never,
+			false,
+		)
+		Reflect.set(altScreen, "altScreenActive", true)
+		const host = getSideChatHostMock()
+		Object.assign(host, { ui: altScreen })
+		const theme = liveTheme()
+		if (!theme) throw new Error("preview theme missing")
+		vi.spyOn(theme, "fg").mockImplementation((role, text) => `<${role}>${text}</${role}>`)
+		const firstLines = first.render(80)
+		const secondLines = second.render(80)
+		const bright = "<userMessageText>╭"
+		expect(firstLines.join("\n")).not.toContain(bright)
+		expect(secondLines.join("\n")).not.toContain(bright)
+		const spacerRows = Array.from({ length: Math.max(0, 30 - firstLines.length) }, () => "")
+		const content = new Container()
+		content.addChild(first)
+		content.addChild(new Text(spacerRows.map(() => "spacer").join("\n")))
+		content.addChild(second)
+		const transcript = new ScrollView(content, { follow: "none", primary: true })
+		altScreen.setLayoutRoot(transcript)
+		altScreen.renderNow()
+		const mouse = (x: number, y: number, _button = 0) =>
+			Reflect.get(altScreen, "handleViewportInput").call(altScreen, `\x1b[<35;${x + 1};${y + 1}M`)
+		const pointerWrites = () => write.mock.calls.map(([value]) => value).filter((value) => value.includes("]22;"))
+
+		mouse(
+			1,
+			firstLines.findIndex((line) => line.includes("╭")),
+			32,
+		)
+		expect(first.render(80).join("\n")).toContain(bright)
+		expect(second.render(80).join("\n")).not.toContain(bright)
+		expect(pointerWrites()).toEqual(["\x1b]22;pointer\x07"])
+		mouse(
+			2,
+			firstLines.findIndex((line) => line.includes("╭")),
+			32,
+		)
+		expect(pointerWrites()).toHaveLength(1)
+
+		mouse(1, 32 + secondLines.findIndex((line) => line.includes("╭")), 32)
+		expect(first.render(80).join("\n")).not.toContain(bright)
+		expect(second.render(80).join("\n")).toContain(bright)
+		expect(pointerWrites()).toEqual(["\x1b]22;pointer\x07", "\x1b]22;pointer\x07"])
+		mouse(79, 29, 32)
+		expect(second.render(80).join("\n")).not.toContain(bright)
+		expect(pointerWrites().at(-1)).toBe("\x1b]22;default\x07")
+
+		mouse(1, 32 + secondLines.findIndex((line) => line.includes("╭")), 32)
+		Reflect.get(altScreen, "routeWheel").call(altScreen, { x: 1, y: 30 }, 1)
+		expect(pointerWrites().at(-1)).toBe("\x1b]22;default\x07")
+		mouse(1, 32 + secondLines.findIndex((line) => line.includes("╭")), 32)
+		vi.mocked(host.modalDialog).mockReturnValueOnce({ render: () => [], invalidate: () => {} })
+		mouse(1, 32 + secondLines.findIndex((line) => line.includes("╭")), 32)
+		expect(second.render(80).join("\n")).not.toContain(bright)
+		expect(pointerWrites().at(-1)).toBe("\x1b]22;default\x07")
+
+		mouse(1, 32 + secondLines.findIndex((line) => line.includes("╭")), 32)
+		Reflect.get(altScreen, "afterTerminalStop").call(altScreen, { preserveScreen: true })
+		expect(pointerWrites().at(-1)).toBe("\x1b]22;default\x07")
+
+		mouse(1, 32 + secondLines.findIndex((line) => line.includes("╭")), 32)
+		await harness.emit("session_shutdown", {}, context)
+		expect(pointerWrites().at(-1)).toBe("\x1b]22;default\x07")
 	})
 
 	it("rebuilds cached sent images for width and protocol changes and invalidation", () => {
@@ -432,6 +526,18 @@ describe("user image previews", () => {
 		expect(invalidatedIds).not.toEqual(protocolIds)
 	})
 
+	it("rebuilds expanded sent previews on a height-only terminal resize", () => {
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		const component = new UserMessageComponent("[Image #1] inspect this")
+		const row = component.render(80).findIndex((line) => line.includes("╭"))
+		expect(clickAt(component, 1, row)).toMatchObject({ handled: true })
+		const initialHeight = component.render(80).length
+
+		Object.assign(getSideChatHostMock().ui.terminal, { rows: 30 })
+
+		expect(component.render(80).length).toBeLessThan(initialHeight)
+	})
+
 	it("leaves sent image markers as plain text", () => {
 		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
 		const component = new UserMessageComponent("[Image #1] inspect this")
@@ -439,7 +545,7 @@ describe("user image previews", () => {
 		const markerY = lines.findIndex((line) => line.includes("[Image #1]"))
 
 		expect(clickAt(component, 4, markerY)).not.toMatchObject({ handled: true })
-		expect(component.render(80).find((line) => line.includes("\x1b_G"))).toContain("c=60")
+		expect(component.render(80).find((line) => line.includes("\x1b_G"))).toContain("c=26")
 	})
 
 	it("resolves only the three drawn images, not the +2 overflow", async () => {
@@ -490,14 +596,14 @@ describe("user image previews", () => {
 		expect(imageLine).toContain(`;${png}\x1b\\`)
 	})
 
-	it("coalesces terminal reads per render pass and honors imageWidthCells changes promptly", async () => {
+	it("coalesces terminal reads per render pass and honors Show images changes promptly", async () => {
 		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
-		const terminal = { showImages: true, imageWidthCells: 7 }
+		const terminal = { showImages: true }
 		const getSettings = vi.fn(() => ({ terminal }))
 		harness.api.getSettings = getSettings
 		const component = new UserMessageComponent("[Image #1] inspect this")
 
-		expect(component.render(80).find((line) => line.includes("\x1b_G"))).toContain("c=7")
+		expect(component.render(80).find((line) => line.includes("\x1b_G"))).toBeDefined()
 		await Promise.resolve()
 		getSettings.mockClear()
 		component.render(80)

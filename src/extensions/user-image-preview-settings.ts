@@ -1,10 +1,9 @@
 export interface UserImagePreviewDisplaySettings {
 	showImages: boolean
-	imageWidthCells: number
 }
 
 interface UserImagePreviewSettingsProvider {
-	getSettings(): { terminal?: { showImages?: boolean; imageWidthCells?: number } }
+	getSettings(): { terminal?: { showImages?: boolean } }
 }
 
 let renderSettingsCache:
@@ -20,10 +19,7 @@ export function readUserImagePreviewDisplaySettings(
 	const terminal = provider?.getSettings().terminal
 	const entry = {
 		provider,
-		value: {
-			showImages: terminal?.showImages ?? true,
-			imageWidthCells: Math.max(1, Math.floor(terminal?.imageWidthCells ?? 60)),
-		},
+		value: { showImages: terminal?.showImages ?? true },
 	}
 	renderSettingsCache = entry
 	queueMicrotask(() => {

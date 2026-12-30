@@ -78,10 +78,7 @@ vi.mock("../utils/clipboard-read.js", () => ({
 vi.mock("./user-image-preview-settings.js", () => ({
 	readUserImagePreviewDisplaySettings: (pi: ExtensionAPI | undefined) => {
 		const terminal = pi?.getSettings().terminal
-		return {
-			showImages: terminal?.showImages ?? true,
-			imageWidthCells: terminal?.imageWidthCells ?? 60,
-		}
+		return { showImages: terminal?.showImages ?? true }
 	},
 }))
 
@@ -1139,15 +1136,15 @@ describe("clipboard-image extension", () => {
 				const base = Array.from({ length: 24 }, (_, row) => `chat row ${row}`)
 				const draw = () => Reflect.get(altScreen, "compositeOverlays").call(altScreen, base, 80, 24) as string[]
 
-				expect(draw().join("\n")).toContain("┌")
+				expect(draw().join("\n")).toContain("╭")
 				mockPreviewAltScreenActive.value = false
 				expect(draw()).toEqual(base)
 				mockPreviewAltScreenActive.value = true
-				expect(draw().join("\n")).toContain("┌")
+				expect(draw().join("\n")).toContain("╭")
 				editor.handleInput(" ")
 				expect(draw()).toEqual(base)
 				editor.handleInput("\x7f")
-				expect(draw().join("\n")).toContain("┌")
+				expect(draw().join("\n")).toContain("╭")
 
 				await callInput(pi, ctx, { text: "[Image #1]", images: [img("first-turn")], source: "interactive" })
 				expect(Reflect.get(altScreen, "overlayStack")).toHaveLength(0)
@@ -1426,13 +1423,13 @@ describe("clipboard-image extension", () => {
 			try {
 				const { pi, ctx, resolveDialog } = startGateSession()
 				const { draw } = await pasteDraftPreview()
-				expect(draw().join("\n")).toContain("┌")
+				expect(draw().join("\n")).toContain("╭")
 
 				const attempt = callInput(pi, ctx, { text: "[Image #1] hello", images: [], source: "interactive" })
 				resolveDialog(0, { kind: "cancel" })
 				await expect(attempt).resolves.toEqual({ action: "handled" })
 
-				expect(draw().join("\n")).toContain("┌")
+				expect(draw().join("\n")).toContain("╭")
 			} finally {
 				setCapabilities(capabilities)
 			}
@@ -1753,7 +1750,7 @@ describe("clipboard-image extension", () => {
 			try {
 				const { pi, ctx } = startGateSession()
 				const { draw } = await pasteDraftPreview()
-				expect(draw().join("\n")).toContain("┌")
+				expect(draw().join("\n")).toContain("╭")
 
 				await expect(
 					callInput(pi, ctx, {
@@ -1765,7 +1762,7 @@ describe("clipboard-image extension", () => {
 				).resolves.toEqual({ action: "handled" })
 
 				expect(ctx.ui.setEditorText).toHaveBeenCalledWith("[Image #1] during stream")
-				expect(draw().join("\n")).toContain("┌")
+				expect(draw().join("\n")).toContain("╭")
 			} finally {
 				setCapabilities(capabilities)
 			}

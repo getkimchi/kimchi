@@ -108,12 +108,15 @@ export interface SelectionBounds {
 export type Compositor = (screen: string[], frame: Frame, width: number) => string[]
 export type MouseInterceptor = (event: RawMouseEvent) => boolean
 export type WheelInterceptor = (x: number, y: number, delta: number) => boolean
+/** Receives every mouse/wheel event after dispatch; undefined means the alternate screen has stopped. */
+export type MouseObserver = (event: RawMouseEvent | undefined) => void
 /** Names a modal dialog that must keep keyboard focus (typically `SideChatHost.modalDialog`), or undefined. */
 export type FocusGuard = () => Component | undefined
 
 const compositors = new Set<Compositor>()
 const mouseInterceptors = new Set<MouseInterceptor>()
 const wheelInterceptors = new Set<WheelInterceptor>()
+const mouseObservers = new Set<MouseObserver>()
 const focusGuards = new Set<FocusGuard>()
 
 export function addCompositor(compositor: Compositor): () => void {
@@ -129,6 +132,15 @@ export function addMouseInterceptor(interceptor: MouseInterceptor): () => void {
 export function addWheelInterceptor(interceptor: WheelInterceptor): () => void {
 	wheelInterceptors.add(interceptor)
 	return () => wheelInterceptors.delete(interceptor)
+}
+
+export function addMouseObserver(observer: MouseObserver): () => void {
+	mouseObservers.add(observer)
+	return () => mouseObservers.delete(observer)
+}
+
+function notifyMouseObservers(event: RawMouseEvent | undefined): void {
+	for (const observer of mouseObservers) observer(event)
 }
 
 export function addFocusGuard(guard: FocusGuard): () => void {
@@ -214,6 +226,7 @@ interface AltScreenInternals {
 	getActiveSelectionText(): string | undefined
 	compositeScrollToEndIndicator(screen: string[], layout: Frame, width: number): string[]
 	handleMouseEvent(event: RawMouseEvent): void
+	afterTerminalStop(options: unknown): void
 	routeWheel(event: { x: number; y: number }, delta: number): void
 	requestRender(): void
 }
@@ -256,6 +269,7 @@ let installState: "pending" | "installed" | "incompatible" = "pending"
 const PATCHED_ALT_SCREEN_METHODS = [
 	"compositeScrollToEndIndicator",
 	"handleMouseEvent",
+	"afterTerminalStop",
 	"routeWheel",
 	"getSelectionBounds",
 	"getActiveSelectionText",
@@ -308,8 +322,12 @@ export function installSideChatHarnessPatch(): boolean {
 
 	const originalHandleMouse = altProto.handleMouseEvent
 	altProto.handleMouseEvent = function patchedHandleMouse(this: AltScreenInternals, event: RawMouseEvent) {
-		if (interceptMouse(event)) return
+		if (interceptMouse(event)) {
+			notifyMouseObservers(event)
+			return
+		}
 		originalHandleMouse.call(this, event)
+		notifyMouseObservers(event)
 		if (activeMode) applyFocusGuards(activeMode.ui as unknown as FocusReader)
 	}
 
@@ -317,6 +335,13 @@ export function installSideChatHarnessPatch(): boolean {
 	altProto.routeWheel = function patchedRouteWheel(this: AltScreenInternals, event: { x: number; y: number }, delta) {
 		if (interceptWheel(event.x, event.y, delta)) this.requestRender()
 		else originalRouteWheel.call(this, event, delta)
+		notifyMouseObservers({ button: 64, x: event.x, y: event.y, release: false })
+	}
+
+	const originalAfterTerminalStop = altProto.afterTerminalStop
+	altProto.afterTerminalStop = function patchedAfterTerminalStop(this: AltScreenInternals, options: unknown) {
+		originalAfterTerminalStop.call(this, options)
+		notifyMouseObservers(undefined)
 	}
 	return true
 }

@@ -395,7 +395,7 @@ function updateDraftPreviewMount(): void {
 		images: () => inlineDraftImages().map((entry) => ({ id: entry.inlineId, source: () => entry.image })),
 		terminalSettings: () => readUserImagePreviewDisplaySettings(currentPi ?? undefined),
 		sessionId,
-		color: (text) => liveTheme()?.fg("muted", text) ?? text,
+		color: (text) => liveTheme()?.fg("dim", text) ?? text,
 	})
 	draftPreviewOverlay.sync()
 }

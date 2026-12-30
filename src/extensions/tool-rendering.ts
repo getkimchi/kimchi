@@ -69,12 +69,12 @@ import {
 	vaultForPaint,
 	vaultForSession,
 } from "./pii-redaction/vault.js"
-import { getSideChatHost } from "./side-chat/harness.js"
+import { addMouseObserver, getSideChatHost } from "./side-chat/harness.js"
 import {
 	createUserImagePreviewGalleryRenderer,
-	defaultUserImagePreviewVisibility,
 	type ImagePreviewHitRegion,
 	imagePreviewRegionAt,
+	type UserImagePreviewEntry,
 } from "./user-image-preview-row.js"
 import { readUserImagePreviewDisplaySettings } from "./user-image-preview-settings.js"
 import { fetchErrorLine, uncheckedAddressLine } from "./web-fetch/fetch-error.js"
@@ -645,13 +645,50 @@ const OSC133_MARKER_RE = /^(?:\x1b\]133;[ABC]\x07)+/
 
 /* Only the TUI owns these prototype components; ACP never renders them. */
 let userImagePreviewSessionId: string | undefined
+let userImagePreviewHover: { component: any; id: number; write: (value: string) => void } | undefined
+let userImagePreviewObserverRegistered = false
+let userImagePreviewTargetReached = false
+
+function clearUserImagePreviewHover(restorePointer = true): void {
+	const hovered = userImagePreviewHover
+	if (!hovered) return
+	userImagePreviewHover = undefined
+	delete hovered.component[MESSAGE_RENDER_CACHE]
+	if (restorePointer) hovered.write("\x1b]22;default\x07")
+	getSideChatHost()?.requestRender()
+}
+
+function setUserImagePreviewHover(component: any, id: number): void {
+	if (userImagePreviewHover && userImagePreviewHover.component === component && userImagePreviewHover.id === id) return
+	clearUserImagePreviewHover(false)
+	const host = getSideChatHost()
+	if (!host) return
+	userImagePreviewHover = { component, id, write: (value) => host.ui.terminal.write(value) }
+	delete component[MESSAGE_RENDER_CACHE]
+	host.ui.terminal.write("\x1b]22;pointer\x07")
+	host.requestRender()
+}
+
+function installUserImagePreviewHoverObserver(): void {
+	if (userImagePreviewObserverRegistered) return
+	userImagePreviewObserverRegistered = true
+	addMouseObserver((event) => {
+		const host = getSideChatHost()
+		const clear = !event || (event.button & 64) !== 0 || Boolean(host?.modalDialog()) || !userImagePreviewTargetReached
+		userImagePreviewTargetReached = false
+		if (clear) clearUserImagePreviewHover()
+	})
+}
 
 function getUserImagePreviewRenderState() {
 	const settings = readUserImagePreviewDisplaySettings(renderSessionPi)
+	const host = getSideChatHost()
 	return {
 		sessionId: userImagePreviewSessionId,
-		fullscreen: getSideChatHost()?.isUserImagePreviewFullscreen() ?? false,
+		fullscreen: host?.isUserImagePreviewFullscreen() ?? false,
 		protocol: getCapabilities().images,
+		terminalColumns: host?.ui.terminal.columns ?? 0,
+		terminalRows: host?.ui.terminal.rows ?? 0,
 		...settings,
 	}
 }
@@ -686,22 +723,24 @@ function appendUserImagePreviews(
 
 	const sessionId = state.sessionId
 	const registered = getImagesByIds(sessionId, parseImageReferences(component.text))
-	const entries = registered.map((entry) => ({
+	const entries: UserImagePreviewEntry[] = registered.map((entry) => ({
 		id: entry.id,
 		source: () => {
 			const resolved = resolveImageContentById(sessionId, entry.id)
 			return resolved.kind === "ok" ? resolved.image : undefined
 		},
-		visibility:
-			componentState.expandedId === entry.id ? "expanded" : defaultUserImagePreviewVisibility(registered.length),
+		visibility: componentState.expandedId === entry.id ? "expanded" : "small",
 	}))
 	const gallery = componentState.gallery.render(
 		entries,
 		{
-			width,
+			terminalColumns: state.terminalColumns,
+			terminalRows: state.terminalRows,
 			availableWidth: Math.max(1, width - rightPaddingCells),
-			configuredWidth: state.imageWidthCells,
+			hoveredId:
+				userImagePreviewHover && userImagePreviewHover.component === component ? userImagePreviewHover.id : undefined,
 			color: (text) => liveTheme()?.fg("userMessageText", text) ?? text,
+			borderColor: (text, hovered) => liveTheme()?.fg(hovered ? "userMessageText" : "dim", text) ?? text,
 		},
 		sessionId,
 	)
@@ -733,6 +772,7 @@ export function splitLeadingOsc133Markers(line: string): { markers: string; rest
 }
 
 export function patchUserMessageRender(): void {
+	installUserImagePreviewHoverObserver()
 	const proto = UserMessageComponent.prototype as any
 	if (proto[USER_MESSAGE_PATCH_FLAG]) return
 	const originalRender = proto.render
@@ -758,7 +798,8 @@ export function patchUserMessageRender(): void {
 			cached?.imageState?.fullscreen === imageState.fullscreen &&
 			cached?.imageState?.protocol === imageState.protocol &&
 			cached?.imageState?.showImages === imageState.showImages &&
-			cached?.imageState?.imageWidthCells === imageState.imageWidthCells
+			cached?.imageState?.terminalColumns === imageState.terminalColumns &&
+			cached?.imageState?.terminalRows === imageState.terminalRows
 		) {
 			return cached.lines
 		}
@@ -818,8 +859,14 @@ export function patchUserMessageRender(): void {
 		originalInvalidate.call(this)
 	}
 	proto.handleMouse = function patchedUserImagePreviewMouse(event: TuiMouseEvent) {
-		if (event.type === "click" && event.button === "left") {
-			const state = userImagePreviewComponentState(this)
+		const state = userImagePreviewComponentState(this)
+		if (event.type === "move") {
+			const region = imagePreviewRegionAt(state.regions, event.x, event.y)
+			if (region) {
+				userImagePreviewTargetReached = true
+				setUserImagePreviewHover(this, region.id)
+			}
+		} else if (event.type === "click" && event.button === "left") {
 			const region = imagePreviewRegionAt(state.regions, event.x, event.y)
 			if (region) return cycleUserImagePreview(this, region.id)
 		}
@@ -5408,6 +5455,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
+		clearUserImagePreviewHover()
 		claimRenderSession(pi, ctx.hasUI)
 		if (ctx.mode === "tui") {
 			userImagePreviewSessionId = ctx.sessionManager.getSessionId()
@@ -5416,6 +5464,7 @@ export default function (pi: ExtensionAPI) {
 		registerMcpToolOverrides()
 	})
 	pi.on("session_shutdown", async (_event, ctx) => {
+		clearUserImagePreviewHover()
 		releaseRenderSession(pi)
 		if (ctx.mode === "tui" && userImagePreviewSessionId === ctx.sessionManager.getSessionId()) {
 			userImagePreviewSessionId = undefined

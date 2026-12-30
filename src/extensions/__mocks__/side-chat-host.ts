@@ -32,7 +32,14 @@ export function createSideChatHost(): {
 	const host = {
 		isFullscreen: vi.fn(() => true),
 		isUserImagePreviewFullscreen: vi.fn(() => true),
-		ui: { setFocus: vi.fn(), requestRender: vi.fn(), stop: vi.fn(), start: vi.fn(), renderNow: vi.fn() },
+		ui: {
+			terminal: { columns: 130, rows: 42 },
+			setFocus: vi.fn(),
+			requestRender: vi.fn(),
+			stop: vi.fn(),
+			start: vi.fn(),
+			renderNow: vi.fn(),
+		},
 		editorTheme: {},
 		keybindings: { matches: vi.fn(() => false) },
 		mainEditor: vi.fn(),
