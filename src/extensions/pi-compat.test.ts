@@ -17,7 +17,7 @@ import {
 	ToolExecutionComponent,
 	UserMessageComponent,
 } from "@earendil-works/pi-coding-agent"
-import { Container } from "@earendil-works/pi-tui"
+import { Container, TuiAltScreen } from "@earendil-works/pi-tui"
 import { beforeAll, describe, expect, it } from "vitest"
 import { patchUserMessageRender } from "./tool-rendering.js"
 import { missingUserImagePreviewHarnessMembers } from "./user-image-preview-harness.js"
@@ -32,6 +32,15 @@ beforeAll(() => {
 describe("User image preview harness compatibility", () => {
 	it("has every pinned TuiAltScreen method used by the adapters", () => {
 		expect(missingUserImagePreviewHarnessMembers()).toEqual([])
+	})
+
+	it("has the per-instance state used by the adapters", () => {
+		const altScreen = new TuiAltScreen(
+			{ columns: 80, rows: 24, write: () => {}, hideCursor: () => {}, showCursor: () => {} } as never,
+			false,
+		)
+		expect(Array.isArray(Reflect.get(altScreen, "overlayStack"))).toBe(true)
+		expect("savedCapabilities" in altScreen).toBe(true)
 	})
 })
 

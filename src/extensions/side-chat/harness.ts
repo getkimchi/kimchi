@@ -21,8 +21,8 @@
  *
  * Nothing changes until an extension registers a compositor/interceptor or
  * mounts a side panel. Upstream internals touched here are private members of
- * pi-coding-agent / pi-tui 1.3.0; keep this file the only place that does so.
- * Installation is a no-op (and the side chat reports itself unavailable) when
+ * pi-coding-agent / pi-tui 1.3.0; preview-specific wrappers live separately in
+ * `user-image-preview-harness.ts`. Installation is a no-op (and the side chat reports itself unavailable) when
  * any patched member is missing, so an upstream upgrade degrades the feature
  * instead of breaking the TUI.
  *

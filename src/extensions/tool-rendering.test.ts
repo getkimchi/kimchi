@@ -348,6 +348,44 @@ describe("user image previews", () => {
 		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(false)
 	})
 
+	it("keeps a mounted tool image in the first frame through fullscreen stop and start", () => {
+		vi.stubEnv("TERM_PROGRAM", "iTerm.app")
+		vi.stubEnv("TERM_PROGRAM_VERSION", "3.7.7")
+		vi.stubEnv("TERM", "xterm-256color")
+		vi.stubEnv("PI_IMAGE_PROTOCOL", undefined)
+		vi.stubEnv("TMUX", undefined)
+		setCapabilities({ images: "iterm2", trueColor: true, hyperlinks: false })
+		const altScreen = new TuiAltScreen(
+			{ columns: 80, rows: 40, write: () => {}, hideCursor: () => {}, showCursor: () => {} } as never,
+			false,
+		)
+		Reflect.get(altScreen, "beforeTerminalStart").call(altScreen)
+		const component = new ToolExecutionComponent("bash", "tool-image", {}, {}, undefined, altScreen, "/tmp")
+		component.updateResult({ content: [{ type: "image", data: png, mimeType: "image/png" }], isError: false })
+		const content = new Container()
+		content.addChild(component)
+		content.addChild(new Text("BELOW"))
+		altScreen.setLayoutRoot(content)
+		altScreen.renderNow()
+		const mountedImage = Reflect.get(component, "imageComponents")[0] as object | undefined
+		const belowRow = altScreen.getScreenLines().findIndex((line) => line.includes("BELOW"))
+		expect(mountedImage).toBeDefined()
+		expect(belowRow).toBeGreaterThanOrEqual(0)
+
+		Reflect.get(altScreen, "beforeTerminalStop").call(altScreen, { preserveScreen: true })
+		Reflect.get(altScreen, "afterTerminalStop").call(altScreen, { preserveScreen: true })
+		expect(getCapabilities().images).toBe("iterm2")
+		Reflect.get(altScreen, "beforeTerminalStart").call(altScreen)
+		altScreen.renderNow()
+		const firstFrame = altScreen.getScreenLines()
+
+		expect(Reflect.get(component, "imageComponents")[0]).toBe(mountedImage)
+		expect(firstFrame.some((line) => line.includes("\x1b_G"))).toBe(true)
+		expect(firstFrame.findIndex((line) => line.includes("BELOW"))).toBe(belowRow)
+		Reflect.get(altScreen, "beforeTerminalStop").call(altScreen, { preserveScreen: true })
+		Reflect.get(altScreen, "afterTerminalStop").call(altScreen, { preserveScreen: true })
+	})
+
 	it("cycles a sent preview from normal to expanded and back on image clicks", () => {
 		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
 		const component = new UserMessageComponent("[Image #1] inspect this")
@@ -490,6 +528,7 @@ describe("user image previews", () => {
 		const bright = "<accent>╭"
 		expect(firstLines.join("\n")).not.toContain(bright)
 		expect(secondLines.join("\n")).not.toContain(bright)
+		const imageRow = firstLines.findIndex((line) => line.includes("╭"))
 		const spacerRows = Array.from({ length: Math.max(0, 30 - firstLines.length) }, () => "")
 		const content = new Container()
 		content.addChild(first)
@@ -498,8 +537,13 @@ describe("user image previews", () => {
 		const transcript = new ScrollView(content, { follow: "none", primary: true })
 		altScreen.setLayoutRoot(transcript)
 		altScreen.renderNow()
-		const mouse = (x: number, y: number, _button = 0) =>
-			Reflect.get(altScreen, "handleViewportInput").call(altScreen, `\x1b[<35;${x + 1};${y + 1}M`)
+		const mouse = (x: number, y: number, button = 0, release = false) => {
+			const sgrButton = button === 32 ? 35 : button
+			Reflect.get(altScreen, "handleViewportInput").call(
+				altScreen,
+				`\x1b[<${sgrButton};${x + 1};${y + 1}${release ? "m" : "M"}`,
+			)
+		}
 		const pointerWrites = () => write.mock.calls.map(([value]) => value).filter((value) => value.includes("]22;"))
 
 		mouse(
@@ -510,6 +554,18 @@ describe("user image previews", () => {
 		expect(first.render(80).join("\n")).toContain(bright)
 		expect(second.render(80).join("\n")).not.toContain(bright)
 		expect(pointerWrites()).toEqual(["\x1b]22;pointer\x07"])
+
+		mouse(1, imageRow)
+		expect(first.render(80).join("\n")).toContain(bright)
+		mouse(1, imageRow, 0, true)
+		expect(first.render(80).join("\n")).toContain(bright)
+		expect(first.render(80).find((line) => line.includes("\x1b_G"))).toContain("c=74")
+		mouse(1, imageRow)
+		expect(first.render(80).join("\n")).toContain(bright)
+		mouse(1, imageRow, 0, true)
+		expect(first.render(80).join("\n")).toContain(bright)
+		expect(pointerWrites()).toEqual(["\x1b]22;pointer\x07"])
+
 		mouse(
 			2,
 			firstLines.findIndex((line) => line.includes("╭")),

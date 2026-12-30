@@ -17,97 +17,13 @@ next rebaser must avoid. Keep patch headers to the three durable fields.
 
 ## pi-tui 1.6.0 (mid-version, refactor) — retain only shared-line Kitty support
 
-The crop-safe iTerm2 fullscreen lifecycle and non-capturing overlay input behavior moved out of the patch into `src/extensions/user-image-preview-harness.ts`. The clipboard-image extension installs that harness before interactive-mode initialization, whether or not side chat is enabled. It checks every required `TuiAltScreen` member before wrapping it, preserves upstream's saved-capability restoration, and restores the real overlay stack after each synchronous input gate. Regular mode, ACP, `hasOverlay()`, capturing overlays, and overlay release/motion dispatch retain upstream behavior.
+The crop-safe iTerm2 fullscreen lifecycle and non-capturing overlay input behavior moved out of the patch into `src/extensions/user-image-preview-harness.ts`. The clipboard-image extension installs that harness before interactive-mode initialization, whether or not side chat is enabled. It checks every required `TuiAltScreen` member and falls back to upstream when the per-instance state is absent. Kitty is selected before upstream invalidates mounted tool components, preserving their first frame and converted data; upstream's stop path restores the saved capabilities. Numeric 3.7.7+ versions, including beta suffixes, opt in only for `TERM_PROGRAM=iterm.app`; older, unknown, or leaked-version contexts keep images disabled. Regular mode, ACP, explicit protocol overrides, capturing overlays, and overlay release/motion dispatch retain upstream behavior. The adapter restores the real overlay stack after each synchronous input gate, leaving scrollbar targeting, screen selection, and drag auto-scroll available beside non-capturing previews.
 
-The `compositeTuiLine` preservation hunk deliberately stays in pi-tui. Wrapping only `compositeLineAt` would cover overlay rendering but miss direct calls from layout, `HStack`, and the jump-to-latest label. Behavior coverage composites a chat image and side panel through a real `HStack`; existing jump-label cases remain in `src/extensions/user-image-preview-row.test.ts`.
+The `compositeTuiLine` preservation hunk deliberately stays in pi-tui. Complete Kitty transmissions—including continuation chunks—use one zero-column OSC placeholder during text slicing and are restored in one pass. Native iTerm2 base rows pass through unchanged. Wrapping only `compositeLineAt` would cover overlay rendering but miss direct calls from layout, `HStack`, and the jump-to-latest label. Behavior coverage composites a chat image and side panel through a real `HStack`; existing jump-label cases remain in `src/extensions/user-image-preview-row.test.ts`.
 
 The remaining image helpers now share one complete-transmission walker for per-image rows, columns, and metadata. One cropping function handles top and current-source bottom crops with optional horizontal clipping, and the unused first-image placement wrapper and per-line replacement property are gone. The compositor checks each remaining transmission instead of the union of all remaining images: covering only the middle of three images now preserves both neighbours and every overlay cell. Overlay clipping reuses the walker's geometry rather than parsing rows and columns again.
 
-Regression coverage retains the lifecycle, input, crop, cache, direct-layout, and jump-label behavior suites, plus the middle-image case. Remove the remaining image hunks when upstream handles every logical image on a shared line and preserves complete transmissions in direct layout and overlay composition. Remove the adapters when upstream provides equivalent extension seams or native lifecycle/input behavior.
-
----
-
-## pi-tui 1.6.0 (mid-version, additive) — scrollbar and selection for non-capturing overlays
-
-Any visible overlay previously caused `TuiAltScreen` to disable scrollbar interaction and scroll-view selection. With the draft preview shown, that made chat text copy screen-contiguous with the overlay border and prevented ordinary scrolling.
-
-`hasVisibleCapturingOverlay()` now evaluates overlay visibility, then ignores overlays declared `nonCapturing: true` for both scrollbar targeting and scroll-view choice. Focus-taking overlays keep the existing gate. The preview's own mouse region keeps priority through existing overlay hit-testing, so clicking it does not become a scrollbar click.
-
-Regression coverage in `src/extensions/draft-image-preview.test.ts` drives a real `TuiAltScreen` with an overflowing `ScrollView` and real SGR mouse input: multi-line drag selection beside a non-capturing overlay copies only chat content; a focus-taking overlay retains screen-anchored behavior; a scrollbar press beside the preview works while hidden-auto scrollbar geometry is revealed. Remove when upstream treats non-capturing overlays as transparent to input without changing capturing-overlay behavior.
-
----
-
-## pi-tui 1.6.0 (mid-version, additive) — image-aware overlays beside base images
-
-`compositeTuiLine` originally returned immediately for every line holding an image, so a draft-preview overlay lost that row even when its rectangle did not intersect the sent image. Text slicing also discarded image payloads on both base and overlay lines.
-
-The compositor now checks the image's horizontal extent before deciding whether the base line must pass through unchanged. For non-intersecting lines, text composition retains the normal overlay behavior. Complete Kitty transmissions—including every continuation chunk—are represented by one zero-column OSC placeholder during slicing and restored in one regex pass over the composed output. Work is skipped when neither line holds an image.
-
-Before compositing, overlay hit-testing walks each complete Kitty transmission and drops only the transmissions whose own columns and rows intersect the overlay. Columns accumulate over disjoint text slices rather than rescanning the payload prefix for every image, keeping the walk linear in payload size. Same-line neighbours and the overlay therefore render together, including on a shared line's first row, and the original transmissions return when the overlay closes.
-
-Native iTerm2 base rows pass through unchanged: fullscreen never uses that protocol here. Crop-safe iTerm2 releases select Kitty, and older or unidentified versions suppress previews. Native iTerm2 reserves physical cursor columns, so ordinary overlay text slicing would place the overlay incorrectly; the lambda explicitly documents that boundary instead of drawing at the wrong column.
-
-Tests cover physical cursor columns on both protocols, full payload integrity beside overlays, one placeholder per transmission regardless of payload size, and native iTerm2 pass-through. `src/extensions/user-image-preview-row.test.ts` adds whole and chunked three-image rows where covering only the right image preserves its two neighbours and restores all three after overlay disposal. A real `Image.render` probe at 2 MB measured single-digit milliseconds after the optimization. `src/extensions/draft-image-preview.test.ts` owns the compositing and input regressions, including drag auto-scroll beside a non-capturing overlay. Remove this hunk when upstream preserves each image transmission during overlay clipping and non-intersecting compositing with equivalent row/column checks and linear preservation behavior.
-
----
-
-## pi-tui 1.6.0 (mid-version, additive) — fullscreen Kitty images in iTerm2 3.7.7+
-
-iTerm2 supports Kitty images, and its 3.7.7 release included commit
-[gnachman/iTerm2@5f1786330](https://github.com/gnachman/iTerm2/commit/5f1786330)
-for issue 13146, which corrected the source band used by vertically cropped
-placements. While fullscreen starts, `TuiAltScreen.beforeTerminalStart` selects
-Kitty for numeric versions at or above 3.7.7, including suffixes such as beta
-versions. Numeric comparison keeps 3.7.11 and 3.10.0 above the threshold.
-
-The version is trusted only when `TERM_PROGRAM` is `iterm.app`; a leaked
-`ITERM_SESSION_ID` under another program does not lend it that version. Older
-or missing versions keep fullscreen images disabled as upstream does. `imageProtocol`
-holds the protocol actually used, and stop restores the saved legacy capability.
-`detectCapabilities` and regular mode are back to upstream; explicit Kitty and
-none overrides still work.
-
-The table-driven lifecycle regression in `src/extensions/user-image-preview-row.test.ts`
-covers old, threshold, multi-digit, beta, missing, leaked-session, tmux, and
-explicit-override inputs, and verifies restoration after stop. Remove this hunk
-when upstream's fullscreen lifecycle selects Kitty for crop-safe versions with
-equivalent trust, fallback, override, and restoration behavior.
-
----
-
-## pi-tui 1.6.0 (mid-version, additive) — multiple Kitty images on one line
-
-The image helpers read only the first Kitty command on a line. With side-by-side
-images, clipping therefore cropped only the first image, height and redraw checks
-used only its rows, and alternate-screen upload caching reused only its upload.
-The other images could cover subsequent UI rows and were retransmitted on every
-scroll frame.
-
-`terminal-image.js` now walks every complete Kitty transmission, grouping chunked
-payloads with their first command. Cropping uses each image's own row count and
-pixel height, drops fully hidden images while preserving interleaved text, and
-uses the tallest image for metadata/extent accounting. The alternate renderer
-tracks each image independently for `a=p` reuse and eviction, and replaces each
-chunk group atomically. Regular rendering was deliberately left unchanged and
-its earlier main-screen patch was dropped.
-
-Bottom cropping limits an existing placement relative to its current `y`, `h`,
-and `r`, so an already top-cropped image can also stop above the jump-to-latest
-label without recomputing from the full source. The compositor crops only
-Kitty commands inside the primary scroll view's clip; images outside that clip
-remain untouched. A fully hidden image is never registered as uploaded.
-
-Zero- and one-image output retains the old byte-level behavior, and the iTerm2
-branch is untouched. Upstream 1.12.0 and `main` still had the first-command
-lookups on 2026-12-28. Searches found no matching issue or PR; #12548 addressed
-separate Konsole ID and regular-mode scrollback bugs.
-
-Regression coverage: `src/extensions/user-image-preview-row.test.ts`, including
-top/bottom crops, mixed heights and full dropout, independent chunked-upload
-reuse and eviction, label overlap/first-row/both-ends/out-of-clip cases, and
-exact single-image/iTerm2 cases. Side-chat tests cover the compositor wrapper.
-Remove these hunks when upstream handles every logical image on a shared line
-with equivalent clipping, visibility, cache, and renderer accounting.
+`dist/terminal-image.d.ts` declares the same transmission, placement, and five-argument crop exports as the implementation. Regression coverage retains the lifecycle, mounted-tool restart, input, crop, cache, direct-layout, and jump-label behavior suites, plus the middle-image case. Remove the remaining image hunks when upstream handles every logical image on a shared line and preserves complete transmissions in direct layout and overlay composition. Remove the adapters when upstream provides equivalent extension seams or native lifecycle/input behavior.
 
 ---
 

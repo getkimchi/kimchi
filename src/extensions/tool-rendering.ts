@@ -862,15 +862,12 @@ export function patchUserMessageRender(): void {
 	}
 	proto.handleMouse = function patchedUserImagePreviewMouse(event: TuiMouseEvent) {
 		const state = userImagePreviewComponentState(this)
-		if (event.type === "move") {
-			const region = imagePreviewRegionAt(state.regions, event.x, event.y)
-			if (region) {
-				userImagePreviewTargetReached = true
-				setUserImagePreviewHover(this, region.id)
-			}
-		} else if (event.type === "click" && event.button === "left") {
-			const region = imagePreviewRegionAt(state.regions, event.x, event.y)
-			if (region) return cycleUserImagePreview(this, region.id)
+		const region = imagePreviewRegionAt(state.regions, event.x, event.y)
+		if (region) userImagePreviewTargetReached = true
+		if (event.type === "move" && region) {
+			setUserImagePreviewHover(this, region.id)
+		} else if (event.type === "click" && event.button === "left" && region) {
+			return cycleUserImagePreview(this, region.id)
 		}
 		return originalHandleMouse.call(this, event)
 	}

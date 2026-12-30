@@ -261,6 +261,55 @@ index 7e995a3ab8c67ddf9f9b54527e1a9361585929ab..48ee8990206827b15d3ad92852bfd403
              emptyLines.push(line);
          }
          const result = [...emptyLines, ...contentLines, ...emptyLines];
+diff --git a/dist/terminal-image.d.ts b/dist/terminal-image.d.ts
+index 5f611e35c5077c07a4aea0e48e429d707a9b8ede..bb3312ab88ada2283444890f4cdf3be6d2da7273 100644
+--- a/dist/terminal-image.d.ts
++++ b/dist/terminal-image.d.ts
+@@ -91,24 +91,38 @@ export interface KittyImageMetadata extends ImageCellSize {
+     widthPx: number;
+     heightPx: number;
+ }
++export interface KittyImageTransmission {
++    start: number;
++    end: number;
++    controls: string;
++    metadata?: KittyImageMetadata & {
++        transmissionGeneration: number;
++    };
++    startCol: number;
++    endCol: number;
++    rows?: number;
++}
+ export interface KittyImagePlacement {
+     imageId: number;
+     transmissionGeneration: number;
+     transmissionBytes: number;
+     estimatedDecodedBytes: number;
+-    rows: number;
+     sequence: string;
+-    replacementLine: string;
++    start: number;
++    end: number;
+ }
+ export declare function registerKittyImageMetadata(metadata: KittyImageMetadata): void;
+ /** Return the row height of the tallest Kitty image registered so far. */
+ export declare function getMaxKittyImageRows(): number;
+ export declare function getKittyImageMetadata(line: string): KittyImageMetadata | undefined;
+-/** Read the number of rows covered by an image placement without scanning its payload. */
++/** Walk complete Kitty transmissions, treating continuation chunks as part of their first command. */
++export declare function getKittyImageTransmissions(line: string): KittyImageTransmission[];
++/** Read the tallest row count covered by the image placements on a line. */
+ export declare function getKittyImagePlacementRows(line: string): number | undefined;
+-/** Build a placement-only command for an image line emitted by {@link renderImage}. */
+-export declare function getKittyImagePlacement(line: string): KittyImagePlacement | undefined;
+-export declare function cropKittyImageLine(line: string, hiddenRows: number, visibleRows: number): string;
++/** Build placement-only commands and their byte ranges for every image on a line. */
++export declare function getKittyImagePlacements(line: string): KittyImagePlacement[];
++/** Crop every Kitty image, optionally limiting the bottom crop to a column range. */
++export declare function cropKittyImageLine(line: string, hiddenRows: number, visibleRows: number, startCol?: number, endCol?: number): string;
+ export declare function calculateImageCellSize(imageDimensions: ImageDimensions, maxWidthCells: number, maxHeightCells?: number, cellDimensions?: CellDimensions, optimizeAspectRatio?: boolean): ImageCellSize;
+ export declare function calculateImageRows(imageDimensions: ImageDimensions, targetWidthCells: number, cellDimensions?: CellDimensions): number;
+ export declare function getPngDimensions(base64Data: string): ImageDimensions | null;
 diff --git a/dist/terminal-image.js b/dist/terminal-image.js
 index ecac64ba6666f8c28943ff8e5bdd6870460bc77b..f7cd1b6ee07a3422c234319f8a93f47826bb2952 100644
 --- a/dist/terminal-image.js

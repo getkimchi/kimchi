@@ -3,7 +3,10 @@
  *
  * The prototype wrappers are installed independently of side chat and leave
  * regular-mode rendering and ACP untouched. Installation degrades to upstream
- * behavior when the pinned pi-tui methods are missing.
+ * behavior when the pinned pi-tui members are missing.
+ *
+ * Tracking: no upstream issue exists for these renderer extension seams.
+ * Removal: bind to upstream lifecycle and non-capturing-overlay hooks when available.
  */
 
 import { getCapabilities, setCapabilities, type TerminalCapabilities, TuiAltScreen } from "@earendil-works/pi-tui"
@@ -14,10 +17,10 @@ interface OverlayEntry {
 }
 
 interface AltScreenInternals {
-	imageProtocol: TerminalCapabilities["images"]
-	overlayStack: OverlayEntry[]
+	savedCapabilities?: TerminalCapabilities
+	overlayStack?: OverlayEntry[]
 	beforeTerminalStart(): void
-	hasOverlay(): boolean
+	invalidate(): void
 	getScrollbarTargetAt(x: number, y: number, includeHiddenAuto?: boolean): unknown
 	handleSelectionMouseEvent(event: RawMouseEvent): void
 }
@@ -25,7 +28,7 @@ interface AltScreenInternals {
 const altProto = TuiAltScreen.prototype as unknown as AltScreenInternals
 const PATCHED_ALT_SCREEN_METHODS = [
 	"beforeTerminalStart",
-	"hasOverlay",
+	"invalidate",
 	"getScrollbarTargetAt",
 	"handleSelectionMouseEvent",
 ] as const
@@ -54,7 +57,7 @@ function supportsCropSafeIterm2(capabilities: TerminalCapabilities): boolean {
  */
 function withCapturingOverlays<T>(screen: AltScreenInternals, run: () => T): T {
 	const overlayStack = screen.overlayStack
-	if (!overlayStack.some((entry) => entry.options?.nonCapturing === true)) return run()
+	if (!overlayStack?.some((entry) => entry.options?.nonCapturing === true)) return run()
 	screen.overlayStack = overlayStack.filter((entry) => entry.options?.nonCapturing !== true)
 	try {
 		return run()
@@ -75,12 +78,15 @@ export function installUserImagePreviewHarnessPatch(): boolean {
 	const originalBeforeTerminalStart = altProto.beforeTerminalStart
 	altProto.beforeTerminalStart = function patchedBeforeTerminalStart(this: AltScreenInternals) {
 		const capabilities = getCapabilities()
-		originalBeforeTerminalStart.call(this)
-		if (!supportsCropSafeIterm2(capabilities)) return
-		// Upstream already saved the regular-mode capabilities and invalidated
-		// the renderer. Its stop path therefore restores them unchanged.
-		this.imageProtocol = "kitty"
+		if (!supportsCropSafeIterm2(capabilities) || !("savedCapabilities" in this)) {
+			return originalBeforeTerminalStart.call(this)
+		}
+		// Select the active protocol before upstream invalidates mounted tool
+		// components, preserving their images and converted data on restart.
 		setCapabilities({ ...capabilities, images: "kitty" })
+		originalBeforeTerminalStart.call(this)
+		this.savedCapabilities = capabilities
+		this.invalidate()
 	}
 
 	const originalGetScrollbarTargetAt = altProto.getScrollbarTargetAt
