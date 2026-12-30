@@ -1,4 +1,5 @@
 import type { ImageContent } from "@earendil-works/pi-ai"
+import type { Theme } from "@earendil-works/pi-coding-agent"
 import {
 	getCapabilities,
 	getCellDimensions,
@@ -7,6 +8,7 @@ import {
 	type ImageDimensions,
 } from "@earendil-works/pi-tui"
 import { getImageLineExtent } from "@earendil-works/pi-tui/dist/terminal-image.js"
+import { themeBgRgb } from "../utils/theme-rgb.js"
 import { calculateUserImagePreviewSize } from "./user-image-preview-size.js"
 
 const KITTY_IMAGE_PREFIX = "\x1b_G"
@@ -27,6 +29,16 @@ export interface ImagePreviewHitRegion {
 	endX: number
 	startY: number
 	endY: number
+}
+
+/** Accent hover; muted frames on light message backgrounds, dim elsewhere. */
+export function userImagePreviewFrameColor(theme: Theme | undefined, text: string, hovered = false): string {
+	if (!theme) return text
+	if (hovered) return theme.fg("accent", text)
+	const background = themeBgRgb(theme, "userMessageBg")
+	const isLight =
+		background !== null && (0.2126 * background.r + 0.7152 * background.g + 0.0722 * background.b) / 255 > 0.5
+	return theme.fg(isLight ? "borderMuted" : "dim", text)
 }
 
 export function imagePreviewRegionAt(

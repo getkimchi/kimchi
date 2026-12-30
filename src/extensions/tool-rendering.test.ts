@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import {
 	AssistantMessageComponent,
 	initTheme,
@@ -8,6 +9,7 @@ import {
 	ToolExecutionComponent,
 	UserMessageComponent,
 } from "@earendil-works/pi-coding-agent"
+
 import {
 	Container,
 	getCapabilities,
@@ -22,6 +24,10 @@ import {
 	visibleWidth,
 } from "@earendil-works/pi-tui"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import {
+	loadThemeFromPath,
+	setRegisteredThemes,
+} from "../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js"
 import { liveTheme } from "../components/live-theme.js"
 import { registerMcpCallLabelLookup } from "../shared/mcp-call-lookup.js"
 import { __resetImageRegistryForTest, addImage } from "../utils/image-registry.js"
@@ -283,6 +289,7 @@ describe("user image previews", () => {
 	})
 
 	afterEach(async () => {
+		setRegisteredThemes([])
 		await harness.emit("session_shutdown", {}, context)
 		setCapabilities(capabilities)
 		rmSync(cacheDir, { recursive: true, force: true })
@@ -419,6 +426,40 @@ describe("user image previews", () => {
 		expect(counts.map(({ placements }) => placements)).toEqual([0, 1, 2, 2])
 	})
 
+	it("recolours sent previews after a theme switch without resending image data", () => {
+		const themesDir = fileURLToPath(new URL("../../themes/", import.meta.url))
+		setRegisteredThemes(["dark", "light"].map((name) => loadThemeFromPath(`${themesDir}${name}.json`, "truecolor")))
+		initTheme("dark")
+		const darkTheme = liveTheme()
+		if (!darkTheme) throw new Error("dark preview theme missing")
+		vi.spyOn(darkTheme, "fg").mockImplementation((role, text) => `<${role}>${text}</${role}>`)
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		const component = new UserMessageComponent("[Image #1] inspect this")
+		const altScreen = new TuiAltScreen({ columns: 80, rows: 40, write: () => {} } as never, false)
+		const draw = () => {
+			const lines = component.render(80)
+			const prepared = Reflect.get(altScreen, "prepareKittyScreen").call(altScreen, lines).lines as string[]
+			return {
+				lines,
+				transmissions: prepared.join("\n").match(/a=T/g)?.length ?? 0,
+				placements: prepared.join("\n").match(/a=p/g)?.length ?? 0,
+			}
+		}
+
+		const dark = draw()
+		expect(dark.lines.join("\n")).toContain("<dim>╭")
+		expect(dark).toMatchObject({ transmissions: 1, placements: 0 })
+
+		initTheme("light")
+		const lightTheme = liveTheme()
+		if (!lightTheme) throw new Error("light preview theme missing")
+		vi.spyOn(lightTheme, "fg").mockImplementation((role, text) => `<${role}>${text}</${role}>`)
+		const light = draw()
+		expect(light.lines.join("\n")).toContain("<borderMuted>╭")
+		expect(light.lines.join("\n")).not.toContain("<dim>╭")
+		expect(light).toMatchObject({ transmissions: 0, placements: 1 })
+	})
+
 	it("emits pointer and theme only on hover changes and clears on leave, scroll, and fullscreen stop", async () => {
 		expect(installSideChatHarnessPatch()).toBe(true)
 		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
@@ -446,7 +487,7 @@ describe("user image previews", () => {
 		vi.spyOn(theme, "fg").mockImplementation((role, text) => `<${role}>${text}</${role}>`)
 		const firstLines = first.render(80)
 		const secondLines = second.render(80)
-		const bright = "<userMessageText>╭"
+		const bright = "<accent>╭"
 		expect(firstLines.join("\n")).not.toContain(bright)
 		expect(secondLines.join("\n")).not.toContain(bright)
 		const spacerRows = Array.from({ length: Math.max(0, 30 - firstLines.length) }, () => "")

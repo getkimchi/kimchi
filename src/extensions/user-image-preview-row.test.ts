@@ -1,3 +1,5 @@
+import { readdirSync } from "node:fs"
+import { fileURLToPath } from "node:url"
 import type { ImageContent } from "@earendil-works/pi-ai"
 import {
 	detectCapabilities,
@@ -17,11 +19,14 @@ import {
 	setCellDimensions,
 	stripImageSequences,
 } from "@earendil-works/pi-tui/dist/terminal-image.js"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { loadThemeFromPath } from "../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js"
+import { themeBgRgb } from "../utils/theme-rgb.js"
 import {
 	createUserImagePreviewGalleryRenderer,
 	type UserImagePreviewEntry,
 	type UserImagePreviewVisibility,
+	userImagePreviewFrameColor,
 } from "./user-image-preview-row.js"
 
 const PNG = "iVBORw0KGgoAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC"
@@ -107,6 +112,43 @@ function renderJumpToLatest(
 	const composite = Reflect.get(altScreen, "compositeScrollToEndIndicator")
 	return { altScreen, layout, scrollView, screen, result: composite.call(altScreen, screen, layout, width) }
 }
+
+describe("user image preview frame colors", () => {
+	const themesDir = fileURLToPath(new URL("../../themes/", import.meta.url))
+	const lightThemes = new Set(["github-light.json", "kimchi-light.json", "light.json", "solarized-light.json"])
+	const shippedThemes = readdirSync(themesDir)
+		.filter((file) => file.endsWith(".json"))
+		.flatMap((file) => {
+			const theme = loadThemeFromPath(`${themesDir}${file}`, "truecolor")
+			return themeBgRgb(theme, "userMessageBg")
+				? [{ file, theme, normalRole: lightThemes.has(file) ? "borderMuted" : "dim" }]
+				: []
+		})
+
+	it.each(shippedThemes)("uses $normalRole for $file", ({ theme, normalRole }) => {
+		vi.spyOn(theme, "fg").mockImplementation((role, text) => `<${role}>${text}</${role}>`)
+		expect(userImagePreviewFrameColor(theme, "frame")).toBe(`<${normalRole}>frame</${normalRole}>`)
+	})
+
+	it("uses borderMuted for a light user message background in 256-color mode", () => {
+		const theme = loadThemeFromPath(`${themesDir}light.json`, "256color")
+		vi.spyOn(theme, "fg").mockImplementation((role, text) => `<${role}>${text}</${role}>`)
+		expect(userImagePreviewFrameColor(theme, "frame")).toBe("<borderMuted>frame</borderMuted>")
+	})
+
+	it("uses accent for a hovered sent-image frame", () => {
+		const theme = loadThemeFromPath(`${themesDir}dark.json`, "truecolor")
+		vi.spyOn(theme, "fg").mockImplementation((role, text) => `<${role}>${text}</${role}>`)
+		expect(userImagePreviewFrameColor(theme, "frame", true)).toBe("<accent>frame</accent>")
+	})
+
+	it("falls back to dim when the user message background cannot be read", () => {
+		const theme = loadThemeFromPath(`${themesDir}light.json`, "truecolor")
+		vi.spyOn(theme, "getBgAnsi").mockReturnValue("")
+		vi.spyOn(theme, "fg").mockImplementation((role, text) => `<${role}>${text}</${role}>`)
+		expect(userImagePreviewFrameColor(theme, "frame")).toBe("<dim>frame</dim>")
+	})
+})
 
 describe("user image preview layout", () => {
 	let capabilities: TerminalCapabilities

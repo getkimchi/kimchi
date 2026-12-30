@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url"
+import { initTheme } from "@earendil-works/pi-coding-agent"
 import {
 	type Component,
 	compositeTuiLine,
@@ -10,12 +12,19 @@ import {
 	TuiAltScreen,
 } from "@earendil-works/pi-tui"
 import { stripImageSequences } from "@earendil-works/pi-tui/dist/terminal-image.js"
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createChatViewport } from "../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/chat-viewport.js"
+import {
+	loadThemeFromPath,
+	setRegisteredThemes,
+} from "../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js"
 import { makeBackspaceKeybindings, makeEditor } from "../components/__mocks__/editor.js"
+import { liveTheme } from "../components/live-theme.js"
 import { createSideChatHost, frameBox, frameOf } from "./__mocks__/side-chat-host.js"
 import { createDraftImagePreviewOverlay, draftImagePreviewIdAtCursor } from "./draft-image-preview.js"
 import type { FrameBox, LayoutRect } from "./side-chat/harness.js"
+import { userImagePreviewFrameColor } from "./user-image-preview-row.js"
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC"
 const color = (text: string) => text
@@ -23,11 +32,15 @@ const color = (text: string) => text
 let capabilities: TerminalCapabilities
 
 beforeEach(() => {
+	initTheme("default")
 	capabilities = { ...getCapabilities() }
 	setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false })
 })
 
-afterEach(() => setCapabilities(capabilities))
+afterEach(() => {
+	setRegisteredThemes([])
+	setCapabilities(capabilities)
+})
 
 function physicalCursorCells(line: string): number {
 	const imageCells = [...line.matchAll(/width=(\d+)/g)].reduce((total, match) => total + Number(match[1]), 0)
@@ -73,6 +86,59 @@ describe("draft image preview cursor selection", () => {
 })
 
 describe("draft image preview overlay", () => {
+	it("recolours the visible frame after a theme switch without resending image data", () => {
+		const themesDir = fileURLToPath(new URL("../../themes/", import.meta.url))
+		setRegisteredThemes(["dark", "light"].map((name) => loadThemeFromPath(`${themesDir}${name}.json`, "truecolor")))
+		initTheme("dark")
+		const darkTheme = liveTheme()
+		if (!darkTheme) throw new Error("dark preview theme missing")
+		vi.spyOn(darkTheme, "fg").mockImplementation((role, text) => `<${role}>${text}</${role}>`)
+		const editor = editorWithMarkers("[Image #1]")
+		const altScreen = new TuiAltScreen({ columns: 80, rows: 24, write: () => {}, hideCursor: () => {} } as never, false)
+		const { host } = createSideChatHost()
+		const container = { render: () => [], invalidate: () => {} }
+		Object.assign(host, {
+			ui: altScreen,
+			mainEditor: () => editor,
+			mainEditorContainer: () => container,
+			frame: () => frameOf(80, 24, [frameBox(container, { x: 0, y: 18, width: 80, height: 6 })]),
+		})
+		const preview = createDraftImagePreviewOverlay({
+			host: () => host,
+			editor: () => editor,
+			editorContainer: () => container,
+			images: () => [{ id: 1, source: () => ({ type: "image", mimeType: "image/png", data: PNG }) }],
+			terminalSettings: () => ({ showImages: true }),
+			sessionId: "draft-theme-switch",
+			color: (text) => userImagePreviewFrameColor(liveTheme(), text),
+		})
+		const base = Array.from({ length: 24 }, () => "chat text")
+		const draw = () => {
+			const lines = Reflect.get(altScreen, "compositeOverlays").call(altScreen, base, 80, 24) as string[]
+			const prepared = Reflect.get(altScreen, "prepareKittyScreen").call(altScreen, lines).lines as string[]
+			return {
+				output: lines.join("\n"),
+				transmissions: prepared.join("\n").match(/a=T/g)?.length ?? 0,
+				placements: prepared.join("\n").match(/a=p/g)?.length ?? 0,
+			}
+		}
+
+		preview.sync()
+		const dark = draw()
+		expect(dark.output).toContain("<dim>╭")
+		expect(dark).toMatchObject({ transmissions: 1, placements: 0 })
+
+		initTheme("light")
+		const lightTheme = liveTheme()
+		if (!lightTheme) throw new Error("light preview theme missing")
+		vi.spyOn(lightTheme, "fg").mockImplementation((role, text) => `<${role}>${text}</${role}>`)
+		const light = draw()
+		expect(light.output).toContain("<borderMuted>╭")
+		expect(light.output).not.toContain("<dim>╭")
+		expect(light).toMatchObject({ transmissions: 0, placements: 1 })
+		preview.dispose()
+	})
+
 	it("floats without moving chat or focus and follows cursor, modal and disposal changes", () => {
 		const editor = editorWithMarkers("")
 		const altScreen = new TuiAltScreen({ columns: 80, rows: 24, write: () => {}, hideCursor: () => {} } as never, false)

@@ -33,6 +33,7 @@ import {
 	setPasteImageHandler,
 	setPendingImageIndicator,
 } from "./ui.js"
+import { userImagePreviewFrameColor } from "./user-image-preview-row.js"
 import { readUserImagePreviewDisplaySettings } from "./user-image-preview-settings.js"
 import {
 	clearRetained as clearRetainedSubmission,
@@ -395,7 +396,7 @@ function updateDraftPreviewMount(): void {
 		images: () => inlineDraftImages().map((entry) => ({ id: entry.inlineId, source: () => entry.image })),
 		terminalSettings: () => readUserImagePreviewDisplaySettings(currentPi ?? undefined),
 		sessionId,
-		color: (text) => liveTheme()?.fg("dim", text) ?? text,
+		color: (text) => userImagePreviewFrameColor(liveTheme(), text),
 	})
 	draftPreviewOverlay.sync()
 }
