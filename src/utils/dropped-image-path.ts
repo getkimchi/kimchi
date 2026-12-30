@@ -79,7 +79,7 @@ function tokenizeDroppedPaths(text: string): string[] | null {
  * resolving relative drops against the long-running process cwd would be
  * wrong whenever the harness process outlives its session (e.g. ACP).
  */
-export function droppedImagePathCandidate(pastedText: string, cwd: string): DroppedImageMatch[] | null {
+export function matchDroppedImages(pastedText: string, cwd: string): DroppedImageMatch[] | null {
 	const trimmed = pastedText.trim()
 	if (!trimmed || /[\r\n\u2028\u2029]/.test(trimmed)) return null
 	const candidates = tokenizeDroppedPaths(trimmed)

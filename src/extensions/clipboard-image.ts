@@ -8,7 +8,7 @@ import type {
 } from "@earendil-works/pi-coding-agent"
 import { getNativeClipboard } from "../utils/clipboard-native-harness.js"
 import { readClipboardImage } from "../utils/clipboard-read.js"
-import { droppedImagePathCandidate } from "../utils/dropped-image-path.js"
+import { matchDroppedImages } from "../utils/dropped-image-path.js"
 import { buildImageMarker, parseImageMarkers, stripImageMarkers } from "../utils/image-marker.js"
 import {
 	addImage,
@@ -259,7 +259,7 @@ setPasteImageHandler(() => {
  * drops never resolve against the long-lived process cwd.
  */
 setImageDropHandler((pastedText, cwd) => {
-	const matches = droppedImagePathCandidate(pastedText, cwd)
+	const matches = matchDroppedImages(pastedText, cwd)
 	if (!matches) return false
 	const markers = matches.map((match) => {
 		const base64 = Buffer.from(match.image.bytes).toString("base64")

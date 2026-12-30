@@ -547,6 +547,15 @@ describe("clipboard-image extension", () => {
 			return { pi, ctx }
 		}
 
+		function dropTwoImages(): [string, string] {
+			const p1 = join(tmpDir, "a.png")
+			const p2 = join(tmpDir, "b.png")
+			writeFileSync(p1, PNG_BYTES)
+			writeFileSync(p2, PNG_BYTES)
+			expect(drop(`${p1} ${p2}`)).toBe(true)
+			return [p1, p2]
+		}
+
 		it("registers its drop handler at module scope", () => {
 			expect(dropHandler).toBeTypeOf("function")
 		})
@@ -576,11 +585,7 @@ describe("clipboard-image extension", () => {
 
 		it("detaches only the removed marker from a multi-image drop and undo re-arms it", async () => {
 			const { pi, ctx } = startVisionSession()
-			const p1 = join(tmpDir, "a.png")
-			const p2 = join(tmpDir, "b.png")
-			writeFileSync(p1, PNG_BYTES)
-			writeFileSync(p2, PNG_BYTES)
-			expect(drop(`${p1} ${p2}`)).toBe(true)
+			const [p1, p2] = dropTwoImages()
 
 			markersEdited(new Set([2]))
 			expect(mockSetPendingImageIndicator.mock.calls.at(-1)?.[0]).toMatch(/^📎 1 image /)
@@ -600,11 +605,7 @@ describe("clipboard-image extension", () => {
 
 		it("submits only the surviving marker after one image is removed from a multi-image drop", async () => {
 			const { pi, ctx } = startVisionSession()
-			const p1 = join(tmpDir, "a.png")
-			const p2 = join(tmpDir, "b.png")
-			writeFileSync(p1, PNG_BYTES)
-			writeFileSync(p2, PNG_BYTES)
-			expect(drop(`${p1} ${p2}`)).toBe(true)
+			const [, p2] = dropTwoImages()
 			markersEdited(new Set([2]))
 
 			const result = (await callInput(pi, ctx, {
@@ -619,12 +620,12 @@ describe("clipboard-image extension", () => {
 			expect(mockAddImage).toHaveBeenCalledWith(2, expect.anything())
 		})
 
-		it("rejects non-image and multi-token drops without touching the editor", () => {
+		it("rejects drops containing a non-image or missing file without touching the editor", () => {
 			startVisionSession()
 			const p = join(tmpDir, "notes.txt")
 			writeFileSync(p, "hello")
 			expect(drop(p)).toBe(false)
-			expect(drop("/tmp/a.png /tmp/b.png")).toBe(false)
+			expect(drop(`${join(tmpDir, "missing-a.png")} ${join(tmpDir, "missing-b.png")}`)).toBe(false)
 			expect(drop(`${p} ${join(tmpDir, "missing.png")}`)).toBe(false)
 			expect(mockInsertTextAtPromptCursor).not.toHaveBeenCalled()
 		})
