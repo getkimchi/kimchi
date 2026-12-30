@@ -3,6 +3,7 @@ import type { Component, OverlayHandle, OverlayOptions } from "@earendil-works/p
 import { getCapabilities, visibleWidth } from "@earendil-works/pi-tui"
 import { trailingImageMarker } from "../utils/image-marker.js"
 import { type LayoutRect, rectOf, type SideChatHost } from "./side-chat/harness.js"
+import { reportUserImagePreviewError } from "./user-image-preview-error.js"
 import { createUserImagePreviewGalleryRenderer } from "./user-image-preview-row.js"
 import type { UserImagePreviewDisplaySettings } from "./user-image-preview-settings.js"
 
@@ -76,47 +77,53 @@ export function createDraftImagePreviewOverlay(options: DraftImagePreviewOverlay
 	}
 
 	function updateLayout(): LayoutRect | undefined {
-		const host = options.host()
-		const settings = options.terminalSettings()
-		if (
-			!host ||
-			!host.isUserImagePreviewFullscreen() ||
-			!settings.showImages ||
-			!getCapabilities().images ||
-			host.modalDialog()
-		) {
+		try {
+			const host = options.host()
+			const settings = options.terminalSettings()
+			if (
+				!host ||
+				!host.isUserImagePreviewFullscreen() ||
+				!settings.showImages ||
+				!getCapabilities().images ||
+				host.modalDialog()
+			) {
+				return undefined
+			}
+			const editor = options.editor()
+			const cursorImageId = draftImagePreviewIdAtCursor(editor)
+			const image = options.images().find((entry) => entry.id === cursorImageId)
+			const frame = host.frame()
+			const editorContainer = options.editorContainer()
+			if (!image || !frame || !editorContainer) return undefined
+			const rect = rectOf(frame, editorContainer)
+			if (!rect) return undefined
+			const rendered = gallery.render(
+				[{ ...image, visibility: "small" }],
+				{
+					terminalColumns: host.ui.terminal.columns,
+					terminalRows: host.ui.terminal.rows,
+					availableWidth: rect.width,
+					color: options.color,
+					borderColor: (text) => options.color(text),
+				},
+				options.sessionId,
+			)
+			if (rendered.lines.length === 0) return undefined
+			const width = visibleWidth(rendered.lines[0])
+			const row = rect.y - rendered.lines.length
+			const col = rect.x + rect.width - width
+			if (row < 0 || col < rect.x || width > rect.width) return undefined
+			lines = rendered.lines
+			overlayOptions.width = width
+			overlayOptions.row = row
+			overlayOptions.col = col
+			settleEditorLayout(host, { ...rect })
+			return rect
+		} catch (error) {
+			lines = []
+			reportUserImagePreviewError(error)
 			return undefined
 		}
-		const editor = options.editor()
-		const cursorImageId = draftImagePreviewIdAtCursor(editor)
-		const image = options.images().find((entry) => entry.id === cursorImageId)
-		const frame = host.frame()
-		const editorContainer = options.editorContainer()
-		if (!image || !frame || !editorContainer) return undefined
-		const rect = rectOf(frame, editorContainer)
-		if (!rect) return undefined
-		const rendered = gallery.render(
-			[{ ...image, visibility: "small" }],
-			{
-				terminalColumns: host.ui.terminal.columns,
-				terminalRows: host.ui.terminal.rows,
-				availableWidth: rect.width,
-				color: options.color,
-				borderColor: (text) => options.color(text),
-			},
-			options.sessionId,
-		)
-		if (rendered.lines.length === 0) return undefined
-		const width = visibleWidth(rendered.lines[0])
-		const row = rect.y - rendered.lines.length
-		const col = rect.x + rect.width - width
-		if (row < 0 || col < rect.x || width > rect.width) return undefined
-		lines = rendered.lines
-		overlayOptions.width = width
-		overlayOptions.row = row
-		overlayOptions.col = col
-		settleEditorLayout(host, { ...rect })
-		return rect
 	}
 
 	return {

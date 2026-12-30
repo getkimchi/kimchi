@@ -144,6 +144,53 @@ describe("draft image preview overlay", () => {
 		preview.dispose()
 	})
 
+	it("keeps the prompt usable after a draft drawing failure and recovers later", () => {
+		const editor = editorWithMarkers("[Image #1]")
+		const altScreen = new TuiAltScreen({ columns: 80, rows: 24, write: () => {}, hideCursor: () => {} } as never, false)
+		const { host } = createSideChatHost()
+		const container = { render: () => [], invalidate: () => {} }
+		Object.assign(host, {
+			ui: altScreen,
+			mainEditor: () => editor,
+			mainEditorContainer: () => container,
+			frame: () => frameOf(80, 24, [frameBox(container, { x: 0, y: 18, width: 80, height: 6 })]),
+		})
+		const preview = createDraftImagePreviewOverlay({
+			host: () => host,
+			editor: () => editor,
+			editorContainer: () => container,
+			images: () => [{ id: 1, source: () => ({ type: "image", mimeType: "image/png", data: PNG }) }],
+			terminalSettings: () => ({ showImages: true }),
+			sessionId: "draft-drawing-failure",
+			color,
+		})
+		const base = Array.from({ length: 24 }, (_, row) => `chat [Image #1] row ${row}`)
+		const draw = () => Reflect.get(altScreen, "compositeOverlays").call(altScreen, base, 80, 24) as string[]
+		const report = vi.spyOn(console, "warn").mockImplementation(() => {})
+		const failure = vi.spyOn(Image.prototype, "render").mockImplementation(() => {
+			throw new Error("preview drawing failed")
+		})
+		const requestRender = vi.spyOn(altScreen, "requestRender")
+		try {
+			expect(() => preview.sync()).not.toThrow()
+			expect(draw()).toEqual(base)
+			requestRender.mockClear()
+			expect(() => preview.sync()).not.toThrow()
+			expect(draw()).toEqual(base)
+			expect(requestRender).not.toHaveBeenCalled()
+			expect(report).toHaveBeenCalledTimes(1)
+
+			failure.mockRestore()
+			preview.sync()
+			expect(draw().join("\n")).toContain("╭")
+		} finally {
+			failure.mockRestore()
+			report.mockRestore()
+			requestRender.mockRestore()
+			preview.dispose()
+		}
+	})
+
 	it("floats without moving chat or focus and follows cursor, modal and disposal changes", () => {
 		const editor = editorWithMarkers("")
 		const altScreen = new TuiAltScreen({ columns: 80, rows: 24, write: () => {}, hideCursor: () => {} } as never, false)

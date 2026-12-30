@@ -13,6 +13,7 @@ import {
 import {
 	Container,
 	getCapabilities,
+	Image,
 	ProcessTerminal,
 	ScrollView,
 	setCapabilities,
@@ -609,6 +610,31 @@ describe("user image previews", () => {
 		mouse(1, 32 + secondLines.findIndex((line) => line.includes("╭")), 32)
 		await harness.emit("session_shutdown", {}, context)
 		expect(pointerWrites().at(-1)).toBe("\x1b]22;default\x07")
+	})
+
+	it("falls back to the unclickable message after a preview drawing failure and recovers later", () => {
+		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
+		mockPreviewAltScreenActive.value = false
+		const expected = new UserMessageComponent("[Image #1] inspect this").render(80)
+		mockPreviewAltScreenActive.value = true
+		const component = new UserMessageComponent("[Image #1] inspect this")
+		const report = vi.spyOn(console, "warn").mockImplementation(() => {})
+		const failure = vi.spyOn(Image.prototype, "render").mockImplementation(() => {
+			throw new Error("preview drawing failed")
+		})
+		try {
+			expect(component.render(80)).toEqual(expected)
+			expect(component.render(80)).toEqual(expected)
+			expect(stripSgr(component.render(80).join("\n"))).toContain("[Image #1] inspect this")
+			expect(clickAt(component, 4, 0)).not.toMatchObject({ handled: true })
+			expect(report).toHaveBeenCalledTimes(1)
+
+			failure.mockRestore()
+			expect(component.render(81).some((line) => line.includes("\x1b_G"))).toBe(true)
+		} finally {
+			failure.mockRestore()
+			report.mockRestore()
+		}
 	})
 
 	it("rebuilds cached sent images for width and protocol changes and invalidation", () => {

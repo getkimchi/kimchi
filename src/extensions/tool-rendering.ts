@@ -71,6 +71,7 @@ import {
 	vaultForSession,
 } from "./pii-redaction/vault.js"
 import { addMouseObserver, getSideChatHost } from "./side-chat/harness.js"
+import { reportUserImagePreviewError } from "./user-image-preview-error.js"
 import {
 	createUserImagePreviewGalleryRenderer,
 	type ImagePreviewHitRegion,
@@ -843,7 +844,14 @@ export function patchUserMessageRender(): void {
 			const styled = hasBg ? theme.bg("userMessageBg", composed + " ".repeat(pad)) : composed
 			lines[i] = markers + styled
 		}
-		appendUserImagePreviews(component, width, lines, imageState, prefixW)
+		const previewLineCount = lines.length
+		try {
+			appendUserImagePreviews(component, width, lines, imageState, prefixW)
+		} catch (error) {
+			lines.length = previewLineCount
+			userImagePreviewComponentState(component).regions = []
+			reportUserImagePreviewError(error)
+		}
 		component[MESSAGE_RENDER_CACHE] = {
 			width,
 			style: renderStyleGeneration,

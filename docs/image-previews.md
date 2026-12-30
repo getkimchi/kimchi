@@ -14,6 +14,8 @@ Pointing at a sent image highlights only its frame in the theme's accent colour 
 
 Non-capturing draft overlays keep chat scrollbar presses, scroll-view selection, and drag auto-scroll working. Pointers that land on the overlay are still routed by overlay hit-testing instead of activating the chat scrollbar.
 
+If drawing a preview fails, Kimchi logs the first failure and leaves the message or prompt usable without preview UI; a later render tries again.
+
 Previews require Kitty graphics support and an active alternate screen. Fullscreen on iTerm2 requires **3.7.7 or newer**: that release fixed the source band used by vertically cropped Kitty placements, so supported versions render Kitty instead of native iTerm2 images; older or unidentified versions keep plain markers. Previews are not written into the ordinary terminal transcript when the alternate screen exits (for example, on Ctrl+Z or while using an external editor), and return after resuming.
 
 Kimchi's preview harness adapts the crop-safe iTerm2 fullscreen lifecycle and makes non-capturing overlays transparent to chat selection and scrollbar targeting. It installs independently of side chat and checks the pinned renderer methods before wrapping them.
