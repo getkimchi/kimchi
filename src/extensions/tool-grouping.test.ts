@@ -2677,4 +2677,40 @@ describe("fold render patches", () => {
 			await restore()
 		}
 	})
+
+	it("draws and clicks the folded gallery of an assistant-owned row", async () => {
+		const { component, restore } = readImageEnvironment()
+		try {
+			settings.mode = "tools"
+			setQuietWorkOverrideForTest(true)
+			await startIdleSession()
+			const owner = message([th("plan"), call("read-image")])
+			chat(message([x("intro")]), owner, component)
+
+			// The assistant's render draws the row and, under it, the read gallery.
+			const lines = owner.render(100)
+			const out = lines.join("\n")
+			expect(out).toContain("read 1 file")
+			expect(out).not.toContain("Image loaded")
+			const frame = lines.findIndex((line) => line.includes("╭"))
+			const smallWidth = imageWidth(out)
+			expect(frame).toBeGreaterThanOrEqual(0)
+			expect(smallWidth).toBeGreaterThan(0)
+
+			// A click on the frame enlarges the image; the row stays folded.
+			expect(owner.handleMouse(mouseEvent("click", 1, frame, lines.length))).toEqual({ handled: true })
+			const enlarged = owner.render(100).join("\n")
+			expect(imageWidth(enlarged)).toBeGreaterThan(smallWidth)
+			expect(enlarged).not.toContain("Image loaded")
+			expect(enlarged).toContain("read 1 file")
+
+			// A second click shrinks it again.
+			const enlargedLines = owner.render(100)
+			const enlargedFrame = enlargedLines.findIndex((line) => line.includes("╭"))
+			expect(owner.handleMouse(mouseEvent("click", 1, enlargedFrame, enlargedLines.length))).toEqual({ handled: true })
+			expect(imageWidth(owner.render(100).join("\n"))).toBe(smallWidth)
+		} finally {
+			await restore()
+		}
+	})
 })
