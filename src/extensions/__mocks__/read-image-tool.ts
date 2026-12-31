@@ -33,13 +33,13 @@ export function createReadImageComponent(
 	return component
 }
 
-/** The 800×500 PNG the read-preview tests use. */
+/** An aspect-ratio fixture small enough not to need asynchronous thumbnail preparation. */
 function readImagePng(): string {
 	const data = Buffer.from(
 		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
 		"base64",
 	)
-	data.writeUInt32BE(800, 16)
-	data.writeUInt32BE(500, 20)
+	data.writeUInt32BE(400, 16)
+	data.writeUInt32BE(250, 20)
 	return data.toString("base64")
 }

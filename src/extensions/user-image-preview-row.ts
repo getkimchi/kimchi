@@ -10,6 +10,7 @@ import {
 import { getImageLineExtent } from "@earendil-works/pi-tui/dist/terminal-image.js"
 import { themeBgRgb } from "../utils/theme-rgb.js"
 import { calculateUserImagePreviewSize } from "./user-image-preview-size.js"
+import { createPreviewThumbnail, queuePreviewThumbnail } from "./user-image-preview-thumbnail.js"
 
 const KITTY_IMAGE_PREFIX = "\x1b_G"
 const ITERM2_IMAGE_PREFIX = "\x1b]1337;File="
@@ -20,6 +21,7 @@ const SMALL_IMAGE_MAX_ROWS = 8
 const SMALL_MIN_INNER_COLUMNS = 24
 const EXPANDED_VERTICAL_CHROME_ROWS = 12
 const MAX_GALLERY_IMAGES = 3
+const THUMBNAIL_PIXEL_SCALE = 2
 
 export type UserImagePreviewVisibility = "small" | "expanded"
 
@@ -62,6 +64,7 @@ export interface UserImagePreviewGalleryOptions {
 	hoveredId?: number
 	color: (text: string) => string
 	borderColor: (text: string, hovered: boolean) => string
+	onImageReady?: () => void
 }
 
 interface UserImagePreviewGallery {
@@ -84,10 +87,11 @@ interface CachedPreviewEntry {
 	source: ImageContent
 	dimensions: ImageDimensions
 	images: Map<string, Image>
+	thumbnails: Map<string, "pending" | ImageContent | null>
 }
 
 type UserImagePreviewImageCache = Map<number, CachedPreviewEntry>
-type RenderedEntry = { entry: UserImagePreviewEntry; lines: readonly string[]; cellWidth: number }
+type RenderedEntry = { entry: UserImagePreviewEntry; lines: readonly string[]; cellWidth: number; pending?: boolean }
 
 /** Component-owned image instances, retained only for the current layout. */
 export function createUserImagePreviewGalleryRenderer(): UserImagePreviewGalleryRenderer {
@@ -159,25 +163,54 @@ function renderEntry(
 			widthPx: 800,
 			heightPx: 600,
 		}
-	const size = calculateUserImagePreviewSize(dimensions, getCellDimensions(), maxInnerColumns, maxImageRows)
+	const cell = getCellDimensions()
+	const size = calculateUserImagePreviewSize(dimensions, cell, maxInnerColumns, maxImageRows)
 	const sizeKey = `${size.columns}:${size.rows}`
-	const sizes = imageCache.get(entry.id)?.images ?? new Map<string, Image>()
-	let image = sizes.get(sizeKey)
-	if (!image) {
-		image = new Image(
-			source.data,
-			source.mimeType,
+	const cached = imageCache.get(entry.id) ?? {
+		source,
+		dimensions,
+		images: new Map<string, Image>(),
+		thumbnails: new Map<string, "pending" | ImageContent | null>(),
+	}
+	const maxWidth = size.columns * cell.widthPx * THUMBNAIL_PIXEL_SCALE
+	const maxHeight = size.rows * cell.heightPx * THUMBNAIL_PIXEL_SCALE
+	const wantsThumbnail =
+		getCapabilities().images === "kitty" &&
+		entry.visibility === "small" &&
+		(dimensions.widthPx > maxWidth || dimensions.heightPx > maxHeight)
+	for (const [key, state] of cached.thumbnails) {
+		if (state === "pending" && (!wantsThumbnail || key !== sizeKey)) cached.thumbnails.delete(key)
+	}
+
+	let image = cached.images.get(sizeKey)
+	let pending = false
+	let body: readonly string[]
+	if (!image && wantsThumbnail && !cached.thumbnails.has(sizeKey)) {
+		queueThumbnail(imageCache, entry.id, sizeKey, cached, maxWidth, maxHeight, options.onImageReady)
+	}
+	const thumbnail = wantsThumbnail ? cached.thumbnails.get(sizeKey) : null
+	const thumbnailSource = thumbnail && thumbnail !== "pending" ? thumbnail : undefined
+	if (!image && thumbnail === "pending") {
+		pending = true
+		body = Array.from({ length: size.rows }, () => "")
+	} else {
+		const previewSource = thumbnailSource ?? source
+		image ??= new Image(
+			previewSource.data,
+			previewSource.mimeType,
 			{ fallbackColor: options.color },
 			{ maxWidthCells: size.columns, maxHeightCells: size.rows },
+			thumbnailSource ? dimensions : undefined,
 		)
+		body = image.render(size.columns + 2)
+		if (!body.some((line) => line.includes(KITTY_IMAGE_PREFIX) || line.includes(ITERM2_IMAGE_PREFIX))) {
+			cached.images.delete(sizeKey)
+			return undefined
+		}
+		cached.images.set(sizeKey, image)
+		if (thumbnailSource) cached.thumbnails.delete(sizeKey)
 	}
-	const body = image.render(size.columns + 2)
-	if (!body.some((line) => line.includes(KITTY_IMAGE_PREFIX) || line.includes(ITERM2_IMAGE_PREFIX))) {
-		sizes.delete(sizeKey)
-		return undefined
-	}
-	sizes.set(sizeKey, image)
-	imageCache.set(entry.id, { source, dimensions, images: sizes })
+	imageCache.set(entry.id, cached)
 
 	// Use the rendered extent so the frame always hugs the scaled image. Native
 	// iTerm2 rows declare physical columns; Kitty payloads occupy no text columns.
@@ -188,7 +221,7 @@ function renderEntry(
 			return extent ? extent.endCol - extent.startCol : 1
 		}),
 	)
-	const innerWidth = Math.min(size.columns, scaledWidth)
+	const innerWidth = pending ? size.columns : Math.min(size.columns, scaledWidth)
 	const border = (text: string) => options.borderColor(text, entry.id === options.hoveredId)
 	const top = border(`╭${"─".repeat(innerWidth)}╮`)
 	const bottom = border(`╰${"─".repeat(innerWidth)}╯`)
@@ -202,7 +235,32 @@ function renderEntry(
 		}
 		return `${border("│")}${pixels}${" ".repeat(padding)}${border("│")}`
 	})
-	return { entry, lines: [top, ...content, bottom], cellWidth: innerWidth + 2 }
+	return { entry, lines: [top, ...content, bottom], cellWidth: innerWidth + 2, pending }
+}
+
+function queueThumbnail(
+	imageCache: UserImagePreviewImageCache,
+	entryId: number,
+	sizeKey: string,
+	cached: CachedPreviewEntry,
+	maxWidth: number,
+	maxHeight: number,
+	onImageReady: (() => void) | undefined,
+): void {
+	cached.thumbnails.set(sizeKey, "pending")
+	imageCache.set(entryId, cached)
+	queuePreviewThumbnail(async () => {
+		if (imageCache.get(entryId) !== cached || cached.thumbnails.get(sizeKey) !== "pending") return
+		let thumbnail: ImageContent | undefined
+		try {
+			thumbnail = await createPreviewThumbnail(cached.source, maxWidth, maxHeight)
+		} catch {
+			// The original remains a valid preview.
+		}
+		if (imageCache.get(entryId) !== cached || cached.thumbnails.get(sizeKey) !== "pending") return
+		cached.thumbnails.set(sizeKey, thumbnail ?? null)
+		onImageReady?.()
+	})
 }
 
 /** Render a single preview or a horizontal gallery and its image click regions. */
@@ -248,5 +306,5 @@ function renderGallery(
 	})
 	const remainder = entries.length - shown.length
 	if (remainder > 0) rowLines.push(options.color(`+${remainder} image${remainder === 1 ? "" : "s"}`))
-	return { lines: rowLines, regions, complete: rendered.every((item) => item !== undefined) }
+	return { lines: rowLines, regions, complete: rendered.every((item) => item !== undefined && !item.pending) }
 }

@@ -22,6 +22,16 @@ import {
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { loadThemeFromPath } from "../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js"
 import { themeBgRgb } from "../utils/theme-rgb.js"
+
+const thumbnailMock = vi.hoisted(() => ({
+	jobs: [] as Array<() => void | Promise<void>>,
+	create: vi.fn(),
+}))
+vi.mock("./user-image-preview-thumbnail.js", () => ({
+	createPreviewThumbnail: thumbnailMock.create,
+	queuePreviewThumbnail: (job: () => void | Promise<void>) => thumbnailMock.jobs.push(job),
+}))
+
 import { installUserImagePreviewHarnessPatch } from "./user-image-preview-harness.js"
 import {
 	createUserImagePreviewGalleryRenderer,
@@ -47,9 +57,21 @@ function sourceWithSize(widthPx: number, heightPx: number): ImageContent {
 function entry(
 	id: number,
 	visibility: UserImagePreviewVisibility,
-	source = sourceWithSize(800, 500),
+	source = sourceWithSize(480, 300),
 ): UserImagePreviewEntry {
 	return { id, source: () => source, visibility }
+}
+
+beforeEach(() => {
+	thumbnailMock.jobs.length = 0
+	thumbnailMock.create.mockReset()
+	thumbnailMock.create.mockResolvedValue(sourceWithSize(52, 32))
+})
+
+async function finishNextThumbnail(): Promise<void> {
+	const job = thumbnailMock.jobs.shift()
+	if (!job) throw new Error("thumbnail job missing")
+	await job()
 }
 
 function entries(count: number, visibility: UserImagePreviewVisibility): UserImagePreviewEntry[] {
@@ -57,7 +79,7 @@ function entries(count: number, visibility: UserImagePreviewVisibility): UserIma
 }
 
 function chunkedEntry(id: number): UserImagePreviewEntry {
-	const data = Buffer.concat([Buffer.from(sourceWithSize(800, 500).data, "base64"), Buffer.alloc(9000, id)])
+	const data = Buffer.concat([Buffer.from(sourceWithSize(480, 300).data, "base64"), Buffer.alloc(9000, id)])
 	return entry(id, "small", { type: "image", mimeType: "image/png", data: data.toString("base64") })
 }
 
@@ -259,18 +281,91 @@ describe("user image preview layout", () => {
 		expect(reads).toBe(2)
 	})
 
-	it("bounds each image region to its own frame instead of blank space under a shorter neighbour", () => {
-		const rendered = gallery([entry(1, "small", sourceWithSize(800, 40)), entry(2, "small", sourceWithSize(300, 1600))])
+	it("draws a final-sized empty frame, then sends the small thumbnail and the enlarged original", async () => {
+		const renderer = createUserImagePreviewGalleryRenderer()
+		const onImageReady = vi.fn()
+		const original = sourceWithSize(800, 500)
+		const thumbnail = sourceWithSize(52, 32)
+		thumbnailMock.create.mockResolvedValue(thumbnail)
+		const pending = gallery([entry(1, "small", original)], { onImageReady }, renderer)
+
+		expect(pending.complete).toBe(false)
+		expect(pending.lines.join("\n")).not.toContain("\x1b_G")
+		expect(thumbnailMock.create).not.toHaveBeenCalled()
+		await finishNextThumbnail()
+		const small = gallery([entry(1, "small", original)], { onImageReady }, renderer)
+		expect(onImageReady).toHaveBeenCalledOnce()
+		expect(thumbnailMock.create).toHaveBeenCalledWith(original, 520, 320)
+		expect(small.lines).toHaveLength(pending.lines.length)
+		expect(small.lines[0]).toBe(pending.lines[0])
+		expect(small.lines.join("\n")).toContain(thumbnail.data)
+		expect(small.lines.join("\n")).not.toContain(original.data)
+
+		const expanded = gallery([entry(1, "expanded", original)], { onImageReady }, renderer)
+		expect(expanded.lines.join("\n")).toContain(original.data)
+		expect(expanded.lines.join("\n")).not.toContain(thumbnail.data)
+	})
+
+	it("uses the height bound for a very tall picture", async () => {
+		const original = sourceWithSize(20, 1600)
+		const pending = gallery([entry(1, "small", original)])
+		expect(pending.complete).toBe(false)
+		await finishNextThumbnail()
+		expect(thumbnailMock.create).toHaveBeenCalledWith(original, expect.any(Number), 320)
+	})
+
+	it("falls back to the original when shrinking fails", async () => {
+		const original = sourceWithSize(800, 500)
+		const renderer = createUserImagePreviewGalleryRenderer()
+		thumbnailMock.create.mockRejectedValue(new Error("cannot shrink"))
+		gallery([entry(1, "small", original)], {}, renderer)
+		await finishNextThumbnail()
+
+		const fallback = gallery([entry(1, "small", original)], {}, renderer)
+		expect(fallback.complete).toBe(true)
+		expect(fallback.lines.join("\n")).toContain(original.data)
+	})
+
+	it("bounds each image region to its own frame instead of blank space under a shorter neighbour", async () => {
+		const renderer = createUserImagePreviewGalleryRenderer()
+		const images = [entry(1, "small", sourceWithSize(480, 30)), entry(2, "small", sourceWithSize(20, 1600))]
+		gallery(images, {}, renderer)
+		await finishNextThumbnail()
+		const rendered = gallery(images, {}, renderer)
 		expect(rendered.regions[0]?.endY).toBeLessThan(rendered.regions[1]?.endY ?? 0)
 		expect(rendered.regions[1]?.endY).toBe(10)
 	})
 
-	it("omits unconvertible images without regressing to metadata frames", () => {
+	it("skips work for an old size and prepares only the resized layout", async () => {
+		const renderer = createUserImagePreviewGalleryRenderer()
+		const original = sourceWithSize(800, 500)
+		const images = [entry(1, "small", original)]
+		gallery(images, {}, renderer)
+		const oldJob = thumbnailMock.jobs.shift()
+		if (!oldJob) throw new Error("old-size thumbnail job missing")
+		gallery(images, { terminalColumns: 80, availableWidth: 80 }, renderer)
+
+		await oldJob()
+		expect(thumbnailMock.create).not.toHaveBeenCalled()
+		await finishNextThumbnail()
+		expect(thumbnailMock.create).toHaveBeenCalledOnce()
+		expect(thumbnailMock.create.mock.calls[0]?.[1]).toBeLessThan(520)
+		const resized = gallery(images, { terminalColumns: 80, availableWidth: 80 }, renderer)
+		expect(resized.complete).toBe(true)
+		expect(resized.lines.join("\n")).toContain(sourceWithSize(52, 32).data)
+	})
+
+	it("omits unconvertible images without regressing to metadata frames", async () => {
 		setImageTranscoder(undefined)
-		const rendered = gallery([
+		const renderer = createUserImagePreviewGalleryRenderer()
+		const images = [
 			entry(1, "small"),
 			entry(2, "small", { type: "image", mimeType: "image/jpeg", data: "/9j/4AAQSkZJRg==" }),
-		])
+		]
+		thumbnailMock.create.mockResolvedValue(undefined)
+		gallery(images, {}, renderer)
+		await finishNextThumbnail()
+		const rendered = gallery(images, {}, renderer)
 		expect(rendered.lines[0]?.match(/╭/g)).toHaveLength(1)
 		expect(rendered.regions.map((region) => region.id)).toEqual([1])
 	})

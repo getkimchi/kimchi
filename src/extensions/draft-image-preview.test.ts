@@ -27,6 +27,12 @@ import type { FrameBox, LayoutRect } from "./side-chat/harness.js"
 import { installUserImagePreviewHarnessPatch } from "./user-image-preview-harness.js"
 import { userImagePreviewFrameColor } from "./user-image-preview-row.js"
 
+const thumbnailMock = vi.hoisted(() => ({ jobs: [] as Array<() => void | Promise<void>>, create: vi.fn() }))
+vi.mock("./user-image-preview-thumbnail.js", () => ({
+	createPreviewThumbnail: thumbnailMock.create,
+	queuePreviewThumbnail: (job: () => void | Promise<void>) => thumbnailMock.jobs.push(job),
+}))
+
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC"
 const color = (text: string) => text
 
@@ -37,6 +43,9 @@ beforeAll(() => {
 })
 
 beforeEach(() => {
+	thumbnailMock.jobs.length = 0
+	thumbnailMock.create.mockReset()
+	thumbnailMock.create.mockResolvedValue({ type: "image", data: PNG, mimeType: "image/png" })
 	initTheme("default")
 	capabilities = { ...getCapabilities() }
 	setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false })
@@ -56,6 +65,19 @@ function editorWithMarkers(text: string) {
 	const { editor } = makeEditor(makeBackspaceKeybindings())
 	editor.setText(text)
 	return editor
+}
+
+function sizedPng(widthPx: number, heightPx: number): string {
+	const data = Buffer.from(PNG, "base64")
+	data.writeUInt32BE(widthPx, 16)
+	data.writeUInt32BE(heightPx, 20)
+	return data.toString("base64")
+}
+
+async function finishNextThumbnail(): Promise<void> {
+	const job = thumbnailMock.jobs.shift()
+	if (!job) throw new Error("thumbnail job missing")
+	await job()
 }
 
 describe("draft image preview cursor selection", () => {
@@ -91,6 +113,45 @@ describe("draft image preview cursor selection", () => {
 })
 
 describe("draft image preview overlay", () => {
+	it("shows the final-sized empty frame, then draws after the ready signal without more input", async () => {
+		const editor = editorWithMarkers("[Image #1]")
+		const altScreen = new TuiAltScreen({ columns: 80, rows: 24, write: () => {}, hideCursor: () => {} } as never, false)
+		const { host } = createSideChatHost()
+		const container = { render: () => [], invalidate: () => {} }
+		Object.assign(host, {
+			ui: altScreen,
+			mainEditor: () => editor,
+			mainEditorContainer: () => container,
+			frame: () => frameOf(80, 24, [frameBox(container, { x: 0, y: 18, width: 80, height: 6 })]),
+		})
+		const preview = createDraftImagePreviewOverlay({
+			host: () => host,
+			editor: () => editor,
+			editorContainer: () => container,
+			images: () => [{ id: 1, source: () => ({ type: "image", mimeType: "image/png", data: sizedPng(800, 500) }) }],
+			terminalSettings: () => ({ showImages: true }),
+			sessionId: "draft-thumbnail-ready",
+			color,
+		})
+		const base = Array.from({ length: 24 }, () => "chat text")
+		const draw = () =>
+			(Reflect.get(altScreen, "compositeOverlays").call(altScreen, base, 80, 24) as string[]).join("\n")
+
+		preview.sync()
+		const pending = draw()
+		const pendingTop = pending.split("\n").find((line) => line.includes("╭"))
+		expect(pendingTop).toBeDefined()
+		expect(pending).not.toContain("\x1b_G")
+		const requestRender = vi.spyOn(altScreen, "requestRender").mockImplementation(() => {})
+		await finishNextThumbnail()
+
+		expect(requestRender).toHaveBeenCalled()
+		const ready = draw()
+		expect(ready.split("\n").find((line) => line.includes("╭"))).toBe(pendingTop)
+		expect(ready).toContain(PNG)
+		preview.dispose()
+	})
+
 	it("recolours the visible frame after a theme switch without resending image data", () => {
 		const themesDir = fileURLToPath(new URL("../../themes/", import.meta.url))
 		setRegisteredThemes(["dark", "light"].map((name) => loadThemeFromPath(`${themesDir}${name}.json`, "truecolor")))
