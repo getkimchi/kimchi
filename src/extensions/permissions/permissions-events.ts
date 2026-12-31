@@ -242,8 +242,12 @@ export interface PermissionToolDecisionPayload {
 		modeChangeSources: ModeChangeReason[]
 	}
 	/** Present on decisions that follow a successful classification: what the
-	 *  classifier answered. Enums only. An accept with verdict
-	 *  "requires-confirmation" ran because its risk score was low. */
+	 *  classifier answered. Enums only. Carried by the unprompted classifier
+	 *  approvals/blocks (where an accept with verdict "requires-confirmation"
+	 *  ran because its risk score was low) and by the prompt outcomes that a
+	 *  requires-confirmation verdict opened — a user accepting or rejecting a
+	 *  medium/high prompt keeps the facts. Never set on classifier-failure
+	 *  prompts, which carry only classifierFailureCode. */
 	classifier?: {
 		verdict: ClassifierVerdict
 		/** Absent when the classifier returned no valid score. */

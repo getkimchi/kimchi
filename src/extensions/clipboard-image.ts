@@ -6,9 +6,11 @@ import type {
 	SessionShutdownEvent,
 	SessionStartEvent,
 } from "@earendil-works/pi-coding-agent"
+import { liveTheme } from "../components/live-theme.js"
+import { IS_ACP_MODE } from "../modes/acp/state.js"
 import { getNativeClipboard } from "../utils/clipboard-native-harness.js"
 import { readClipboardImage } from "../utils/clipboard-read.js"
-import { droppedImagePathCandidate } from "../utils/dropped-image-path.js"
+import { matchDroppedImages } from "../utils/dropped-image-path.js"
 import { buildImageMarker, parseImageMarkers, stripImageMarkers } from "../utils/image-marker.js"
 import {
 	addImage,
@@ -20,12 +22,21 @@ import {
 } from "../utils/image-registry.js"
 import { extractTypedImagePaths } from "../utils/typed-image-paths.js"
 import {
+	createDraftImagePreviewOverlay,
+	type DraftImagePreviewOverlay,
+	supportsDraftCursorEditor,
+} from "./draft-image-preview.js"
+import { getSideChatHost } from "./side-chat/harness.js"
+import {
 	insertTextAtPromptCursor,
 	setImageDropHandler,
 	setImageMarkersEditedHandler,
 	setPasteImageHandler,
 	setPendingImageIndicator,
 } from "./ui.js"
+import { installUserImagePreviewHarnessPatch } from "./user-image-preview-harness.js"
+import { userImagePreviewFrameColor } from "./user-image-preview-row.js"
+import { readUserImagePreviewDisplaySettings } from "./user-image-preview-settings.js"
 import {
 	clearRetained as clearRetainedSubmission,
 	consumePathSuppression,
@@ -48,6 +59,9 @@ let pendingImages: PendingImage[] = []
 // complete again — e.g. via undo — re-arms the attachment at submit.
 let removedDrops: Map<number, PendingImage> = new Map()
 let currentCtx: ExtensionContext | null = null
+let currentPi: ExtensionAPI | null = null
+let draftPreviewOverlay: DraftImagePreviewOverlay | undefined
+let draftPreviewOverlaySessionId: string | undefined
 // Whether any session_start has fired in this process. The first one must
 // not wipe pending state (drops/pastes can predate it); only replacement
 // sessions reset.
@@ -58,12 +72,6 @@ let sessionSeen = false
 // late insert would drop an `[Image #N]` marker into a cleared editor and
 // silently attach the image to the NEXT message.
 let pasteEpoch = 0
-// Paths restored into the draft by an atomic marker deletion. The typed-path
-// extractor must not re-attach them at the next submit — the user deleted
-// the marker; the restored path text is what they got back, not a new
-// attachment request. One-shot: consumed by the first submit that sees the
-// path; typing the same path again later attaches normally.
-let detachedPathSuppression = new Set<string>()
 
 /**
  * Registry scope for this context's session (ids are per-session). Falls
@@ -86,10 +94,11 @@ export function __resetClipboardImageForTest(): void {
 	sessionSeen = false
 	pendingImages = []
 	removedDrops = new Map()
-	detachedPathSuppression = new Set()
 	imageCounters.clear()
 	inlineIdHighWater = 0
 	currentCtx = null
+	currentPi = null
+	disposeDraftImagePreview()
 	clipboardHasImage = false
 	pasteEpoch = 0
 }
@@ -229,28 +238,25 @@ function renumberCollidingPendingDrops(ctx: ExtensionContext, sessionId: string)
  * into `removedDrops` (the indicator follows the draft); a parked drop whose
  * marker is complete again re-arms into pending — unless a live pending drop
  * already owns that id (a re-typed marker is not an owner transfer).
- * Returns the entries detached by this call.
  */
-function reconcileInlineMarkers(present: Set<number>): PendingImage[] {
-	const detached: PendingImage[] = []
+function reconcileInlineMarkers(present: Set<number>): void {
+	let changed = false
 	for (let i = pendingImages.length - 1; i >= 0; i--) {
 		const p = pendingImages[i]
 		if (p && p.inlineId !== null && !present.has(p.inlineId)) {
 			pendingImages.splice(i, 1)
 			parkRemovedDrop(p as PendingImage & { inlineId: number })
-			detached.push(p)
+			changed = true
 		}
 	}
-	let rearmed = false
 	for (const [id, entry] of [...removedDrops]) {
 		if (present.has(id) && !pendingImages.some((p) => p.inlineId === id)) {
 			pendingImages.push(entry)
 			removedDrops.delete(id)
-			rearmed = true
+			changed = true
 		}
 	}
-	if (detached.length > 0 || rearmed) updateIndicator()
-	return detached
+	if (changed) updateIndicator()
 }
 
 setPasteImageHandler(() => {
@@ -261,25 +267,27 @@ setPasteImageHandler(() => {
 
 /**
  * File-drop paste: a terminal drag-and-drop arrives as a bracketed paste of
- * the file path. When it is a single readable local image, consume the paste
- * and render `[Image #N]` inline at the drop position instead of the raw
- * path. The number is monotonic for the session (nextInlineId), matching
- * the id the image receives at submit; a deleted marker's id is never reused.
- * The ui layer threads the session cwd in — drops never resolve against the
- * long-lived process cwd.
+ * one or more file paths. When every path is a readable local image, consume
+ * the paste and render one `[Image #N]` marker per image inline at the drop
+ * position instead of the raw paths. Numbers are monotonic for the session
+ * (nextInlineId), matching the ids the images receive at submit; a deleted
+ * marker's id is never reused. The ui layer threads the session cwd in —
+ * drops never resolve against the long-lived process cwd.
  */
 setImageDropHandler((pastedText, cwd) => {
-	const match = droppedImagePathCandidate(pastedText, cwd)
-	if (!match) return false
-	const base64 = Buffer.from(match.image.bytes).toString("base64")
-	const n = nextInlineId()
-	pendingImages.push({
-		image: { type: "image", data: base64, mimeType: match.image.mimeType },
-		inlineId: n,
-		sourcePath: match.resolvedPath,
+	const matches = matchDroppedImages(pastedText, cwd)
+	if (!matches) return false
+	const markers = matches.map((match) => {
+		const base64 = Buffer.from(match.image.bytes).toString("base64")
+		const n = nextInlineId()
+		pendingImages.push({
+			image: { type: "image", data: base64, mimeType: match.image.mimeType },
+			inlineId: n,
+		})
+		return buildImageMarker(n)
 	})
 	updateIndicator()
-	insertTextAtPromptCursor(buildImageMarker(n))
+	insertTextAtPromptCursor(markers.join(" "))
 	return true
 })
 
@@ -287,22 +295,9 @@ setImageDropHandler((pastedText, cwd) => {
  * Marker-set sync: every edit that changes which `[Image #N]` markers are in
  * the draft (backspace, bulk delete, undo, kill-ring yank, plain typing) is
  * reported by the editor and reconciled live — see reconcileInlineMarkers.
- *
- * When the detach came from an atomic marker deletion, restore the drop's
- * original path text at the cursor: a dropped path is consumed into a
- * marker, and deleting the marker must not make that text unrecoverable
- * (undo still restores the marker itself). Bulk deletes (ctrl+u and friends)
- * do NOT restore — the user asked to clear the draft wholesale.
  */
-setImageMarkersEditedHandler((present, cause) => {
-	const detached = reconcileInlineMarkers(present)
-	if (cause !== "atomic-marker-delete") return
-	for (const entry of detached) {
-		if (entry.sourcePath) {
-			detachedPathSuppression.add(entry.sourcePath)
-			insertTextAtPromptCursor(entry.sourcePath)
-		}
-	}
+setImageMarkersEditedHandler((present) => {
+	reconcileInlineMarkers(present)
 })
 
 async function handlePaste(): Promise<void> {
@@ -369,6 +364,48 @@ async function handlePaste(): Promise<void> {
 	// retracted once the model switches): it clears itself on model_select.
 }
 
+function inlineDraftImages(): Array<PendingImage & { inlineId: number }> {
+	return pendingImages.filter((entry): entry is PendingImage & { inlineId: number } => entry.inlineId !== null)
+}
+
+function disposeDraftImagePreview(): void {
+	draftPreviewOverlay?.dispose()
+	draftPreviewOverlay = undefined
+	draftPreviewOverlaySessionId = undefined
+}
+
+function updateDraftPreviewMount(): void {
+	const ctx = currentCtx
+	const images = inlineDraftImages()
+	if (!ctx || images.length === 0) {
+		disposeDraftImagePreview()
+		return
+	}
+	const sessionId = sessionIdOf(ctx)
+	if (draftPreviewOverlay && draftPreviewOverlaySessionId === sessionId) {
+		draftPreviewOverlay.sync()
+		return
+	}
+	disposeDraftImagePreview()
+	const host = getSideChatHost()
+	const editor = host?.mainEditor()
+	if (!host || !editor || !supportsDraftCursorEditor(editor)) return
+	draftPreviewOverlaySessionId = sessionId
+	draftPreviewOverlay = createDraftImagePreviewOverlay({
+		host: getSideChatHost,
+		editor: () => {
+			const current = host.mainEditor()
+			return current && supportsDraftCursorEditor(current) ? current : editor
+		},
+		editorContainer: () => host.mainEditorContainer(),
+		images: () => inlineDraftImages().map((entry) => ({ id: entry.inlineId, source: () => entry.image })),
+		terminalSettings: () => readUserImagePreviewDisplaySettings(currentPi ?? undefined),
+		sessionId,
+		color: (text) => userImagePreviewFrameColor(liveTheme(), text),
+	})
+	draftPreviewOverlay.sync()
+}
+
 function updateIndicator(): void {
 	const count = pendingImages.length
 	if (count > 0) {
@@ -382,9 +419,11 @@ function updateIndicator(): void {
 	} else {
 		setPendingImageIndicator(null)
 	}
+	updateDraftPreviewMount()
 }
 
 export default function clipboardImageExtension(pi: ExtensionAPI): void {
+	if (!IS_ACP_MODE) installUserImagePreviewHarnessPatch()
 	registerVisionGateSideEffects({
 		clearPendingAttachments: () => {
 			// Only the vision gate's "remove" outcome reaches this — the
@@ -419,6 +458,10 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 		// would renumber a concurrently open TUI session's draft markers.
 		if (ctx.mode === "tui") {
 			currentCtx = ctx
+			currentPi = pi
+			// Upstream disposes extension widgets during extension reload but
+			// retains pending drops. Force their remount before the update below.
+			if (event.reason === "reload") disposeDraftImagePreview()
 			// Only a REPLACEMENT session starts clean. The very first
 			// session_start can fire moments AFTER the editor already accepted a
 			// paste/drop (the prompt renders before the session finishes
@@ -433,7 +476,6 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 			if (sessionSeen && event.reason !== "reload" && event.reason !== "resume") {
 				pendingImages = []
 				removedDrops = new Map()
-				detachedPathSuppression = new Set()
 				imageCounters.delete(sessionId)
 				inlineIdHighWater = 0
 				pasteEpoch++
@@ -457,7 +499,6 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 				// wipes (see commit 36e7eb5e).
 				pendingImages = []
 				removedDrops = new Map()
-				detachedPathSuppression = new Set()
 				pasteEpoch++
 				clipboardHasImage = false
 				resetVisionGateState()
@@ -499,7 +540,9 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 		// The gate state and the editor context are TUI-owned: an ACP session
 		// ending must not reset a concurrently open TUI session's vision gate.
 		if (ctx.mode === "tui") {
+			disposeDraftImagePreview()
 			currentCtx = null
+			currentPi = null
 			resetVisionGateState()
 		}
 		// Memory only: free the closed session's registry scope so a
@@ -544,23 +587,7 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 		// Path images are appended after pasted/attached ones so existing
 		// marker numbering is unchanged.
 		const extractPaths = isInteractiveTui || modelSupportsImages(ctx.model)
-		let freshMatches = extractPaths ? extractTypedImagePaths(event.text, ctx.cwd) : []
-		// Filter out atomically-detached paths restored into the draft — but do
-		// NOT consume the suppression yet: only a TERMINAL outcome (accepted or
-		// gate-remove submit) consumes it, mirroring the gate's own
-		// getPathSuppression/consumePathSuppression arming discipline. A
-		// cancelled gate retry must find it still armed.
-		const restoreSuppressed = new Set<string>()
-		if (isInteractiveTui && detachedPathSuppression.size > 0) {
-			freshMatches = freshMatches.filter((m) => {
-				if (!detachedPathSuppression.has(m.resolvedPath)) return true
-				restoreSuppressed.add(m.resolvedPath)
-				return false
-			})
-		}
-		const consumeRestoreSuppression = (): void => {
-			for (const path of restoreSuppressed) detachedPathSuppression.delete(path)
-		}
+		const freshMatches = extractPaths ? extractTypedImagePaths(event.text, ctx.cwd) : []
 		const pathMatches: PathAttachment[] = (
 			suppressedPaths ? freshMatches.filter((m) => !suppressedPaths.has(m.resolvedPath)) : freshMatches
 		).map((match) => ({
@@ -658,7 +685,6 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 				removedDrops = new Map()
 			}
 			if (suppressedPaths) consumePathSuppression(event.text, gateGeneration)
-			consumeRestoreSuppression()
 			return
 		}
 
@@ -667,7 +693,6 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 			if (outcome.kind === "handled") return { action: "handled" as const }
 			if (outcome.kind === "remove") {
 				if (suppressedPaths) consumePathSuppression(event.text, gateGeneration)
-				consumeRestoreSuppression()
 				// Original trimmed text, no images, no registry or counter mutation.
 				// Inline `[Image #N]` markers for the removed PENDING images are
 				// stripped — they reference attachments that are gone. Markers
@@ -681,7 +706,6 @@ export default function clipboardImageExtension(pi: ExtensionAPI): void {
 			// proceed: checked switch succeeded — submit on the new model below.
 		}
 		if (suppressedPaths) consumePathSuppression(event.text, gateGeneration)
-		consumeRestoreSuppression()
 
 		// Accepted submission: commit markers/registry/counter from the merged
 		// record, transferring retained attachments into the transform exactly

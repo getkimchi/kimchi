@@ -46,6 +46,16 @@
    "budget_note": "Enter to message-entry (blocking pre-request work)"
   }
  },
+ "skills": {
+  "instr": {
+   "limit": 12864934640,
+   "budget_note": "whole one-prompt session work with 160 user skills, startup included"
+  },
+  "prompt_instr": {
+   "limit": 3371145209,
+   "budget_note": "first-prompt work with 160 user skills; catches superlinear skill-registry construction"
+  }
+ },
  "resume": {
   "load_instr": {
    "limit": 8172811319,

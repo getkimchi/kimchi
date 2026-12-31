@@ -51,17 +51,26 @@ export default function skillsManagerExtension(pi: ExtensionAPI, options?: Skill
 	// it the wrong tier label and a duplicate registry entry.
 	let discoveredSkills: readonly Skill[] = []
 	const managedRoots = [skillsDir, ...(bundled ? [bundled] : [])]
-	const discoveredProvider = () =>
+	const listDiscovered = () =>
 		discoveredSkills.length > 0 ? discoveredSkills : skillsFromCommands(pi.getCommands(), managedRoots)
+	// The registry build looks up every skill by name. Filtering first keeps
+	// that linear: skillsFromCommands calls realpath for each command it gets.
+	const discoveredByName = (name: string) =>
+		discoveredSkills.length > 0
+			? discoveredSkills.filter((skill) => skill.name === name)
+			: skillsFromCommands(
+					pi.getCommands().filter((command) => command.name === `skill:${name}`),
+					managedRoots,
+				)
 	pi.on("before_agent_start", (event) => {
 		discoveredSkills = event.systemPromptOptions?.skills ?? []
 	})
 	pi.on("session_shutdown", () => {
 		discoveredSkills = []
 	})
-	manager.setDiscoveredSkillsProvider(discoveredProvider)
+	manager.setDiscoveredSkillsProvider(discoveredByName)
 
-	createSkillAutoLoader(pi, manager, { tracker, listDiscovered: discoveredProvider })
+	createSkillAutoLoader(pi, manager, { tracker, listDiscovered })
 
 	// The auto-load itself is invisible by design (the steer body is far
 	// too large to render); its persisted entry carries the one-line notice

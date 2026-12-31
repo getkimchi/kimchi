@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 const openMock = vi.hoisted(() => vi.fn<(_url: string) => Promise<void>>())
 vi.mock("open", () => ({ default: openMock }))
 
-const { authenticateViaBrowser } = await import("./index.js")
+const { authenticateViaBrowser, BrowserOpenError } = await import("./index.js")
 
 describe("authenticateViaBrowser", () => {
 	beforeEach(() => {
@@ -37,6 +37,53 @@ describe("authenticateViaBrowser", () => {
 
 		const result = await promise
 		expect(result.token).toBe("castai_v1_test_token_123")
+	})
+
+	it("logs the fallback and keeps waiting when the browser cannot be opened", async () => {
+		openMock.mockRejectedValue(new Error("spawn xdg-open ENOENT"))
+		const messages: string[] = []
+		const token = ["callback", "value"].join("-")
+
+		const promise = authenticateViaBrowser({
+			webAppUrl: "https://app.kimchi.dev",
+			onMessage: (message) => messages.push(message),
+		})
+		await vi.waitFor(() => {
+			expect(messages).toContain("Couldn't open your browser automatically. Please visit the URL above manually.")
+		})
+
+		const urlObj = new URL(openMock.mock.calls[0][0])
+		const callbackUrl = decodeURIComponent(urlObj.searchParams.get("callback") || "")
+		const state = urlObj.searchParams.get("state") || ""
+		const callback = new URL(callbackUrl)
+		callback.searchParams.set("token", token)
+		callback.searchParams.set("state", state)
+		const res = await fetch(callback)
+		expect(res.status).toBe(200)
+
+		await expect(promise).resolves.toEqual({ token })
+	})
+
+	it("ends the flow with a BrowserOpenError when asked to fail on a browser that cannot be opened", async () => {
+		openMock.mockRejectedValue(new Error("spawn xdg-open ENOENT"))
+		let browserUrl = ""
+
+		await expect(
+			authenticateViaBrowser({
+				webAppUrl: "https://app.kimchi.dev",
+				onOpenFailure: "fail",
+				onMessage: () => {},
+				onBrowserUrl: (url) => {
+					browserUrl = url
+				},
+			}),
+		).rejects.toBeInstanceOf(BrowserOpenError)
+
+		// The callback server is closed, so the link is dead.
+		const callbackUrl = decodeURIComponent(new URL(browserUrl).searchParams.get("callback") || "")
+		await vi.waitFor(async () => {
+			await expect(fetch(callbackUrl).then((response) => response.text())).rejects.toThrow()
+		})
 	})
 
 	it("aborts the callback wait when the signal fires (e.g. login dialog cancelled)", async () => {

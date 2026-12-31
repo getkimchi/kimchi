@@ -177,7 +177,7 @@ function readonlyGuard(loc: SkillLocation): string | null {
 export class SkillManager {
 	private skillsDir: string
 	private bundledRoots: readonly string[]
-	private discoveredSkillsProvider?: () => readonly Skill[]
+	private discoveredSkillsProvider?: (name: string) => readonly Skill[]
 
 	/**
 	 * @param skillsDir The single writable root this manager owns. Mutations
@@ -198,7 +198,7 @@ export class SkillManager {
 	 * resolution tier in _findSkill so skill_view can load any advertised
 	 * skill, not just harness/bundled ones.
 	 */
-	setDiscoveredSkillsProvider(provider: () => readonly Skill[]): void {
+	setDiscoveredSkillsProvider(provider: (name: string) => readonly Skill[]): void {
 		this.discoveredSkillsProvider = provider
 	}
 
@@ -266,7 +266,7 @@ export class SkillManager {
 			}
 		}
 
-		const discovered = this.discoveredSkillsProvider?.() ?? []
+		const discovered = this.discoveredSkillsProvider?.(name) ?? []
 		// Mirror the prompt catalog's visibility rule: skills with
 		// disableModelInvocation are user-invocation-only (pi's /skill:name
 		// commands, per upstream's formatSkillsForPrompt contract), so

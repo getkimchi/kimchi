@@ -72,7 +72,6 @@ import {
 	SessionManager,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent"
-import open from "open"
 import { prepareActivePromptKimchiCredential } from "../../auth/active-prompt-refresh.js"
 import { loginAuthPath } from "../../auth/gateway-credentials.js"
 import { performKimchiLogout } from "../../auth/logout.js"
@@ -86,7 +85,7 @@ import {
 	KIMCHI_SSO_AUTH_METHOD_ID,
 } from "../../cli-auth/auth-methods.js"
 import { startCallbackServer } from "../../cli-auth/callback-server.js"
-import { authenticateViaBrowser } from "../../cli-auth/index.js"
+import { authenticateViaBrowser, BrowserOpenError } from "../../cli-auth/index.js"
 import { exchangeAuthorizationCode, listUserOrganizations } from "../../cli-auth/oauth.js"
 import {
 	clearApiKey,
@@ -180,6 +179,7 @@ import { isKimchiProvider, KIMCHI_PROVIDER_ID } from "../../kimchi-provider.js"
 import { classifyLLMGatewayError, parseRateLimitRetryAt } from "../../llm-gateway-error.js"
 import { collectDeprecationMarkers } from "../../model-deprecation.js"
 import {
+	DEFAULT_MODEL_THINKING_LEVEL,
 	getModelThinkingLevelDefault,
 	MODEL_THINKING_SELECTION_ENTRY_TYPE,
 	parseModelThinkingLevel,
@@ -212,6 +212,7 @@ import { subscribePlanReviewClosed } from "../../shared/planning/plan-review-bus
 import { takePendingRunReason } from "../../shared/run-reason-registry.js"
 import { thinkingLevelDescription, thinkingLevelName } from "../../thinking-levels.js"
 import { clampToSelection, thinkingSelection } from "../../thinking-selection.js"
+import { openUrlInBrowser } from "../../utils/open-url-in-browser.js"
 import { getVersion } from "../../utils.js"
 import { createAcpPermissionPrompter } from "./acp-prompter.js"
 import { createAcpUIContext } from "./acp-ui-context.js"
@@ -250,6 +251,7 @@ import { AcpCredentialLifecycle, AUTH_REQUIRED_HINT, sessionCredentialEpochStale
 import { handleAuthStatus } from "./ext-methods/auth-status.js"
 import { compactOutcomeText, handleCompact } from "./ext-methods/compact.js"
 import { handleCompactAbort } from "./ext-methods/compact-abort.js"
+import { ssoCredentialError } from "./ext-methods/credential-errors.js"
 import { handleFeedback } from "./ext-methods/feedback.js"
 import { handleImportApply } from "./ext-methods/import-apply.js"
 import { importDiscover } from "./ext-methods/import-discover.js"
@@ -268,7 +270,7 @@ import { handleSetProjectTrust } from "./ext-methods/project-trust.js"
 import { handleListResources, handleSetResourceEnabled } from "./ext-methods/resources.js"
 import { handleSetOnboardingFlag } from "./ext-methods/set-onboarding-flag.js"
 import { type SsoAwaitResponse, SsoFlowManager, type SsoFlowManagerDeps, ssoError } from "./ext-methods/sso.js"
-import { handleSsoCredential, ssoCredentialError } from "./ext-methods/sso-credential.js"
+import { handleSsoCredential } from "./ext-methods/sso-credential.js"
 import { handleSteering } from "./ext-methods/steering.js"
 import {
 	type NoteTextBlock,
@@ -577,6 +579,7 @@ export class KimchiAcpAgent {
 		stripAnsi,
 	}
 	private sessions = new Map<string, SessionRecord>()
+	private readonly modelThinkingSwitches = new WeakSet<SessionRecord>()
 	private pendingSubagentEvents = new Map<string, SubagentSessionCreatedEvent[]>()
 	private readonly subagentRegistry: SubagentRegistry<SessionRecord>
 	private rootUiCleanups = new Map<string, () => void>()
@@ -886,8 +889,18 @@ export class KimchiAcpAgent {
 			;({ token } = await authenticateViaBrowser({
 				webAppUrl: endpointsForRegion(region, { endpoints: selfHostedEndpoints }).webAppUrl,
 				successMessage: ACP_SUCCESS_MESSAGE,
+				onOpenFailure: "fail",
 			}))
 		} catch (error) {
+			// No browser on this machine and no surface to show the link while
+			// waiting: fail fast, like the SSO path, instead of waiting for the
+			// callback timeout.
+			if (error instanceof BrowserOpenError) {
+				throw RequestError.internalError(
+					undefined,
+					"Could not open a browser for Kimchi sign-in. Run `kimchi login` in a terminal on the machine where Kimchi runs, then retry.",
+				)
+			}
 			const detail = error instanceof Error ? error.message : String(error)
 			throw RequestError.internalError(undefined, `Browser authentication failed: ${detail}`)
 		}
@@ -948,7 +961,7 @@ export class KimchiAcpAgent {
 		// A retry of an already completed browser leg does not reopen the browser.
 		if (begin.authorizeUrl && readE2eSeam("KIMCHI_E2E_FAKE_BROWSER_OPEN") !== "1") {
 			try {
-				await open(begin.authorizeUrl)
+				await openUrlInBrowser(begin.authorizeUrl)
 			} catch {
 				// Headless/SSH machines: no browser opens and no surface ever shows
 				// the URL — fail fast with the sign-in link instead of hanging
@@ -1490,9 +1503,8 @@ export class KimchiAcpAgent {
 		session.sessionManager.appendCustomEntry(MODEL_THINKING_SELECTION_ENTRY_TYPE, { modelId, value })
 	}
 
-	/** Resolve the current concrete model through session memory, then its
-	 * concrete-model default, then the session's existing harness level. */
-	private restoreModelThinking(record: SessionRecord): void {
+	/** Resolve session and model defaults; a switch must not inherit the previous model's level. */
+	private restoreModelThinking(record: SessionRecord, afterModelSwitch = false): void {
 		if (!getClientOptedIntoModelThinking(this.clientCapabilities)) return
 		const { session } = record
 		const model = session.model
@@ -1503,7 +1515,14 @@ export class KimchiAcpAgent {
 		const modelId = refFromModel(model)
 		const remembered = record.thinkingLevelByModel.get(modelId)
 		const stored = remembered ?? getModelThinkingLevelDefault(modelId)
-		const clamped = clampToSelection(stored ?? session.thinkingLevel, selection)
+		const requested =
+			stored ??
+			(afterModelSwitch
+				? (session.settingsManager.getModelThinkingLevel(model.provider, model.id) ??
+					session.settingsManager.getDefaultThinkingLevel() ??
+					DEFAULT_MODEL_THINKING_LEVEL)
+				: session.thinkingLevel)
+		const clamped = clampToSelection(requested, selection)
 		const thinkingLevel = parseModelThinkingLevel(clamped)
 		if (!thinkingLevel) return
 		if (session.thinkingLevel !== thinkingLevel) session.setThinkingLevel(thinkingLevel)
@@ -1544,14 +1563,21 @@ export class KimchiAcpAgent {
 			)
 		}
 
+		// Pi applies a provisional level and emits synchronously during setModel.
+		// Do not persist that transition as the target model's Session selection.
+		this.modelThinkingSwitches.add(record)
 		try {
-			// Ordinary model selections save a default; Thinking level-only switches stay session-scoped.
-			await session.setModel(target, { persist })
-		} catch {
-			// Pi's setModel only throws "if no auth is configured for the model"
-			throw RequestError.authRequired(undefined, `model ${refFromModel(target)} is not available: auth required`)
+			try {
+				// Ordinary model selections save a default; Thinking level-only switches stay session-scoped.
+				await session.setModel(target, { persist })
+			} catch {
+				// Pi's setModel only throws "if no auth is configured for the model"
+				throw RequestError.authRequired(undefined, `model ${refFromModel(target)} is not available: auth required`)
+			}
+		} finally {
+			this.modelThinkingSwitches.delete(record)
 		}
-		this.restoreModelThinking(record)
+		this.restoreModelThinking(record, true)
 		// Both entry points advertise refreshed options here: the model-dependent
 		// reasoning_effort set changes with the model, and unstable_setSessionModel's
 		// legacy wire shape returns {}, so those clients can only learn it via push.
@@ -3338,7 +3364,7 @@ export class KimchiAcpAgent {
 				return
 			}
 			case "thinking_level_changed": {
-				if (this.subagentRegistry.has(sessionId)) return
+				if (this.subagentRegistry.has(sessionId) || this.modelThinkingSwitches.has(entry)) return
 				this.rememberModelThinking(entry, event.level)
 				return
 			}
@@ -3585,6 +3611,9 @@ export class KimchiAcpAgent {
 				// tool_call notifications the client would have to reconcile against
 				// a turn it already considers over.
 				if (!turn) return
+				if (event.toolName === "set_model" && getClientOptedIntoModelThinking(this.clientCapabilities)) {
+					this.modelThinkingSwitches.add(entry)
+				}
 				const hidden = isHiddenToolCall(event.toolName, event.args)
 				const startedAt = Date.now()
 				const snapshotClaim = {
@@ -3684,6 +3713,21 @@ export class KimchiAcpAgent {
 				return
 			}
 			case "tool_execution_end": {
+				if (event.toolName === "set_model" && getClientOptedIntoModelThinking(this.clientCapabilities)) {
+					this.modelThinkingSwitches.delete(entry)
+					if (!event.isError) {
+						// set_model bypasses doSetModel. Resolve its target before the next request
+						// and publish the level that request will use.
+						this.restoreModelThinking(entry, true)
+						this.send({
+							sessionId,
+							update: {
+								sessionUpdate: "config_option_update",
+								configOptions: buildConfigOptions(entry, this.getInitialPermissionMode(entry.session).mode, true),
+							},
+						})
+					}
+				}
 				if (!turn) return
 				// submit_plan ends the model turn while the review is still open:
 				// mark the hold so prompt() resolution skips finalizeTurn and the

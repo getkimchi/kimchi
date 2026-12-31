@@ -262,6 +262,34 @@ describe("handleRemoteCompletion", () => {
 		expect(pi.sendMessage).toHaveBeenCalledTimes(1)
 	})
 
+	it("Open in IDE shows the link when the browser cannot be opened", async () => {
+		const pi = makePi()
+		const ctx = makeCtx()
+		mockOpen.mockRejectedValueOnce(new Error("spawn xdg-open ENOENT"))
+		;(ctx.ui.select as ReturnType<typeof vi.fn>)
+			.mockResolvedValueOnce("Open in IDE")
+			.mockResolvedValueOnce("Pull the changes to my machine and finish")
+
+		await handleRemoteCompletion(pi, ctx, "remote result", "plan", {
+			transcriptPath: "/tmp/transcripts/agent-1.jsonl",
+			agentId: "agent-1",
+			remoteSession: {
+				workspaceId: "ws-1",
+				sessionName: "acp-x",
+				wsUrl: "wss://worker.example.com/ws-1/remote",
+				host: "worker.example.com",
+				cwd: "/home/sandbox/acp-x",
+			},
+		})
+
+		expect(ctx.ui.notify).toHaveBeenCalledWith(
+			"Could not open the web IDE in your browser. Open this link yourself: https://app.kimchi.dev/remote-sessions/ws-1/ide?sidebarClosed=true&direct=true",
+			"warning",
+		)
+		// Non-terminal: the menu was re-offered after the failed open.
+		expect(ctx.ui.select).toHaveBeenCalledTimes(2)
+	})
+
 	it("Open in IDE honours the configured web app URL (region/env override)", async () => {
 		// mockReturnValue + restore (not *Once): the override must hold no matter
 		// how many times the flow calls resolveEndpoints — a *Once value would be

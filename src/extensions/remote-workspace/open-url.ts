@@ -1,5 +1,5 @@
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent"
-import open from "open"
+import { openUrlInBrowser } from "../../utils/open-url-in-browser.js"
 import { readE2eSeam } from "../e2e-seam.js"
 
 export interface OpenUrlOptions {
@@ -25,7 +25,7 @@ export async function openUrlWithFallback(
 	const message = (main: string) => [main, options.next].filter(Boolean).join("\n")
 	ui.notify(message(`Opening ${options.what} in your browser: ${url}`), "info")
 	if (readE2eSeam("KIMCHI_E2E_FAKE_BROWSER_OPEN") === "1") return
-	const opener = options._open ?? open
+	const opener = options._open ?? ((target: string): Promise<unknown> => openUrlInBrowser(target))
 	try {
 		await opener(url)
 	} catch {
