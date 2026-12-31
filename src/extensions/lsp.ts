@@ -150,16 +150,15 @@ export default function (pi: ExtensionAPI) {
 	// controller is combined with ctx.signal so user/session aborts also unwind
 	// the wait, but we never abort ctx.signal ourselves.
 	let pendingRefresh: { abort: AbortController } | undefined
-	// Files edited since the last model call, keyed by URI. The `context` hook
-	// below turns them into one diagnostics message per request. They are not
-	// steered as they arrive: the agent drains steered messages one per model
-	// call, so a burst of edits (codemode runs its inner edits serially) queued
-	// a reminder per edit that landed as its own turn minutes later, quoting a
-	// document version that no longer existed.
-	const pendingDiagnostics = new Map<string, { client: LspClient; relativePath: string }>()
-	// Last report the model was shown per URI, so an unchanged report is not
-	// repeated and a clean file resets the memory.
-	const deliveredDiagnostics = new Map<string, string>()
+	// Reports for files edited in the current turn, keyed by URI. Each value is
+	// the formatted diagnostics snapshot taken right after the edit synced — so
+	// a later cache eviction or a revoked client cannot change it. One steered
+	// message for the whole turn goes out at `turn_end`: the agent drains
+	// steered messages one per model call, so steering per edit (codemode fires
+	// an inner tool_result per edit) queued a reminder per edit that landed as
+	// its own turn minutes later, quoting a document version that no longer
+	// existed.
+	const pendingDiagnostics = new Map<string, string>()
 
 	// Servers that failed (e.g. typescript-language-server with no resolvable
 	// tsserver.js — common in fresh worktrees without node_modules) are
@@ -392,7 +391,6 @@ export default function (pi: ExtensionAPI) {
 		failedClients = new Map()
 		reportedFailures = new Set()
 		pendingDiagnostics.clear()
-		deliveredDiagnostics.clear()
 		activeServers = detectServers(cwd, executionScope)
 		activationRoot = undefined
 
@@ -519,8 +517,8 @@ export default function (pi: ExtensionAPI) {
 		// Distinguish why the sync failed: a server that never started
 		// ("start") vs one that started and then broke while syncing
 		// ("sync") — the status bar says which instead of calling every
-		// failure a start failure. Diagnostics delivery to the agent
-		// (sendMessage below) rides in the same best-effort sync bucket.
+		// failure a start failure. Diagnostic snapshots for the turn ride in the
+		// same best-effort sync bucket and are sent at `turn_end`.
 		let phase: FailurePhase = "start"
 		try {
 			const client = await getOrCreateClient(server, root, executionScope)
@@ -547,18 +545,19 @@ export default function (pi: ExtensionAPI) {
 						timeoutMs: DIAG_WAIT_TIMEOUT_MS,
 					})
 				}
-				// The catch below skips trust errors, so a revoked chain neither
-				// steers stale diagnostics nor overwrites the blocked status.
+				// The catch below skips trust errors, so a revoked chain never
+				// reports stale diagnostics nor overwrites the blocked status.
 				if (client.revoked) throw new TypeScriptRevocationError()
 				if (gotDiagnostics) {
-					// Stash for the next model call instead of steering now: the
-					// `context` hook delivers the client's current diagnostics once.
+					// Snapshot now and send once at `turn_end`: the whole turn's edits
+					// coalesce into one message carrying each file's latest report.
 					const diags = client.diagnostics.get(uri)?.diagnostics ?? []
 					if (diags.length > 0) {
-						pendingDiagnostics.set(uri, { client, relativePath: path.relative(cwd, resolved) })
+						const relativePath = path.relative(cwd, resolved)
+						const lines = diags.map((d) => formatDiagnostic(d))
+						pendingDiagnostics.set(uri, `[LSP diagnostics for ${relativePath}]\n${lines.join("\n")}`)
 					} else {
 						pendingDiagnostics.delete(uri)
-						deliveredDiagnostics.delete(uri)
 					}
 				}
 
@@ -583,34 +582,20 @@ export default function (pi: ExtensionAPI) {
 		}
 	})
 
-	// ── Diagnostics delivery: one current report per file, at the next model call ──
+	// ── Diagnostics delivery: one message per turn, after the edits settle ──────
 
-	pi.on("context", (event) => {
-		if (pendingDiagnostics.size === 0) return undefined
-		const blocks: string[] = []
-		for (const [uri, pending] of pendingDiagnostics) {
-			pendingDiagnostics.delete(uri)
-			const lines = (pending.client.diagnostics.get(uri)?.diagnostics ?? []).map((d) => formatDiagnostic(d))
-			if (lines.length === 0) {
-				deliveredDiagnostics.delete(uri)
-				continue
-			}
-			const payload = `[LSP diagnostics for ${pending.relativePath}]\n${lines.join("\n")}`
-			if (deliveredDiagnostics.get(uri) === payload) continue
-			deliveredDiagnostics.set(uri, payload)
-			blocks.push(payload)
-		}
-		if (blocks.length === 0) return undefined
+	// The message is steered at the turn boundary, so the next model call sees
+	// every file the turn touched in a single report — never one reminder per
+	// edit draining over later turns. Sending here (rather than mid-turn) also
+	// means the report joins the transcript like any other custom message:
+	// compaction, aborts and replay all see it.
+	pi.on("turn_end", () => {
+		if (pendingDiagnostics.size === 0) return
+		const content = markHarnessSteer([...pendingDiagnostics.values()].join("\n\n"))
+		pendingDiagnostics.clear()
 		// Hidden custom message so the model sees it as context, not a visible
 		// turn. Plain text — no terminal coloring, since this is model-facing.
-		const message = {
-			role: "custom",
-			customType: LSP_DIAGNOSTICS_CUSTOM_TYPE,
-			content: [{ type: "text", text: markHarnessSteer(blocks.join("\n\n")) }],
-			display: false,
-			timestamp: Date.now(),
-		} as unknown as (typeof event.messages)[number]
-		return { messages: [...event.messages, message] }
+		pi.sendMessage({ customType: LSP_DIAGNOSTICS_CUSTOM_TYPE, content, display: false }, { deliverAs: "steer" })
 	})
 
 	// ── Tool: lsp_diagnostics ─────────────────────────────────────────────────

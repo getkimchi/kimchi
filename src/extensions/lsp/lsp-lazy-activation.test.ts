@@ -906,11 +906,12 @@ describe("lazy activation — one-time activation steer (branch B)", () => {
 		expect(activationSteers(ext)).toHaveLength(0)
 	})
 
-	it("the activation steer lands now and the diagnostics of the same tool_result arrive at the next model call", async () => {
+	it("the activation steer lands during the tool result and the diagnostics go out at turn_end", async () => {
 		// The materializing write also file-syncs and finds diagnostics. The
 		// activation steer is the only message sent during the tool result
-		// (maybeActivateForPath runs first in the handler); diagnostics ride the
-		// `context` hook so a burst of edits cannot queue steered turns.
+		// (maybeActivateForPath runs first in the handler); diagnostics are
+		// snapshotted and sent once at the turn boundary, so a burst of edits
+		// cannot queue steered turns.
 		const dir = makeTempDir("kimchi-lsp-steer-order-")
 		const project = path.join(dir, "proj")
 		binaries.available = ["pyright-langserver"]
@@ -933,9 +934,9 @@ describe("lazy activation — one-time activation steer (branch B)", () => {
 		expect(steered).toContain("lsp_activation")
 		expect(steered).not.toContain("lsp_diagnostics")
 
-		const contextHandler = ext.getHandler<unknown, { messages?: unknown[] }>("context")
-		const injected = await contextHandler({ type: "context", messages: [] }, ctx)
-		const message = injected?.messages?.[0] as { customType?: string } | undefined
-		expect(message?.customType).toBe("lsp_diagnostics")
+		const turnEndHandler = ext.getHandler<unknown, unknown>("turn_end")
+		await turnEndHandler({}, ctx)
+		const customTypes = ext.sendMessage.mock.calls.map((call) => call[0].customType)
+		expect(customTypes).toEqual(["lsp_activation", "lsp_diagnostics"])
 	})
 })
