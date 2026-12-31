@@ -1,0 +1,38 @@
+Live: true · initial model: fake/basic · run: /var/folders/cx/pkdk8_6n2hv_42mfhpzzq40h0000gn/T/kimchi-harness-live-YSOGxN
+│          ▀████▀   ▀  ▀ ▀▀▀ ▀   ▀  ▀▀ ▀  ▀ ▀▀▀          │                                                                                           │
+│                    ❄                                   │                                                                   ❄                       │
+│                                                        │                                                                            ❄              │
+│vdev · /private/var/folder.../kimchi-harness-live-YSOGxN│                                                                                           │
+│                         master     ❅                   │                   ❄                                                                       │
+│                                                        │                                                                                           │
+│                    ❄                                   │                                                                                           │
+└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ Warning: tmux extended-keys is off. Modified Enter keys may not work. Add `set -g extended-keys on` to ~/.tmux.conf and restart tmux.
+ permissions: default mode saved, but the --plan launch flag overrides it in sessions launched with that flag
+ ❯ Rewrite broken.go five times with codemode, keeping the type error.
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ▍ ● Bash printf 'module example.com/lab\n\ngo 1.22\n' > go.mod && printf 'packag…
+ ▍ └─ Exited 0 · 0s
+ ▍
+ ▍    [Process exited (exit code 0); ran for 0s.]
+ ▍    The process produced no further output.
+ ▍
+ ▍    Took 0.1s
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ▍ ● Write broken.go (7 lines) 3.5s
+ ▍ └─ ✓ no changes
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ▍ ● Codemode rewrite broken.go five times 553ms
+ ▍ └─ ✓ made 5 edits · 551ms • ctrl+o to expand
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ done
+ ✻ Worked for 4s
+Tip: Press shift+tab to change permissions mode.
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯  ask anything or type / for commands
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Warning: In YOLO Kimchi never asks for permissions. Use in /remote-workspaces
+yolo → shift+tab · basic → ctrl+p · master · █░░░░░░░░░░░░░░░ 6% ctx                                                                    / for commands
+Session: /var/folders/cx/pkdk8_6n2hv_42mfhpzzq40h0000gn/T/kimchi-harness-live-YSOGxN/sessions/2026-12-31T10-55-20-866Z_01a2cbbd-7522-7010-8117-d02a502e6718.jsonl

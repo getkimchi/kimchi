@@ -1,5 +1,11 @@
 # LSP stale diagnostics — evidence runs for PR 2277
 
+## Head `0a68b6a80` (second review round: turn-end flush + delivery-time check)
+
+- Live TMUX lab, same scripted workflow as below: 4 agent chat requests (base 14, previous head 7), 2 `lsp_diagnostics` messages (`bad-0`, then `bad-5` appended at 10:55:43 right after the codemode result and before the model's reply), 4 assistant turns with no extra turns from the report. Request 4 carries `bad-0` and `bad-5` together with the queued todo reminder. Logs: `lab/session-fix-lab-0a68b6a8-01a2cbbd-7522.jsonl`, `lab/fake-requests-fix-0a68b6a8.json`, screen `lab/fix2-tui.txt`.
+- Real-model session (`-p`, kimchi-dev / auto, real gopls 0.22), same prompt as below: `lsp_diagnostics` appended at 10:54:47 in the same turn as the codemode result, one `done` reply at 10:54:49; 2 assistant turns total, 1 diagnostics message (`bad-5`). Log: `session-fix-0a68b6a8-01a2cbbc-c4c7.jsonl`.
+- Focused suites: 135 passed; `tsc --noEmit` 0 errors; biome clean on the three changed files.
+
 ## Real-model sessions (headless CLI, real provider kimchi-dev / model auto, real gopls 0.22)
 
 Same prompt to both binaries, in a fresh Go module (`go.mod`, `broken.go` with `var x int = "bad-0"`):
