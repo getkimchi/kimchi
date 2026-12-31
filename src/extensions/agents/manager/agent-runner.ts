@@ -41,12 +41,14 @@ import { createKimchiMcpAdapterExtension } from "../../mcp/index.js"
 import { MEMORY_RESOURCE_ID } from "../../memory/config.js"
 import { createMemoryExtension } from "../../memory/index.js"
 import { memoryProcessEnabled } from "../../memory/session-eligibility.js"
+import { createModelFailureReportingExtension } from "../../model-failure-reporting.js"
 import { buildRoleGuidelinesSection } from "../../orchestration/model-registry/guidelines/guidelines-resolver.js"
 import { ModelRegistry } from "../../orchestration/model-registry/index.js"
 import type { ModelRole } from "../../orchestration/model-registry/types.js"
 import type { PermissionModeState, WorkerWorkspaceRoots } from "../../permissions/types.js"
 import { loadProjectContextFiles } from "../../prompt-construction/context-files.js"
 import { pinnedLanguageSection } from "../../prompt-construction/system-prompt.js"
+import { createReportTrailExtension } from "../../report-trail.js"
 import requestTimingExtension from "../../request-timing.js"
 import { createResponseRecoveryExtension } from "../../response-recovery.js"
 import type { SkillTriggerHit } from "../../skills-manager/skill-triggers.js"
@@ -1264,6 +1266,8 @@ export function buildInlineExtensionFactories(deps: InlineExtensionFactoryDeps):
 			? [createWorkAttributionExtension(deps.inheritedWorkId ?? null, deps.inheritedSegment)]
 			: []),
 		requestTimingExtension,
+		createReportTrailExtension({ subagent: true }),
+		createModelFailureReportingExtension({ subagent: true }),
 		usageBreakdownExtension,
 		...autoExtensionFactories,
 		createResponseRecoveryExtension({ headlessNotices: "suppress" }),

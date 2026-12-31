@@ -145,6 +145,7 @@ import mcpAdapterExtension, { createKimchiMcpAdapterExtension } from "./extensio
 import { UpstreamMcpProbe } from "./extensions/mcp/probe.js"
 import { MEMORY_RESOURCE_ID } from "./extensions/memory/config.js"
 import memoryExtension from "./extensions/memory/index.js"
+import { createModelFailureReportingExtension } from "./extensions/model-failure-reporting.js"
 import modelGuardExtension from "./extensions/model-guard.js"
 import modelListExtension from "./extensions/model-list.js"
 import modelSwitchExtension from "./extensions/model-switch.js"
@@ -173,6 +174,7 @@ import rateLimitNoticeExtension from "./extensions/rate-limit-notice.js"
 import refusedTurnsExtension, { applyRefusalNoticeRenderingPatch } from "./extensions/refused-turns.js"
 import remoteRunExtension from "./extensions/remote-run/index.js"
 import remoteWorkspaceExtension from "./extensions/remote-workspace/index.js"
+import { createReportTrailExtension } from "./extensions/report-trail.js"
 import requestTimingExtension from "./extensions/request-timing.js"
 import { responseRecoveryExtension } from "./extensions/response-recovery.js"
 import reviewCommandExtension from "./extensions/review-command/extension.js"
@@ -243,9 +245,11 @@ import {
 	readExperimentalModels,
 	updateModelsConfig,
 } from "./models.js"
-import { IS_ACP_MODE } from "./modes/acp/state.js"
+import { getAcpClientInfo, IS_ACP_MODE } from "./modes/acp/state.js"
 import { injectOllamaProvider, readOllamaModelMetadata, resolveOllamaHost } from "./ollama.js"
 import { syncPiAuth } from "./pi-auth.js"
+import { markSessionRun, sendWaitingReports } from "./reporting/report.js"
+import { startReporting } from "./reporting/start.js"
 import resourcesExtension from "./resources/extension.js"
 import {
 	type ManagedExtensionFactory,
@@ -268,7 +272,7 @@ import { runSecureExport } from "./utils/export-post-process.js"
 import { runExportOffloaded } from "./utils/export-worker.js"
 import { captureSessionStart } from "./utils/session-metadata-store.js"
 import { resolveExportSystemPrompt } from "./utils/session-system-prompt-store.js"
-import { getVersion } from "./utils.js"
+import { getDetectedVersion, getVersion } from "./utils.js"
 
 installInfrastructureRetryPatch()
 installAgentEndWillRetryPatch()
@@ -317,6 +321,14 @@ function getSubcommand(args: string[]): string {
 	if (args.includes("--version") || args.includes("-v")) return "version"
 	if (args.includes("--help") || args.includes("-h")) return "help"
 	return "harness"
+}
+
+/** The subcommand a report names. Only names from closed lists, never free text from the command line. */
+function reportingCommand(args: string[]): string | undefined {
+	const label = getSubcommand(args)
+	if (label !== "harness") return label
+	const first = args[0]
+	return first !== undefined && isKnownCommand(first) ? first : undefined
 }
 
 const originalArgs = process.argv.slice(2)
@@ -515,6 +527,22 @@ async function cliMain(): Promise<void> {
 		const firstArg = originalArgs[0]
 		const localHelpOrVersion = firstArg === "version" || (helpOrVersion && firstArg?.startsWith("-"))
 		const policyPreflight = await orgPolicyLifecycle.startup({ renewOAuth: !localHelpOrVersion })
+		const cliMode = getCliModeArg(originalArgs)
+		const command = reportingCommand(originalArgs)
+		startReporting({
+			runMode: IS_ACP_MODE
+				? "acp"
+				: command !== undefined
+					? "command"
+					: cliMode === "json" || cliMode === "rpc"
+						? cliMode
+						: isTerminalUiMode(originalArgs, terminalIo)
+							? "tui"
+							: "print",
+			...(IS_ACP_MODE || command === undefined ? {} : { command }),
+			version: getDetectedVersion(),
+			clientName: () => getAcpClientInfo()?.name,
+		})
 		// --- Telemetry ---
 		// The org usage-reporting policy clamp applies at this single construction
 		// site: every telemetry consumer below (pre-session events, session
@@ -551,6 +579,10 @@ async function cliMain(): Promise<void> {
 			const { main } = await import("@earendil-works/pi-coding-agent")
 			await main(originalArgs, { extensionFactories: [] })
 		} else {
+			// Once per session run (terminal, ACP, print, JSON, or RPC); never for
+			// dispatched subcommands or help/version exits.
+			markSessionRun()
+			void sendWaitingReports()
 			const sessionLaunch = startSessionLaunch(startBashParserInit)
 			const experimentalFeatures = isExperimentalFeaturesArg(originalArgs)
 			// Publish to the module-level flag so extensions (daemon tools,
@@ -1243,6 +1275,8 @@ async function cliMain(): Promise<void> {
 				pastSessionsExtension,
 				sessionMessagesExtension,
 				infrastructureErrorTracker.extension,
+				createReportTrailExtension({ subagent: false }),
+				createModelFailureReportingExtension({ subagent: false }),
 				runOutcomeTracker.extension,
 				infrastructureBreakerExtension,
 				interactiveErrorSurfaceExtension,

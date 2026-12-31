@@ -5,6 +5,7 @@ import { Writable } from "node:stream"
 import { getAgentDir } from "@earendil-works/pi-coding-agent"
 import { ProcessTerminal } from "@earendil-works/pi-tui"
 import { IS_ACP_MODE } from "./modes/acp/state.js"
+import { instrumentConsoleLines, rememberConsoleLine, withoutConsoleLineCapture } from "./reporting/console-lines.js"
 
 const MAX_LOG_BYTES = 1024 * 1024
 let uninstall: (() => void) | undefined
@@ -50,14 +51,16 @@ function writeDiagnostic(chunk: Buffer, fileName: string): void {
  */
 export function logTuiNotice(message: string): void {
 	try {
+		const text = `kimchi: ${message}`
+		rememberConsoleLine("warn", [text])
 		if (uninstall) {
-			writeDiagnostic(Buffer.from(`kimchi: ${message}\n`), "tui.log")
+			writeDiagnostic(Buffer.from(`${text}\n`), "tui.log")
 			return
 		}
 		if (IS_ACP_MODE) {
-			writeDiagnostic(Buffer.from(`kimchi: ${message}\n`), "acp.log")
+			writeDiagnostic(Buffer.from(`${text}\n`), "acp.log")
 		}
-		console.warn(`kimchi: ${message}`)
+		withoutConsoleLineCapture(() => console.warn(text))
 	} catch {
 		// Notices are diagnostic only and must never interrupt their caller.
 	}
@@ -90,6 +93,7 @@ export function installTuiConsoleLogging(): () => void {
 		return (sinkWrite as (...args: unknown[]) => boolean)(chunk, ...rest)
 	}
 	const diagnosticConsole = new Console({ stdout: sink, stderr: sink, colorMode: false })
+	instrumentConsoleLines(diagnosticConsole)
 	const release = (terminal: ProcessTerminal): void => {
 		active.delete(terminal)
 		if (active.size === 0 && previousConsole) {

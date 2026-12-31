@@ -11,8 +11,45 @@
 // which `--compile` embeds in the executable ($bunfs): the image code and its WASM
 // always travel together, even if someone copies or replaces just the executable.
 
-import { readFile } from "node:fs/promises"
+import { readdir, readFile, unlink } from "node:fs/promises"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
+import {
+	collectConsoleLogTextsFromTree,
+	collectFixedErrorMessagesFromTree,
+	collectSourceFilePaths,
+} from "./fixed-error-messages.js"
+import { parseSentryDsn } from "./sentry-dsn.js"
+
+let dsn
+try {
+	dsn = parseSentryDsn(process.env.KIMCHI_SENTRY_DSN)
+} catch (error) {
+	console.error(error.message)
+	process.exit(1)
+}
+console.log(
+	dsn === undefined ? "[build] error reporting: no DSN, reports stay off" : "[build] error reporting: DSN set",
+)
+
+const sourceDir = fileURLToPath(new URL("../src", import.meta.url))
+let fixedErrorMessages
+let sourceFiles
+let consoleLogTexts
+try {
+	;[fixedErrorMessages, sourceFiles, consoleLogTexts] = await Promise.all([
+		collectFixedErrorMessagesFromTree(sourceDir),
+		collectSourceFilePaths(sourceDir),
+		collectConsoleLogTextsFromTree(sourceDir),
+	])
+} catch (error) {
+	console.error(error)
+	process.exit(1)
+}
+console.log(`[build] error reporting: ${fixedErrorMessages.length} fixed error messages`)
+console.log(`[build] error reporting: ${sourceFiles.length} source files`)
+console.log(`[build] error reporting: ${consoleLogTexts.length} console log texts`)
 
 // Local builds must embed a Bun that satisfies the declared engine: older
 // runtimes have known fs.watch bugs (fd leaks, per-path watch registration
@@ -57,10 +94,26 @@ const { values, positionals } = parseArgs({
 if (positionals.length < 1) throw new Error("expected at least one entrypoint, e.g. src/entry.ts")
 if (!values.outfile) throw new Error("--outfile is required")
 
+const outputDirectory = dirname(values.outfile)
+let filesBeforeBuild
+try {
+	filesBeforeBuild = new Set(await readdir(outputDirectory))
+} catch (error) {
+	if (error.code !== "ENOENT") throw error
+	filesBeforeBuild = new Set()
+}
+
 const result = await Bun.build({
 	entrypoints: positionals,
 	target: "bun",
+	sourcemap: "linked",
 	external: values.external ?? [],
+	define: {
+		__KIMCHI_SENTRY_DSN__: JSON.stringify(dsn ?? ""),
+		__KIMCHI_FIXED_ERROR_MESSAGES__: JSON.stringify(fixedErrorMessages),
+		__KIMCHI_SOURCE_FILES__: JSON.stringify(sourceFiles),
+		__KIMCHI_LOG_TEXTS__: JSON.stringify(consoleLogTexts),
+	},
 	plugins: [embedPhotonWasm],
 	compile: {
 		...(values.target ? { target: values.target } : {}),
@@ -75,3 +128,25 @@ if (!result.success) {
 	for (const log of result.logs) console.error(log)
 	process.exit(1)
 }
+
+const sourceMapPaths = new Set(
+	result.outputs
+		.filter((output) => output.kind === "sourcemap" || output.path.endsWith(".map"))
+		.map((output) => output.path),
+)
+if (sourceMapPaths.size === 0) {
+	sourceMapPaths.add(`${values.outfile}.map`)
+	for (const name of await readdir(outputDirectory)) {
+		if (name.endsWith(".map") && !filesBeforeBuild.has(name)) sourceMapPaths.add(join(outputDirectory, name))
+	}
+}
+let removedSourceMaps = 0
+for (const path of sourceMapPaths) {
+	try {
+		await unlink(path)
+		removedSourceMaps++
+	} catch (error) {
+		if (error.code !== "ENOENT") throw error
+	}
+}
+console.log(`[build] source maps: embedded, ${removedSourceMaps} map file(s) removed`)
