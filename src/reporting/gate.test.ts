@@ -68,6 +68,54 @@ describe("reporting gate environment and client switches", () => {
 	})
 })
 
+describe("confirmed user report gate", () => {
+	it.each([
+		["FORCE_ON", true, "allowed"],
+		["FORCE_ON", false, "allowed"],
+		["FORCE_OFF", true, "denied"],
+		["FORCE_OFF", false, "denied"],
+		["USER_CHOICE", true, "allowed"],
+		["USER_CHOICE", false, "allowed"],
+		["no-credential", true, "allowed"],
+		["no-credential", false, "allowed"],
+		["unavailable", true, "unknown"],
+		["unavailable", false, "unknown"],
+	] as const)("%s with telemetry %s is %s for a confirmed report", async (policy, telemetry, expected) => {
+		vi.stubEnv("KIMCHI_TELEMETRY_ENABLED", String(telemetry))
+		if (policy === "unavailable") {
+			await initOrgPolicy(credential, { endpoint, cachePath: cachePath(), preflightFailure: "oauth-refresh" })
+		} else if (policy !== "no-credential") {
+			await seedPolicy(policy)
+		}
+		expect(gate().userReportState()).toBe(expected)
+	})
+
+	it("ignores the automatic-report environment opt-out under USER_CHOICE", async () => {
+		await seedPolicy("USER_CHOICE")
+		expect(gate({ KIMCHI_ERROR_REPORTING: "off" }).userReportState()).toBe("allowed")
+	})
+
+	it.each([true, false])("is unknown during an account change with telemetry %s", async (telemetry) => {
+		vi.stubEnv("KIMCHI_TELEMETRY_ENABLED", String(telemetry))
+		await seedPolicy("USER_CHOICE")
+		const subject = gate()
+		let resolveFetch!: (result: Awaited<ReturnType<typeof fetchOrgPolicy>>) => void
+		mockedFetch.mockReturnValueOnce(
+			new Promise((resolve) => {
+				resolveFetch = resolve
+			}),
+		)
+		const refreshing = initOrgPolicy(
+			{ source: "api-key", token: "a-different-account" },
+			{ endpoint, cachePath: cachePath() },
+		)
+		expect(subject.userReportState()).toBe("unknown")
+		resolveFetch({ kind: "policy", orgId: "other-org", policy: { usageReporting: "USER_CHOICE" } })
+		await refreshing
+		expect(subject.userReportState()).toBe("allowed")
+	})
+})
+
 describe("reporting gate policy state", () => {
 	it("exposes the hashed account even while policy is unavailable", async () => {
 		await initOrgPolicy(credential, {

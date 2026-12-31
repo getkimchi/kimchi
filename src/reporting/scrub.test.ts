@@ -1,6 +1,6 @@
 import { performance } from "node:perf_hooks"
 import { describe, expect, it } from "vitest"
-import { redactPaths, scrubText, toBasename } from "./scrub.js"
+import { redactPaths, scrubSecrets, scrubText, toBasename } from "./scrub.js"
 
 describe("redactPaths", () => {
 	it.each([
@@ -43,7 +43,101 @@ describe("toBasename", () => {
 	})
 })
 
+describe("scrubSecrets", () => {
+	it("removes every secret rule without redacting user-chosen paths, URLs, or addresses", () => {
+		const input = [
+			"-----BEGIN PRIVATE KEY-----\nabc123\n-----END PRIVATE KEY-----",
+			"alice@example.com",
+			"Bearer abcdef123456",
+			"eyJhbGciOiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature123",
+			"sk-exampleSeed1234567890",
+			"password=hunter2",
+			"abcDEF1234567890abcdef12",
+		].join(" ")
+		const scrubbed = scrubSecrets(input)
+		expect(scrubbed).not.toContain("abc123")
+		expect(scrubbed).not.toContain("alice@example.com")
+		expect(scrubbed).not.toContain("abcdef123456")
+		expect(scrubbed).not.toContain("sk-exampleSeed1234567890")
+		expect(scrubbed).not.toContain("hunter2")
+		expect(scrubbed).not.toContain("abcDEF1234567890abcdef12")
+		expect(scrubbed).toContain("<secret>")
+		expect(scrubbed).toContain("<email>")
+	})
+
+	it("preserves slash commands, ordinary and absolute URLs, paths, and addresses", () => {
+		const input =
+			"/model doesn't switch; see https://example.com/docs, file:///Users/alice/a.ts, ./src/index.ts, /Users/alice/a.ts, and 192.0.2.1"
+		expect(scrubSecrets(input)).toBe(input)
+	})
+
+	it.each([
+		"https://github.com/getkimchi/kimchi/pull/2131",
+		"src/extensions/ferment-v2/verifier.ts",
+	])("keeps %s in a note", (input) => {
+		expect(scrubSecrets(input)).toBe(input)
+	})
+
+	it("still removes a 40-character run of letters and digits from a note", () => {
+		expect(scrubSecrets("a1".repeat(20))).toBe("<secret>")
+	})
+
+	it("removes a long base64-like run that contains plus signs from a note", () => {
+		const value = ["Ab1", "+", "Cd2"].join("").repeat(6) // 42 characters, a plus sign every seventh character
+		expect(scrubSecrets(`value ${value} end`)).toBe("value <secret> end")
+	})
+
+	it("removes a long run together with its padding from a note", () => {
+		const value = `${"a1".repeat(14)}==`
+		expect(scrubSecrets(`value ${value} end`)).toBe("value <secret> end")
+	})
+
+	it("removes only a token-like path segment from a note", () => {
+		const token = "a1".repeat(15)
+		expect(scrubSecrets(`https://example.test/${token}`)).toBe("https://example.test/<secret>")
+	})
+
+	it("is idempotent and capped at 4,000 characters", () => {
+		const once = scrubSecrets(`prefix ${"a".repeat(5000)}`)
+		expect(once).toHaveLength(4000)
+		expect(scrubSecrets(once)).toBe(once)
+	})
+
+	it.each(["a", "/a", "a.", '"'])("handles 100,000 repetitions of %j in bounded time", (part) => {
+		const input = part.repeat(100_000)
+		const started = performance.now()
+		scrubSecrets(input)
+		expect(performance.now() - started).toBeLessThan(500)
+	})
+
+	it.each([
+		["token-", ""],
+		["a.", "@"],
+		["a.", " token"],
+		["a-", ""],
+		["/a b", ""],
+		["a:", ""],
+		["-----BEGIN A-----", ""],
+		["eyJa.", ""],
+		["C:\\a ", ""],
+		["%2F", ""],
+	])("handles 100,000 characters of %j followed by %j in bounded time", (part, suffix) => {
+		const prefixLength = 100_000 - suffix.length
+		const input = part.repeat(Math.ceil(prefixLength / part.length)).slice(0, prefixLength) + suffix
+		const started = performance.now()
+		scrubSecrets(input)
+		expect(performance.now() - started).toBeLessThan(200)
+	})
+})
+
 describe("scrubText", () => {
+	it.each([
+		["https://github.com/getkimchi/kimchi/pull/2131", "<url>"],
+		["src/extensions/ferment-v2/verifier.ts", "<secret>.ts"],
+	])("keeps its existing replacement for %s", (input, expected) => {
+		expect(scrubText(input)).toBe(expected)
+	})
+
 	it("removes terminated and unterminated PEM blocks", () => {
 		expect(scrubText("before\n-----BEGIN PRIVATE KEY-----\nabc123\n-----END PRIVATE KEY-----\nafter")).toBe(
 			"before\n<secret>\nafter",

@@ -10,6 +10,7 @@ export type GateState = "unknown" | "denied" | "allowed"
 
 export interface ReportingGate {
 	state(): GateState
+	userReportState(): GateState
 	revision(): number
 	account(): string
 	policyKnown(): boolean
@@ -72,6 +73,15 @@ export function createReportingGate(options: {
 				if (!policyKnown()) return userEnabled ? "unknown" : "denied"
 				// A user-level opt-out must not override enforced company policy.
 				return enforceTelemetryEnabled(userEnabled) ? "allowed" : "denied"
+			} catch {
+				return "denied"
+			}
+		},
+		userReportState(): GateState {
+			try {
+				if (!policyKnown()) return "unknown"
+				// Writing and confirming a report is the user's explicit choice; only the org can deny it.
+				return enforceTelemetryEnabled(true) ? "allowed" : "denied"
 			} catch {
 				return "denied"
 			}

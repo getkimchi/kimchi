@@ -185,6 +185,13 @@ function isMcpStatusSnapshot(data: unknown): data is McpStatusSnapshot {
 	return typeof data === "object" && data !== null && Array.isArray((data as { servers?: unknown }).servers)
 }
 
+/** Share MCP status listening without exposing server details to consumers. */
+export function listenToMcpStatus(pi: ExtensionAPI, listener: (snapshot: McpStatusSnapshot) => void): () => void {
+	return pi.events.on(MCP_STATUS_EVENT, (data) => {
+		if (isMcpStatusSnapshot(data)) listener(data)
+	})
+}
+
 function policyStatusLabel(): string | undefined {
 	const status = getOrgPolicyStatus()
 	switch (status.kind) {
@@ -302,8 +309,8 @@ export default function statusExtension(pi: ExtensionAPI): void {
 	pi.on("session_start", () => {
 		void refreshIdentity()
 	})
-	pi.events.on(MCP_STATUS_EVENT, (data) => {
-		if (isMcpStatusSnapshot(data)) mcpSnapshot = data
+	listenToMcpStatus(pi, (snapshot) => {
+		mcpSnapshot = snapshot
 	})
 	pi.registerCommand("status", {
 		description: STATUS_COMMAND_DESCRIPTION,

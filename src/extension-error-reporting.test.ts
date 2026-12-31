@@ -66,6 +66,7 @@ async function capturedRecord(extensionFailure: ExtensionError): Promise<Problem
 	initReporting({
 		gate: {
 			state: () => "allowed",
+			userReportState: () => "allowed",
 			revision: () => 1,
 			account: () => "AccountA",
 			policyKnown: () => true,
@@ -81,6 +82,7 @@ async function capturedRecord(extensionFailure: ExtensionError): Promise<Problem
 			send(record) {
 				records.push(record)
 			},
+			sendFeedback: async () => true,
 			flush: async () => true,
 		}),
 	})

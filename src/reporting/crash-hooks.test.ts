@@ -235,6 +235,7 @@ describe("process crash reporting", () => {
 		initReporting({
 			gate: {
 				state: () => "allowed",
+				userReportState: () => "allowed",
 				revision: () => 1,
 				account: () => "AccountA",
 				policyKnown: () => true,
@@ -246,7 +247,7 @@ describe("process crash reporting", () => {
 			runCountsDir,
 			release: "1.2.3",
 			channel: "release",
-			loadDestination: async () => ({ send() {}, flush: async () => true }),
+			loadDestination: async () => ({ send() {}, sendFeedback: async () => true, flush: async () => true }),
 		})
 		const crashProcess = new FakeProcess()
 		installCrashHooks({ process: crashProcess, reject: () => {} })

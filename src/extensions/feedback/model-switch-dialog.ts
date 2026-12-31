@@ -1,8 +1,8 @@
 import type { ExtensionContext, KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent"
 import type { EditorTheme, TUI } from "@earendil-works/pi-tui"
 import { Container, Key, matchesKey } from "@earendil-works/pi-tui"
+import { InlineEditor } from "../../components/inline-editor.js"
 import { createModalChrome } from "../../components/modal-chrome.js"
-import { FeedbackEditor } from "./editor.js"
 import { MAX_REASON_LENGTH } from "./rating-reasons.js"
 
 export interface ModelSwitchResult {
@@ -25,7 +25,7 @@ export async function showModelSwitchDialog(
 
 export class ModelSwitchComponent extends Container {
 	private readonly theme: Theme
-	private readonly editor: FeedbackEditor
+	private readonly editor: InlineEditor
 	private readonly modelName: string
 	private readonly done: (result: ModelSwitchResult | undefined) => void
 
@@ -51,7 +51,7 @@ export class ModelSwitchComponent extends Container {
 				noMatch: (s: string) => theme.fg("muted", s),
 			},
 		}
-		this.editor = new FeedbackEditor(tui, editorTheme, keybindings, theme)
+		this.editor = new InlineEditor(tui, editorTheme, keybindings, theme)
 		this.editor.focused = true
 	}
 

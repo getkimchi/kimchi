@@ -34,7 +34,39 @@ const SENSITIVE_ASSIGNMENT =
 const IPV4 = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g
 const IPV6 = /(?<![\w.])(?:[A-Fa-f0-9]{0,4}:){2,}[A-Fa-f0-9]{0,4}(?![\w.])/g
 const LONG_TOKEN = /[A-Za-z0-9+/_=-]{24,}/g
+// No "/" here: a long link or path in a note would look like a token.
+const NOTE_LONG_TOKEN = /[A-Za-z0-9+_=-]{24,}/g
 const SENSITIVE_KEY = /password|passwd|secret|token|api_key|apikey|api-key|access_key|credential/i
+
+function scrubCredentials(value: string): string {
+	// These otherwise scan a long candidate at every offset when their
+	// distinguishing character is absent, which is quadratic on stack text.
+	let result = value
+	if (result.includes("@")) result = result.replace(EMAIL, "<email>")
+	result = result
+		.replace(AUTHORIZATION, (_match, scheme: string) => `${scheme} <secret>`)
+		.replace(JWT, "<secret>")
+		.replace(TOKEN, "<secret>")
+	if (SENSITIVE_KEY.test(result))
+		result = result.replace(SENSITIVE_ASSIGNMENT, (match, openingQuote: string, key: string, suffix: string) =>
+			SENSITIVE_KEY.test(key) ? `${openingQuote}${key}${suffix}<secret>` : match,
+		)
+	return result
+}
+
+function scrubLongTokens(value: string): string {
+	return value.replace(LONG_TOKEN, (candidate) =>
+		/[A-Za-z]/.test(candidate) && /\d/.test(candidate) ? "<secret>" : candidate,
+	)
+}
+
+/** Remove secrets while preserving paths, URLs, addresses, and slash commands in a user's note. */
+export function scrubSecrets(value: string): string {
+	const result = value.slice(0, 4000).replace(PEM, "<secret>")
+	return scrubCredentials(result).replace(NOTE_LONG_TOKEN, (candidate) =>
+		/[A-Za-z]/.test(candidate) && /\d/.test(candidate) ? "<secret>" : candidate,
+	)
+}
 
 /** Remove common containers for user content, credentials, and machine identifiers. */
 export function scrubText(value: string): string {
@@ -47,21 +79,12 @@ export function scrubText(value: string): string {
 		.replace(UNC_PATH, "<path>")
 		.replace(WINDOWS_DRIVE, "<path>")
 		.replace(POSIX_ABSOLUTE, "<path>")
-	// These otherwise scan a long candidate at every offset when their
-	// distinguishing character is absent, which is quadratic on stack text.
-	if (result.includes("@")) result = result.replace(EMAIL, "<email>")
-	result = result
-		.replace(AUTHORIZATION, (_match, scheme: string) => `${scheme} <secret>`)
-		.replace(JWT, "<secret>")
-		.replace(TOKEN, "<secret>")
-	if (SENSITIVE_KEY.test(result))
-		result = result.replace(SENSITIVE_ASSIGNMENT, (match, openingQuote: string, key: string, suffix: string) =>
-			SENSITIVE_KEY.test(key) ? `${openingQuote}${key}${suffix}<secret>` : match,
-		)
-	return result
-		.replace(IPV4, "<address>")
-		.replace(IPV6, (candidate) =>
-			candidate.split(":").filter((part) => part.length > 0).length >= 3 ? "<address>" : candidate,
-		)
-		.replace(LONG_TOKEN, (candidate) => (/[A-Za-z]/.test(candidate) && /\d/.test(candidate) ? "<secret>" : candidate))
+	result = scrubCredentials(result)
+	return scrubLongTokens(
+		result
+			.replace(IPV4, "<address>")
+			.replace(IPV6, (candidate) =>
+				candidate.split(":").filter((part) => part.length > 0).length >= 3 ? "<address>" : candidate,
+			),
+	)
 }
