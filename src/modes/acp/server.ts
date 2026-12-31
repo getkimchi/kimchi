@@ -353,7 +353,7 @@ import {
 } from "./transcript-replay.js"
 import type { FileChange, PendingFileChange, SessionTurnTarget, TurnContext, TurnUsage } from "./types.js"
 import { emptyTurnUsage, updateTurnUsage } from "./usage.js"
-import { asString, extractImages, truncate } from "./utils.js"
+import { asString, assertMatchingSessionCwd, extractImages, truncate } from "./utils.js"
 
 /** Region-pinned Agent Auth methods (`kimchi-agent-<regionId>`). Advertised in
  * addition to `kimchi-agent` — the advertised list doubles as the capability
@@ -1809,6 +1809,7 @@ export class KimchiAcpAgent {
 		try {
 			const existing = this.sessions.get(sessionId)
 			if (existing) {
+				assertMatchingSessionCwd(existing.cwd, params.cwd)
 				this.policyAdmission.requireCurrent(existing.session.sessionManager)
 				// Mid-turn attach is opt-in; clients passing the flag declared the
 				// previous connection dead, so attach and replay instead of rejecting.
@@ -4906,9 +4907,7 @@ export function defaultSessionLoader(
 		// close/dispose hook on SessionManager itself; peeking the header avoids
 		// constructing a manager for a session this request is not allowed to
 		// load.
-		if (header.cwd !== cwd) {
-			throw RequestError.invalidParams(undefined, `session cwd ${header.cwd} does not match requested cwd ${cwd}`)
-		}
+		assertMatchingSessionCwd(header.cwd, cwd)
 		if (header.parentSession && !hasAcpForkProvenance(sessionPath)) {
 			throw RequestError.invalidParams(undefined, `subagent session ${params.sessionId} is read-only`)
 		}

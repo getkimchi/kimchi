@@ -1,8 +1,17 @@
-import type { SendRequestOptions } from "@agentclientprotocol/sdk/unstable"
+import { RequestError, type SendRequestOptions } from "@agentclientprotocol/sdk/unstable"
 import type { ImageContent } from "@earendil-works/pi-ai"
 
 export const asString = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined)
 export const truncate = (s: string, max: number): string => (s.length > max ? `${s.slice(0, max)}…` : s)
+
+export function assertMatchingSessionCwd(sessionCwd: string, requestedCwd: string): void {
+	if (sessionCwd !== requestedCwd) {
+		throw RequestError.invalidParams(
+			undefined,
+			`session cwd ${sessionCwd} does not match requested cwd ${requestedCwd}`,
+		)
+	}
+}
 
 /**
  * Extract pi-ai `ImageContent[]` from ACP-shaped image content blocks

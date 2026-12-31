@@ -16544,7 +16544,49 @@ describe("KimchiAcpAgent loadSession", () => {
 		})
 	})
 
+	it("rejects loadSession for an already loaded session when cwd does not match", async () => {
+		const live = new FakeAgentSession("live-cwd-mismatch")
+		live.branch = [userTextEntry("already here", "u1", null)]
+		const { conn, updates } = createRecordingConnection()
+		const agent = new KimchiAcpAgent(conn, {
+			extensionFactories: [],
+			agentDir: "/tmp/fake-agent-dir",
+			sessionFactory: async () => asSession(live),
+		})
+		await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+		const before = updates.length
+
+		await expect(
+			agent.loadSession({
+				sessionId: "live-cwd-mismatch",
+				cwd: "/tmp/other-workspace",
+				mcpServers: [],
+			}),
+		).rejects.toThrow(/session cwd \/tmp does not match requested cwd \/tmp\/other-workspace/)
+
+		expect(replayOnly(updates.slice(before))).toHaveLength(0)
+	})
+
 	describe("resumeSession", () => {
+		it("rejects resumeSession for an already loaded session when cwd does not match", async () => {
+			const live = new FakeAgentSession("resume-cwd-mismatch")
+			const { conn } = createRecordingConnection()
+			const agent = new KimchiAcpAgent(conn, {
+				extensionFactories: [],
+				agentDir: "/tmp/fake-agent-dir",
+				sessionFactory: async () => asSession(live),
+			})
+			await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+			await expect(
+				agent.resumeSession({
+					sessionId: "resume-cwd-mismatch",
+					cwd: "/tmp/other-workspace",
+					mcpServers: [],
+				}),
+			).rejects.toThrow(/session cwd \/tmp does not match requested cwd \/tmp\/other-workspace/)
+		})
+
 		it("attaches to an already loaded session without replaying history", async () => {
 			// session/resume differs from session/load precisely in the replay:
 			// the client keeps its own transcript, so the agent must NOT
@@ -20855,11 +20897,16 @@ describe("perf lane load activity and exit", () => {
 	}
 
 	function makePerfAgent(options: Partial<ConstructorParameters<typeof KimchiAcpAgent>[1]> = {}) {
+		const fakeWithCwd = (sessionId: string, cwd: string) => {
+			const session = new BaseFakeAgentSession(sessionId)
+			session.sessionManager = { ...session.sessionManager, getCwd: () => cwd } as typeof session.sessionManager
+			return asBaseSession(session)
+		}
 		const agent = new KimchiAcpAgent(makeAcpConn(), {
 			extensionFactories: [],
 			agentDir: tempDir(),
-			sessionFactory: async () => asBaseSession(new BaseFakeAgentSession("perf-new")),
-			sessionLoader: async (params) => asBaseSession(new BaseFakeAgentSession(params.sessionId)),
+			sessionFactory: async (params) => fakeWithCwd("perf-new", params.cwd),
+			sessionLoader: async (params) => fakeWithCwd(params.sessionId, params.cwd),
 			...options,
 		})
 		agents.push(agent)
