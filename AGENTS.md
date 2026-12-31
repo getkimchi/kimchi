@@ -104,6 +104,7 @@ Use the bundled `kimchi-tmux` when developing or verifying harness commands, men
 ## Testing expectations
 
 - **Always add or update tests with behavior changes.** Bug fixes should include a regression test that fails before the fix; new features should cover the user-visible behavior they introduce. If a test is not practical, say why in the PR/commit notes.
+- **Never depend on the wall clock in tests.** Pass an injectable clock (e.g. `now`) or pin time (`vi.useFakeTimers()` + `vi.setSystemTime(...)`); real clock reads are only acceptable for unique names or relative fixtures built from the same read.
 - **Keep unit/integration tests close to the code** as `*.test.ts` beside the source file. Prefer focused tests that exercise the contract of the module or extension being changed.
 - **Use TUI E2E tests for user workflows.** Put terminal-level scenarios under `tests/e2e/tui/*.test.ts` and run them with `pnpm run test:e2e:tui`.
 - **Treat TUI E2E tests as human-designed behavioural specs.** They should describe important UX flows a user would recognize, not broad agent-generated coverage. Keep one clear workflow per test, name it by the behavior, and assert on user-visible terminal text/state.
