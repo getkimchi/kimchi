@@ -95,10 +95,27 @@ describe("fileToUri special characters (#2211)", () => {
 })
 
 describe("normalizeFileUri", () => {
-	it("normalizes Windows drive-letter casing and encoded colons", () => {
-		expect(normalizeFileUri("file:///c%3A/Users/my%20app/a.py")).toBe("file:///C:/Users/my%20app/a.py")
-		expect(normalizeFileUri("file:///C%3a/Users/a.py")).toBe("file:///C:/Users/a.py")
-		expect(normalizeFileUri("file:///C:/Users/a.py")).toBe("file:///C:/Users/a.py")
+	it("canonicalizes percent-encoding hex case and decodes RFC 3986 unreserved characters", () => {
+		expect(normalizeFileUri("file:///tmp/%c3%a9.go")).toBe("file:///tmp/%C3%A9.go")
+		expect(normalizeFileUri("file:///tmp/%C3%A9.go")).toBe("file:///tmp/%C3%A9.go")
+		expect(normalizeFileUri("file:///tmp/%7Ea.go")).toBe("file:///tmp/~a.go")
+		expect(normalizeFileUri("file:///tmp/~a.go")).toBe("file:///tmp/~a.go")
+		expect(normalizeFileUri("file:///tmp/%41%2d%2e%5f%7e.go")).toBe("file:///tmp/A-._~.go")
+		// Must not decode encoded path separators or reserved characters
+		expect(normalizeFileUri("file:///tmp/a%2fb.go")).toBe("file:///tmp/a%2Fb.go")
+		expect(normalizeFileUri("file:///tmp/c%23/a.go")).toBe("file:///tmp/c%23/a.go")
+	})
+
+	it("normalizes Windows drive-letter casing and encoded colons only on win32", () => {
+		expect(normalizeFileUri("file:///c%3A/Users/my%20app/a.py", "win32")).toBe("file:///C:/Users/my%20app/a.py")
+		expect(normalizeFileUri("file:///C%3a/Users/a.py", "win32")).toBe("file:///C:/Users/a.py")
+		expect(normalizeFileUri("file:///C:/Users/a.py", "win32")).toBe("file:///C:/Users/a.py")
+		// Non-Windows POSIX paths starting with /c:/ must not be rewritten
+		expect(normalizeFileUri("file:///c:/project/a.ts", "linux")).toBe("file:///c:/project/a.ts")
+		expect(normalizeFileUri("file:///c%3a/project/a.ts", "linux")).toBe("file:///c%3A/project/a.ts")
+		if (process.platform !== "win32") {
+			expect(uriToFile(fileToUri("/c:/project/a.ts"))).toBe("/c:/project/a.ts")
+		}
 	})
 
 	it("passes through non-file URIs unchanged", () => {

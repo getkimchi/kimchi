@@ -84,17 +84,40 @@ export function uriToFile(uri: string): string {
 	}
 }
 
+function isRfc3986Unreserved(byte: number): boolean {
+	return (
+		(byte >= 0x41 && byte <= 0x5a) || // A-Z
+		(byte >= 0x61 && byte <= 0x7a) || // a-z
+		(byte >= 0x30 && byte <= 0x39) || // 0-9
+		byte === 0x2d || // -
+		byte === 0x2e || // .
+		byte === 0x5f || // _
+		byte === 0x7e // ~
+	)
+}
+
+function canonicalizePercentEncoding(pathname: string): string {
+	return pathname.replace(/%([0-9a-fA-F]{2})/g, (_, hex: string) => {
+		const byte = Number.parseInt(hex, 16)
+		return isRfc3986Unreserved(byte) ? String.fromCharCode(byte) : `%${hex.toUpperCase()}`
+	})
+}
+
 /** Canonicalize a `file://` URI so lookups match across servers that vary in
- *  percent-encoding or Windows drive-letter formatting (e.g. pyright's
+ *  percent-encoding or (on Windows) drive-letter formatting (e.g. pyright's
  *  `file:///c%3A/...` vs Node's `file:///C:/...`). */
-export function normalizeFileUri(uri: string): string {
+export function normalizeFileUri(uri: string, platform: NodeJS.Platform = process.platform): string {
 	if (!uri.startsWith("file://")) return uri
 	try {
 		const parsed = new URL(uri)
-		parsed.pathname = parsed.pathname.replace(
-			/^\/([a-zA-Z])(?::|%3[aA])(\/|$)/,
-			(_, drive: string, sep: string) => `/${drive.toUpperCase()}:${sep}`,
-		)
+		let pathname = canonicalizePercentEncoding(parsed.pathname)
+		if (platform === "win32") {
+			pathname = pathname.replace(
+				/^\/([a-zA-Z])(?::|%3[aA])(\/|$)/,
+				(_, drive: string, sep: string) => `/${drive.toUpperCase()}:${sep}`,
+			)
+		}
+		parsed.pathname = pathname
 		return parsed.href
 	} catch {
 		return uri
