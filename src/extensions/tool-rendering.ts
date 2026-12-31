@@ -646,6 +646,10 @@ export function patchAssistantMessageRender(): void {
 // rendered lines are the same physical line.
 const OSC133_MARKER_RE = /^(?:\x1b\]133;[ABC]\x07)+/
 
+// iTerm2 only knows hand2 and resets on pointer, so hand2 goes last; Ghostty ignores it.
+const USER_IMAGE_PREVIEW_HAND_CURSOR = "\x1b]22;pointer\x07\x1b]22;hand2\x07"
+const USER_IMAGE_PREVIEW_DEFAULT_CURSOR = "\x1b]22;default\x07"
+
 /* Only the TUI owns these prototype components; ACP never renders them. */
 let userImagePreviewSessionId: string | undefined
 let userImagePreviewHover: { component: any; id: number; write: (value: string) => void } | undefined
@@ -657,7 +661,7 @@ export function clearUserImagePreviewHover(restorePointer = true): void {
 	if (!hovered) return
 	userImagePreviewHover = undefined
 	delete hovered.component[MESSAGE_RENDER_CACHE]
-	if (restorePointer) hovered.write("\x1b]22;default\x07")
+	if (restorePointer) hovered.write(USER_IMAGE_PREVIEW_DEFAULT_CURSOR)
 	getSideChatHost()?.requestRender()
 }
 
@@ -668,7 +672,7 @@ function setUserImagePreviewHover(component: any, id: number): void {
 	if (!host) return
 	userImagePreviewHover = { component, id, write: (value) => host.ui.terminal.write(value) }
 	delete component[MESSAGE_RENDER_CACHE]
-	host.ui.terminal.write("\x1b]22;pointer\x07")
+	host.ui.terminal.write(USER_IMAGE_PREVIEW_HAND_CURSOR)
 	host.requestRender()
 }
 
@@ -764,6 +768,11 @@ function cycleUserImagePreview(component: any, id: number): { handled: true } {
 	const state = userImagePreviewComponentState(component)
 	state.expandedId = state.expandedId === id ? undefined : id
 	delete component[MESSAGE_RENDER_CACHE]
+	const hovered = userImagePreviewHover
+	if (hovered && hovered.component === component && hovered.id === id) {
+		// cmux draws an arrow on mouse press and ignores a repeated shape, so change it first.
+		hovered.write(USER_IMAGE_PREVIEW_DEFAULT_CURSOR + USER_IMAGE_PREVIEW_HAND_CURSOR)
+	}
 	return { handled: true }
 }
 

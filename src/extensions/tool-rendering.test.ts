@@ -546,6 +546,8 @@ describe("user image previews", () => {
 			)
 		}
 		const pointerWrites = () => write.mock.calls.map(([value]) => value).filter((value) => value.includes("]22;"))
+		const hand = "\x1b]22;pointer\x07\x1b]22;hand2\x07"
+		const defaultThenHand = `\x1b]22;default\x07${hand}`
 
 		mouse(
 			1,
@@ -554,30 +556,31 @@ describe("user image previews", () => {
 		)
 		expect(first.render(80).join("\n")).toContain(bright)
 		expect(second.render(80).join("\n")).not.toContain(bright)
-		expect(pointerWrites()).toEqual(["\x1b]22;pointer\x07"])
+		expect(pointerWrites()).toEqual([hand])
 
 		mouse(1, imageRow)
 		expect(first.render(80).join("\n")).toContain(bright)
 		mouse(1, imageRow, 0, true)
 		expect(first.render(80).join("\n")).toContain(bright)
 		expect(first.render(80).find((line) => line.includes("\x1b_G"))).toContain("c=74")
+		expect(pointerWrites()).toEqual([hand, defaultThenHand])
 		mouse(1, imageRow)
 		expect(first.render(80).join("\n")).toContain(bright)
 		mouse(1, imageRow, 0, true)
 		expect(first.render(80).join("\n")).toContain(bright)
-		expect(pointerWrites()).toEqual(["\x1b]22;pointer\x07"])
+		expect(pointerWrites()).toEqual([hand, defaultThenHand, defaultThenHand])
 
 		mouse(
 			2,
 			firstLines.findIndex((line) => line.includes("╭")),
 			32,
 		)
-		expect(pointerWrites()).toHaveLength(1)
+		expect(pointerWrites()).toHaveLength(3)
 
 		mouse(1, 32 + secondLines.findIndex((line) => line.includes("╭")), 32)
 		expect(first.render(80).join("\n")).not.toContain(bright)
 		expect(second.render(80).join("\n")).toContain(bright)
-		expect(pointerWrites()).toEqual(["\x1b]22;pointer\x07", "\x1b]22;pointer\x07"])
+		expect(pointerWrites()).toEqual([hand, defaultThenHand, defaultThenHand, hand])
 		mouse(79, 29, 32)
 		expect(second.render(80).join("\n")).not.toContain(bright)
 		expect(pointerWrites().at(-1)).toBe("\x1b]22;default\x07")
