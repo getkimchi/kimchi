@@ -149,7 +149,7 @@ dispatches run `all`, adding the heavy `ledger` lane and the fixed-work
 `ledger_work` lane, so their budgets gate `master` nightly. `--scenarios`
 accepts `standard`, `all`, or any comma-separated scenario list. The ledger
 lanes compare against their matching fixture generations (`ledger-heavy-v2`
-for `ledger`, `ledger-work-v1` for `ledger_work`) and require explicit
+for `ledger`, `ledger-work-v2` for `ledger_work`) and require explicit
 measurement identities (CI supplies them). For a local same-tree
 comparison, provide them explicitly:
 
