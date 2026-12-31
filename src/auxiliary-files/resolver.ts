@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+import { isSourceRun } from "../source-checkout.js"
 import { validateAuxiliaryFiles } from "./validator.js"
 
 function readPackageVersion(dir: string): string | undefined {
@@ -92,4 +93,28 @@ export function resolveValidatedAuxiliaryFilesDir(
 		}
 	}
 	return primary
+}
+
+/**
+ * The PI_PACKAGE_DIR the CLI entrypoint runs with.
+ *
+ * Source runs resolve pi-mono's assets from the checkout's `src/` layout, and the
+ * release auxiliary-files validator only accepts the packaged `theme/` layout. Running
+ * it on a source checkout rejects the repo root and recovers to an installed
+ * `~/.local/share/kimchi`, where pi's `getThemesDir()` resolves `dist/modes/interactive/theme`
+ * (nonexistent) and opening `/settings` crashes. Packaged binaries keep the validated
+ * recovery and version guard for inherited and installed package dirs.
+ */
+export function resolveEntryPackageDir(
+	env: Record<string, string | undefined>,
+	homeDir: string,
+	execPath: string,
+	sourceRoot: string,
+): string {
+	if (isSourceRun(sourceRoot, execPath)) return sourceRoot
+	const inheritedPackageDir = env.PI_PACKAGE_DIR
+	const auxiliaryDir = resolveValidatedAuxiliaryFilesDir(env, homeDir, execPath)
+	return inheritedPackageDir
+		? pickPackageDirForBinary(auxiliaryDir, join(execPath, "..", "..", "share", "kimchi"))
+		: auxiliaryDir
 }

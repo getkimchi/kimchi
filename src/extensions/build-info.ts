@@ -3,11 +3,12 @@
  * `session_start`. The entry's contract (fields, channels, how source runs are
  * detected) is documented in docs/session-build-entry.md.
  *
- * Source-run detection lives in `src/utils.ts` (`detectVersion`/`getDetectedVersion`):
- * it looks at where the code is loaded from, not at `PI_PACKAGE_DIR`/`getVersion()` —
- * `entry.ts` may point the package dir at an installed release's share dir when the
- * checkout lacks built resources, and `getVersion()` then reports that release's
- * version. The entry records `dev` in that case.
+ * Source-run detection lives in `src/source-checkout.ts` (`isSourceRun`) and is
+ * consumed by `detectVersion`/`getDetectedVersion` in `src/utils.ts`: it looks at where
+ * the code is loaded from (and that the executable is not the packaged binary), not at
+ * `PI_PACKAGE_DIR`/`getVersion()` — when `PI_PACKAGE_DIR` is overridden to an installed
+ * release's share dir, `getVersion()` reports that release's version while the entry
+ * still records `dev`.
  *
  * Build info is resolved once per process, off the session_start path: the
  * entry is appended when git answers, so session startup never waits on git.
@@ -21,7 +22,8 @@
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
-import { getDetectedVersion, SOURCE_ROOT } from "../utils.js"
+import { SOURCE_ROOT } from "../source-checkout.js"
+import { getDetectedVersion } from "../utils.js"
 import { isStaleCtxError } from "./stale-ctx.js"
 
 export const KIMCHI_BUILD_ENTRY_TYPE = "kimchi_build"

@@ -26,9 +26,12 @@ back after a fix.
 ## Source runs
 
 A run counts as `dev` when the code is loaded from a kimchi source checkout: the
-checkout root (`SOURCE_ROOT` in `src/utils.ts`, resolved from the module's own
-location) holds the `@kimchi-dev/cli` `package.json` with the unreleased
-`0.0.0` version. That constant is load-bearing: real versions are stamped at
+checkout root (`SOURCE_ROOT` in `src/source-checkout.ts`, resolved from the
+module's own location) holds the `@kimchi-dev/cli` `package.json` with the
+unreleased `0.0.0` version and the executable is not the packaged `kimchi`
+binary (`isSourceRun` in the same module). That same predicate chooses the
+checkout as `PI_PACKAGE_DIR` for source runs, so entry assets and version
+detection classify a run the same way. That constant is load-bearing: real versions are stamped at
 build time in CI (canary as `0.0.0-canary.<date>.<sha>`, releases from the tag
 via `scripts/set-version.js`), so the in-tree version must stay `0.0.0` — a
 committed bump would misclassify every source run from that tree as a
@@ -38,13 +41,13 @@ project), with every `GIT_*` variable removed from its environment so nothing
 redirects it.
 
 The detection (`detectVersion`/`getDetectedVersion` in `src/utils.ts`) doesn't
-use `PI_PACKAGE_DIR` or `getVersion()`. When the checkout's resources aren't
-built, `entry.ts` points the package dir at an installed release's share dir,
-and `kimchi --version` then reports that release (e.g. `1.27.0`) even though
-the code is running from source. The entry records `dev` in that case — and so
-does telemetry: `telemetry.cli_version` and the OTLP resource attribute
-`user_agent.original` report `getDetectedVersion()`, the same value as this
-entry's `version` field.
+use `PI_PACKAGE_DIR` or `getVersion()`. Source runs keep the checkout as
+`PI_PACKAGE_DIR`, so `getVersion()` normally reports `dev`; a direct caller that
+overrides `PI_PACKAGE_DIR` to an installed release's share dir gets that release
+version (e.g. `1.27.0`) from `getVersion()` while `getDetectedVersion()` still
+reports `dev`. The entry records `dev` in that case — and so does telemetry:
+`telemetry.cli_version` and the OTLP resource attribute `user_agent.original`
+report `getDetectedVersion()`, the same value as this entry's `version` field.
 
 ## Timing and failures
 
