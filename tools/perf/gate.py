@@ -147,6 +147,7 @@ NIGHTLY_REPS = 2
 # from measured run-to-run ranges.
 RATCHET_STEP = {
     "session": {"instr": 0.03, "disk_w_mb": 0.02, "peak_mem_mb": 0.05},
+    "skills": {"instr": 0.03, "prompt_instr": 0.03},
     # load is a small number with the widest spread (6.95-7.17G across runs and
     # both SoCs); turn is the large, stable side (71.7-72.1G).
     "resume": {"load_instr": 0.05, "turn_instr": 0.03, "peak_mem_mb": 0.05},
@@ -209,6 +210,15 @@ EXTRACTORS = {
         # so the SKIP can never mask a measurement failure.
         "submit_echo_max_ms": (lambda r: r.get("submit_echo_max_ms"), "ms",
                                  "Enter to message-entry (blocking pre-request work)", (ABS, 250.0)),
+    },
+    "skills": {
+        "instr": (lambda r: _wu((r.get("total") or {}).get("instr"), (r.get("total") or {}).get("cycles"),
+                                (r.get("total") or {}).get("cpu_ms")), "work units",
+                  "whole one-prompt session work with 160 user skills, startup included", (RATIO, WORK)),
+        "prompt_instr": (lambda r: _wu((r.get("prompt") or {}).get("instr"), (r.get("prompt") or {}).get("cycles"),
+                                       (r.get("prompt") or {}).get("cpu_ms")), "work units",
+                         "first-prompt work with 160 user skills; catches superlinear skill-registry construction",
+                         (RATIO, WORK)),
     },
     "resume": {
         # load ends at READY, so it covers the work of opening the session and
@@ -302,7 +312,7 @@ EXTRACTORS = {
 
 # Named scenario groups keep workflows, calibration and the ratchet on one list.
 SCENARIO_GROUPS = {
-    "standard": ("cold", "session", "resume", "idle"),
+    "standard": ("cold", "session", "skills", "resume", "idle"),
     "all": tuple(EXTRACTORS),
 }
 DEFAULT_SCENARIOS = "standard"
@@ -433,6 +443,10 @@ def run_selfcheck(allow_stale_generations=False):
                     "total": {"instr": 100, "cycles": 0, "cpu_ms": 0, "disk_w": 2e6, "disk_r": 1e6,
                               "logical_w": 0, "peak_mem": 100e6},
                     "think_instr": 6e9, "submit_timing": False},
+        "skills": {"scenario": "skills", "ok": True, "counter": "cgroup-instructions",
+                   "total": {"instr": 100, "cycles": 0, "cpu_ms": 0},
+                   "prompt": {"instr": 100, "cycles": 0, "cpu_ms": 0},
+                   "submit_timing": True, "submit_echo_max_ms": 42.0},
         "resume": {"scenario": "resume", "ok": True, "counter": "cgroup-instructions",
                    "load": {"instr": 100, "cycles": 0, "cpu_ms": 0, "disk_r": 5e6},
                    "turn": {"instr": 100, "cycles": 0, "cpu_ms": 0}, "peak_mem": 100e6},
@@ -581,6 +595,18 @@ def run_selfcheck(allow_stale_generations=False):
     _, fails = classify("session", rec_tpl["session"], budgets_for({("session", "instr"): 50}))
     if not any(f[1] == "instr" for f in fails):
         problems.append("session: a 2x instr breach did not fail")
+    # The many-skills lane gates work but keeps wall-clock submit timing advisory.
+    skills_metrics, skills_advisory = collect([rec_tpl["skills"]])
+    if skills_metrics != {"instr": [100], "prompt_instr": [100]}:
+        problems.append(f"skills: session and prompt work were not the only gated metrics: {skills_metrics}")
+    if skills_advisory.get("submit_echo_max_ms") != [42.0]:
+        problems.append(f"skills: submit echo was not advisory: {skills_advisory}")
+    skills_budget = budgets_for({("skills", "instr"): 100, ("skills", "prompt_instr"): 100})
+    for phase, metric in (("total", "instr"), ("prompt", "prompt_instr")):
+        breach = dict(rec_tpl["skills"], **{phase: {"instr": 200, "cycles": 0, "cpu_ms": 0}})
+        _, fails = classify("skills", breach, skills_budget)
+        if [f[1] for f in fails] != [metric]:
+            problems.append(f"skills: a 2x {phase} breach was not attributed to {metric}: {fails}")
     # 3. A zero counter reading fails as broken, never passes.
     zero = dict(rec_tpl["session"])
     zero["total"] = {"instr": 0, "cycles": 0, "cpu_ms": 0, "disk_w": 2e6, "disk_r": 1e6,
@@ -766,6 +792,15 @@ ADVISORY = {  # reported, never gated: wall-clock is contention noise
                                     or (r.get("startup") or {}).get("cpu_ms")),
         "startup_rss_mb": lambda r: ((r.get("startup") or {}).get("rss") or 0) / 1e6,
         "home_mb": lambda r: ((r.get("home_bytes") or {}).get("total") or 0) / 1e6,
+    },
+    "skills": {
+        "ready_s": lambda r: r.get("ready_s"),
+        "startup_instr": lambda r: ((r.get("startup") or {}).get("instr")
+                                    or (r.get("startup") or {}).get("cycles")
+                                    or (r.get("startup") or {}).get("cpu_ms")),
+        "startup_rss_mb": lambda r: ((r.get("startup") or {}).get("rss") or 0) / 1e6,
+        "home_mb": lambda r: ((r.get("home_bytes") or {}).get("total") or 0) / 1e6,
+        "submit_echo_max_ms": lambda r: r.get("submit_echo_max_ms"),
     },
     "resume": {"ready_s": lambda r: r.get("ready_s"), "turn_s": lambda r: r.get("turn_s"),
                "home_mb": lambda r: ((r.get("home_bytes") or {}).get("total") or 0) / 1e6},

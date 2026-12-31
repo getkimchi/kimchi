@@ -21,6 +21,9 @@ def base_record(scenario, rep=0):
                         "disk_r": 1e6, "logical_w": 0, "peak_mem": 100e6}
         row["think_instr"] = 6e9
         row["submit_timing"] = False
+    elif scenario == "skills":
+        row["total"] = {"instr": 100, "cycles": 0, "cpu_ms": 0}
+        row["prompt"] = {"instr": 100, "cycles": 0, "cpu_ms": 0}
     elif scenario == "resume":
         row["load"] = {"instr": 100, "cycles": 0, "cpu_ms": 0, "disk_r": 5e6}
         row["turn"] = {"instr": 100, "cycles": 0, "cpu_ms": 0}

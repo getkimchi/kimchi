@@ -23,38 +23,18 @@
 // `kimchi-dev/*`, but the base entry is authoritative — unstable_logout()
 // removes exactly it).
 
-import { RequestError } from "@agentclientprotocol/sdk/unstable"
+import type { RequestError } from "@agentclientprotocol/sdk/unstable"
 import { ModelsError } from "@earendil-works/pi-ai/utils/models-error"
-import { type ModelRuntime, readStoredCredential } from "@earendil-works/pi-coding-agent"
+import type { ModelRuntime, readStoredCredential } from "@earendil-works/pi-coding-agent"
 import {
 	type RefreshAwareCredentialResolution,
+	readCanonicalKimchiCredential,
 	resolveRefreshAwareKimchiAuth,
 } from "../../../auth/refresh-aware-credential.js"
 import { loadConfig } from "../../../config.js"
 import { isCredentialStale } from "../../../credential-staleness.js"
 import { KIMCHI_PROVIDER_ID } from "../../../kimchi-provider.js"
-
-// ---------------------------------------------------------------------------
-// Typed errors
-// ---------------------------------------------------------------------------
-
-/** Application-level JSON-RPC code, mirroring the SSO flow errors
- * (`ssoError` in ./sso.ts): clients MUST branch on `data.code`, never on the
- * numeric code or the message. */
-const SSO_CREDENTIAL_JSON_RPC_ERROR_CODE = -32000
-
-/** Machine codes carried in `data.code` of the JSON-RPC error object. */
-export type SsoCredentialErrorCode = "SSO_NOT_AUTHENTICATED" | "SSO_REFRESH_FAILED" | "SSO_STORE_UNAVAILABLE"
-
-export function ssoCredentialError(
-	code: SsoCredentialErrorCode,
-	message: string,
-	extra?: Record<string, unknown>,
-): RequestError {
-	// `message` rides the standard top-level JSON-RPC error field; duplicated
-	// into `data` like the SSO flow errors so clients may render either.
-	return new RequestError(SSO_CREDENTIAL_JSON_RPC_ERROR_CODE, message, { code, message, ...extra })
-}
+import { hasInvalidGrantCause, refreshFailed, ssoCredentialError, storeUnavailable } from "./credential-errors.js"
 
 // ---------------------------------------------------------------------------
 // Wire shapes
@@ -113,18 +93,6 @@ function notAuthenticated(message: string): RequestError {
 	return ssoCredentialError("SSO_NOT_AUTHENTICATED", message)
 }
 
-/** Store-level failure (unreadable config.json, corrupt auth.json,
- * runtime-construction failure): never a raw error — the header contract
- * says clients branch on `data.code`, and this is recoverable differently
- * from both "not SSO-authenticated" (re-login) and "refresh failed"
- * (transient): the store itself is the problem. A MISSING models.json does
- * not map here — ModelRuntime.create tolerates it absent (the credential
- * lives in auth.json alone), so the export succeeds without it. */
-function storeUnavailable(context: string, error: unknown): RequestError {
-	const detail = error instanceof Error ? error.message : String(error)
-	return ssoCredentialError("SSO_STORE_UNAVAILABLE", `${context}: ${detail}`, { detail })
-}
-
 /**
  * Handler for `_kimchi.dev/sso_credential`.
  *
@@ -149,11 +117,22 @@ export async function handleSsoCredential(
 	let apiKey: string | undefined
 	try {
 		apiKey = loadConfig(paths.configPath ? { configPath: paths.configPath } : undefined).apiKey
-	} catch (error) {
-		throw storeUnavailable("Reading the Kimchi config failed", error)
+	} catch {
+		throw storeUnavailable("Reading the Kimchi config failed")
 	}
 	if (apiKey && !isCredentialStale(apiKey, KIMCHI_PROVIDER_ID)) {
 		throw notAuthenticated("The current Kimchi session is API-key based; no SSO credential is available")
+	}
+
+	let storedBeforeResolution: StoredCredential | undefined
+	try {
+		storedBeforeResolution = await readCanonicalKimchiCredential(paths.authPath)
+	} catch {
+		console.error({ event: "kimchi.oauth.refresh", outcome: "store_failed" })
+		throw storeUnavailable("Reading the Kimchi credential store failed")
+	}
+	if (!storedBeforeResolution) {
+		throw notAuthenticated("No SSO credential is stored for Kimchi")
 	}
 
 	let resolution: RefreshAwareCredentialResolution
@@ -169,13 +148,18 @@ export async function handleSsoCredential(
 		// read/modify failures arrive as ModelsError("auth") and non-ModelsError
 		// errors — mapping those to SSO_REFRESH_FAILED would send clients into a
 		// refresh-retry loop against a store that can no longer be read.
-		if (error instanceof ModelsError && error.code === "oauth") {
-			const detail = error.cause instanceof Error ? error.cause.message : error.message
-			throw ssoCredentialError("SSO_REFRESH_FAILED", `Refreshing the Kimchi SSO credential failed: ${detail}`, {
-				detail,
-			})
+		if (error instanceof ModelsError && error.code === "oauth" && hasInvalidGrantCause(error)) {
+			throw refreshFailed(error)
 		}
-		throw storeUnavailable("Resolving the Kimchi credential failed", error)
+		let storedAfterFailure: StoredCredential | undefined
+		try {
+			storedAfterFailure = await readCanonicalKimchiCredential(paths.authPath)
+		} catch {
+			throw storeUnavailable("Reading the Kimchi credential store failed")
+		}
+		if (!storedAfterFailure) throw notAuthenticated("No SSO credential is stored for Kimchi")
+		if (error instanceof ModelsError && error.code === "oauth") throw refreshFailed(error)
+		throw storeUnavailable("Resolving the Kimchi credential failed")
 	}
 	const { auth } = resolution
 	if (auth?.source !== "OAuth") {
@@ -188,7 +172,12 @@ export async function handleSsoCredential(
 	// pre-refresh bearer with a post-refresh expiry when another Kimchi
 	// surface (TUI, second ACP client) refreshes or logs out in between —
 	// the client would then cache a dead token until a bogus deadline.
-	const stored = readStoredCredential(KIMCHI_PROVIDER_ID, paths.authPath)
+	let stored: StoredCredential | undefined
+	try {
+		stored = await readCanonicalKimchiCredential(paths.authPath)
+	} catch {
+		throw storeUnavailable("Reading the Kimchi credential store failed")
+	}
 	if (
 		stored?.type !== "oauth" ||
 		typeof stored.access !== "string" ||

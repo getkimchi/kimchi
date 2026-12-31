@@ -36,6 +36,10 @@ overrides:
   # glob 10 with minimatch 11 breaks wildcard matching; glob 14 declares 11.
   "@microsoft/tui-test>glob": ^14.0.2
   nanoid@3: ^3.3.18
+  # open 10 leaves a failed browser-launcher start unhandled, which kills the
+  # process on machines without xdg-open. pi-mcp-adapter declares ^10.2.0.
+  # Remove when pi-mcp-adapter declares >=11.
+  "pi-mcp-adapter>open": ^11.0.4
   postcss: ^8.5.18
   protobufjs: ^7.6.1
   # GHSA-q8mj-m7cp-5q26, GHSA-4mjr-xmp4-gh2g, GHSA-x5fp-wj9c-mxmx, GHSA-6pq8-jhm2-2vcw

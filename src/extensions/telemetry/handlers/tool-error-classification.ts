@@ -39,6 +39,7 @@
 
 import {
 	CLASSIFIER_INVALID_OUTPUT_BLOCK_REASON,
+	CLASSIFIER_NO_MODEL_BLOCK_REASON,
 	CLASSIFIER_NOT_CONFIGURED_BLOCK_REASON,
 	CLASSIFIER_SUBAGENT_GUIDANCE,
 	CLASSIFIER_UNAVAILABLE_BLOCK_REASON,
@@ -242,6 +243,7 @@ const NO_UI_SUFFIX = " (no UI to confirm)"
 // failure funnel.
 const CLASSIFIER_FIXED_BLOCK_PREFIXES = [
 	CLASSIFIER_UNAVAILABLE_BLOCK_REASON,
+	CLASSIFIER_NO_MODEL_BLOCK_REASON,
 	CLASSIFIER_NOT_CONFIGURED_BLOCK_REASON,
 	CLASSIFIER_INVALID_OUTPUT_BLOCK_REASON,
 ]
@@ -554,6 +556,16 @@ export function classifyToolError(toolName: string, fullMsg: string): ToolErrorC
 	}
 
 	// Tool-scoped families.
+	if (toolName === "set_model") {
+		if (msg.startsWith("Invalid model format: ")) return { kind: "model_mistake", message: "Invalid model format" }
+		if (msg.startsWith("Model not found: ")) return { kind: "model_mistake", message: "Model not found" }
+		if (/^Current context \(\d+ tokens\) exceeds the target model /.test(msg)) {
+			return { kind: "blocked", message: "Context too large for model" }
+		}
+		if (msg.startsWith("Current conversation contains images but target model ")) {
+			return { kind: "blocked", message: "Model lacks vision support" }
+		}
+	}
 	if (WRITE_EDIT_TOOLS.has(toolName)) {
 		// Plan persona path-scope gate (permissions/index.ts): the rejected
 		// absolute path is dropped.

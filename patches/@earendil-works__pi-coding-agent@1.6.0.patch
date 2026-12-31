@@ -140,7 +140,11 @@
 #     process.__kimchiModelDescriptions, populated by src/models.ts from
 #     /v1/models/metadata, persisted through models.json) with the
 #     "Default for new sessions." annotation, replacing the old `· default`
-#     badge. Layout width reads tui.terminal.columns (pi-tui's
+#     badge. The footer below the table shows the selected model's full
+#     description from the same registry. On short screens the selector shows
+#     fewer model rows, using the host's extensionDialogAvailableRows callback
+#     (passed as availableRows), so the footer and Enter/cancel line stay visible.
+#     Layout width reads tui.terminal.columns (pi-tui's
 #     Terminal exposes `columns`, not `cols`); the last column is clipped,
 #     never padded, so the header cannot wrap onto a phantom blank line, and
 #     rows total exactly the terminal width. On narrow terminals the
@@ -1927,10 +1931,28 @@ index 8138770e92a25a2ccaa3655a2b23f272c567dcef..9c2324c29285af4fbc9fe5b8cdd2223a
              .lexer(markdown)
              .map((token) => {
 diff --git a/dist/modes/interactive/components/model-selector.js b/dist/modes/interactive/components/model-selector.js
-index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..a825455a0e54d047f865fa16a4737a87974f00a2 100644
+index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..c2cc2c26af720dcf9561e549c4c493dc7c4ab865 100644
 --- a/dist/modes/interactive/components/model-selector.js
 +++ b/dist/modes/interactive/components/model-selector.js
-@@ -89,7 +89,9 @@ export class ModelSelectorComponent extends Container {
+@@ -44,7 +44,8 @@ export class ModelSelectorComponent extends Container {
+     refreshAbortController = new AbortController();
+     refreshTimeout;
+     closed = false;
+-    constructor(tui, currentModel, modelRuntime, scopedModels, onSelect, onCancel, initialSearchInput, onSelectAsDefault, defaultModel) {
++    availableRows;
++    constructor(tui, currentModel, modelRuntime, scopedModels, onSelect, onCancel, initialSearchInput, onSelectAsDefault, defaultModel, availableRows) {
+         super();
+         this.tui = tui;
+         this.currentModel = currentModel;
+@@ -55,6 +56,7 @@ export class ModelSelectorComponent extends Container {
+         this.onSelectCallback = onSelect;
+         this.onSelectAsDefaultCallback = onSelectAsDefault;
+         this.onCancelCallback = onCancel;
++        this.availableRows = availableRows;
+         // Add top border
+         this.addChild(new DynamicBorder());
+         this.addChild(new Spacer(1));
+@@ -89,7 +91,9 @@ export class ModelSelectorComponent extends Container {
          this.addChild(new Spacer(1));
          // Hint
          if (this.onSelectAsDefaultCallback) {
@@ -1941,7 +1963,7 @@ index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..a825455a0e54d047f865fa16a4737a87
          }
          // Add bottom border
          this.addChild(new DynamicBorder());
-@@ -230,10 +232,26 @@ export class ModelSelectorComponent extends Container {
+@@ -230,10 +234,26 @@ export class ModelSelectorComponent extends Container {
      }
      filterModels(query, preferredModel) {
          if (query) {
@@ -1969,10 +1991,15 @@ index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..a825455a0e54d047f865fa16a4737a87
              if (this.isDefaultSearch(query)) {
                  const defaultItems = this.activeModels.filter((item) => this.isDefaultModel(item.model));
                  const defaultKeys = new Set(defaultItems.map((item) => `${item.provider}\0${item.id}`));
-@@ -265,23 +283,35 @@ export class ModelSelectorComponent extends Container {
+@@ -261,27 +281,39 @@ export class ModelSelectorComponent extends Container {
+             this.selectedIndex = query ? 0 : Math.min(this.selectedIndex, Math.max(0, this.filteredModels.length - 1));
+         this.updateList();
+     }
+-    updateList() {
++    updateList(maxVisible = MAX_VISIBLE) {
          this.listContainer.clear();
-         const startIndex = Math.max(0, Math.min(this.selectedIndex - Math.floor(MAX_VISIBLE / 2), this.filteredModels.length - MAX_VISIBLE));
-         const endIndex = Math.min(startIndex + MAX_VISIBLE, this.filteredModels.length);
+-        const startIndex = Math.max(0, Math.min(this.selectedIndex - Math.floor(MAX_VISIBLE / 2), this.filteredModels.length - MAX_VISIBLE));
+-        const endIndex = Math.min(startIndex + MAX_VISIBLE, this.filteredModels.length);
 -        // Show visible slice of filtered models
 -        for (let i = startIndex; i < endIndex; i++) {
 -            const item = this.filteredModels[i];
@@ -1990,6 +2017,8 @@ index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..a825455a0e54d047f865fa16a4737a87
 -            const providerBadge = theme.fg("muted", `[${item.provider}]`);
 -            const line = `${cursor}${currentMarker}${modelText}${nameText} ${providerBadge}${defaultBadge}`;
 -            this.listContainer.addChild(new Text(line, 0, 0));
++        const startIndex = Math.max(0, Math.min(this.selectedIndex - Math.floor(maxVisible / 2), this.filteredModels.length - maxVisible));
++        const endIndex = Math.min(startIndex + maxVisible, this.filteredModels.length);
 +        // Kimchi owns the shared /model and vision-switch table renderer.
 +        // Keep a native list fallback for SDK consumers without that adapter.
 +        const descriptions = process.__kimchiModelDescriptions instanceof Map ? process.__kimchiModelDescriptions : undefined;
@@ -2022,6 +2051,37 @@ index eb38050ceaaa299b9c41f6a1a4f55c647c3aa278..a825455a0e54d047f865fa16a4737a87
          }
          // Add scroll indicator if needed
          if (startIndex > 0 || endIndex < this.filteredModels.length) {
+@@ -301,14 +333,29 @@ export class ModelSelectorComponent extends Container {
+         }
+         else {
+             const selected = this.filteredModels[this.selectedIndex];
++            const description = rows[this.selectedIndex].description;
+             this.listContainer.addChild(new Spacer(1));
+-            this.listContainer.addChild(new Text(theme.fg("muted", `  Model Name: ${selected.model.name}`), 0, 0));
++            this.listContainer.addChild(new Text(theme.fg("muted", `  Model Name:  ${selected.model.name}`), 0, 0));
++            if (description) {
++                this.listContainer.addChild(new Text(theme.fg("muted", `  Description: ${description}`), 0, 0));
++            }
+         }
+         if (this.refreshStatusMessage) {
+             this.listContainer.addChild(new Spacer(1));
+             this.listContainer.addChild(new Text(theme.fg(this.refreshStatusSuccess ? "success" : "muted", `  ${this.refreshStatusMessage}`), 0, 0));
+         }
+     }
++    render(width) {
++        const rows = this.availableRows?.(width) || Infinity;
++        let visible = Math.min(MAX_VISIBLE, this.filteredModels.length);
++        this.updateList(visible);
++        let lines = super.render(width);
++        while (lines.length > rows && visible > 1) {
++            this.updateList(--visible);
++            lines = super.render(width);
++        }
++        return lines;
++    }
+     handleInput(keyData) {
+         const kb = getKeybindings();
+         const pageIndex = getSelectPageIndex(kb, keyData, this.selectedIndex, this.filteredModels.length, MAX_VISIBLE);
 diff --git a/dist/modes/interactive/components/prompt-scroll.js b/dist/modes/interactive/components/prompt-scroll.js
 new file mode 100644
 index 0000000000000000000000000000000000000000..b3438dc6ce042f9a9332cf1814282885897a096f
@@ -2550,7 +2610,7 @@ index ec6a2f63b7478eb3025314fed81f22d7afee2250..1dfedb98f2e5732f7b77430f6a1f4808
          this.hideComponent = false;
          if (this.hasRendererDefinition()) {
 diff --git a/dist/modes/interactive/interactive-mode.js b/dist/modes/interactive/interactive-mode.js
-index cbd936501adcf0663f06ab29c1e5466207350f64..f33a8ff7bad9183be0cae68ba61e3df4c23bc055 100644
+index cbd936501adcf0663f06ab29c1e5466207350f64..e60b3df71e338d24ae61a25ea622a019686dc254 100644
 --- a/dist/modes/interactive/interactive-mode.js
 +++ b/dist/modes/interactive/interactive-mode.js
 @@ -547,7 +547,11 @@ export class InteractiveMode {
@@ -2991,7 +3051,7 @@ index cbd936501adcf0663f06ab29c1e5466207350f64..f33a8ff7bad9183be0cae68ba61e3df4
              return { component: selector, focus: selector };
          });
      }
-@@ -4640,7 +4880,10 @@ export class InteractiveMode {
+@@ -4640,10 +4880,13 @@ export class InteractiveMode {
              };
              const defaultProvider = this.settingsManager.getDefaultProvider();
              const defaultModel = this.settingsManager.getDefaultModel();
@@ -3002,7 +3062,11 @@ index cbd936501adcf0663f06ab29c1e5466207350f64..f33a8ff7bad9183be0cae68ba61e3df4
 +            const selector = new ModelSelectorComponent(this.ui, this.session.model, this.session.modelRuntime, this.session.scopedModels, (model) => selectModel(model, true), () => {
                  done();
                  this.ui.requestRender();
-             }, initialSearchInput, (model) => selectModel(model, true), defaultProvider && defaultModel ? { provider: defaultProvider, id: defaultModel } : undefined);
+-            }, initialSearchInput, (model) => selectModel(model, true), defaultProvider && defaultModel ? { provider: defaultProvider, id: defaultModel } : undefined);
++            }, initialSearchInput, (model) => selectModel(model, true), defaultProvider && defaultModel ? { provider: defaultProvider, id: defaultModel } : undefined, (width) => this.extensionDialogAvailableRows(width));
+             return { component: selector, focus: selector, dispose: () => selector.dispose() };
+         });
+     }
 @@ -5613,7 +5856,12 @@ export class InteractiveMode {
          const outputPath = this.getPathCommandArgument(text, "/export");
          try {

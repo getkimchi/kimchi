@@ -53,6 +53,12 @@ const ESSENTIAL_TEXT_TOKENS: readonly string[] = ["text"]
 const DARK_TEXT_HEX = "#333333"
 const LIGHT_TEXT_HEX = "#CCCCCC"
 
+// ctx.ui.theme is a proxy whose identity never changes, so the color Map of the
+// theme behind it tells one loaded Theme from the next.
+function loadedThemeKey(ctx: ExtensionContext): unknown {
+	return (ctx.ui.theme as unknown as { fgAnsi?: unknown }).fgAnsi
+}
+
 export default function kimchiMinimalTintsExtension(pi: ExtensionAPI) {
 	const applyTints = (ctx: ExtensionContext) => {
 		const baseBg: Rgb = getProbedBackground() ?? estimateTerminalBackground()
@@ -98,6 +104,25 @@ export default function kimchiMinimalTintsExtension(pi: ExtensionAPI) {
 
 	pi.on("session_start", (_event, ctx: ExtensionContext) => {
 		if (getActiveThemeName() === "kimchi-minimal") applyTints(ctx)
+
+		// Pi loads a fresh Theme after session_start when it replaces a session
+		// (/clear, /new, /resume), which drops the tints applied above. Pi
+		// invalidates the TUI on every theme load, so this zero-height widget
+		// tints each new Theme before it is drawn.
+		if (ctx.mode === "tui") {
+			let tintedTheme = loadedThemeKey(ctx)
+			ctx.ui.setWidget("kimchi-tints-sensor", () => ({
+				invalidate(): void {
+					const loadedTheme = loadedThemeKey(ctx)
+					if (loadedTheme === tintedTheme) return
+					tintedTheme = loadedTheme
+					if (ctx.ui.theme.name === "kimchi-minimal") applyTints(ctx)
+				},
+				render(): string[] {
+					return []
+				},
+			}))
+		}
 
 		unsubscribeThemeChange?.()
 		unsubscribeThemeChange = onThemeChange((newName) => {

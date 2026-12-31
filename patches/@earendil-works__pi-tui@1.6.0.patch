@@ -5,6 +5,8 @@
 # Upstream: none yet. No matching upstream issue exists for the selection
 #   soft-wrap copy behavior; report it to https://github.com/earendil-works/pi
 #   before the next pi-tui upgrade.
+# Multi-image upstream: no matching issue or fix through pi-tui 1.12.0 / main
+#   on 2026-12-28. earendil-works/pi#12548 covers different ID and scrollback bugs.
 # Changes:
 #   - Account for stroke width in Box/Text/Markdown rendering (applyStrokeToLine),
 #     including Box.handleMouse() so mouse hit-testing matches render().
@@ -30,6 +32,16 @@
 #     stale continuation mark and paragraphs stay separate. The ambiguity
 #     rule is a one-way ratchet in the safe direction: a value that turns
 #     ambiguous stays degraded ("\n" fallback) until the 50k wipe.
+#   - (2026-12-30) multiple Kitty images on one fullscreen line: one complete-
+#     transmission walker shares per-image rows, columns and pixel metadata;
+#     one crop function preserves existing source bands; the tallest image
+#     supplies visibility; alt-screen caches and evicts every upload separately.
+#   - (2026-12-30) primary-scroll images stop above the jump-to-latest label,
+#     using each image's current y/h/r and the primary clip's column range.
+#   - (2026-12-30) overlays remove only intersecting Kitty transmissions;
+#     compositeTuiLine checks each image rather than their union and preserves
+#     every complete transmission through text slicing. This compositor hunk
+#     must stay in the patch because layout, HStack and the label call it directly.
 #   - (Removed 2026-10-15: the KIMCHI_WHEEL_SCROLL_LINES env fallback matched
 #     upstream pi-tui's native WheelScrollAccelerator/"auto" mode plus the
 #     fullscreenWheelScrollLines setting, making the branch unreachable.)
@@ -45,9 +57,8 @@
 #   simplify back to last-writer-wins, which can delete a real newline.
 # Removal: delete when the pinned Pi TUI release provides these behaviors.
 # History: see patches/CHANGELOG.md.
-#
 diff --git a/dist/components/box.js b/dist/components/box.js
-index 34a6411..251aaf2 100644
+index 20e84a156899b613b4e44dd37d21f27227c4c355..9e1df855f4b4ef6dadc8292e631d2365ee00bfe9 100644
 --- a/dist/components/box.js
 +++ b/dist/components/box.js
 @@ -1,5 +1,5 @@
@@ -98,8 +109,9 @@ index 34a6411..251aaf2 100644
      }
  }
  //# sourceMappingURL=box.js.map
+\ No newline at end of file
 diff --git a/dist/components/markdown.js b/dist/components/markdown.js
-index 8e3a306..74b2b77 100644
+index 609f249725058d088dc767176f1b04625efb1b4d..ae7809f38dba253a3e17c232ee5fef9272ba3369 100644
 --- a/dist/components/markdown.js
 +++ b/dist/components/markdown.js
 @@ -2,7 +2,7 @@ import { Marked, Tokenizer } from "marked";
@@ -194,7 +206,7 @@ index 8e3a306..74b2b77 100644
                      }
                  }
 diff --git a/dist/components/text.js b/dist/components/text.js
-index b326b1c..9667899 100644
+index 7e995a3ab8c67ddf9f9b54527e1a9361585929ab..48ee8990206827b15d3ad92852bfd40320313859 100644
 --- a/dist/components/text.js
 +++ b/dist/components/text.js
 @@ -1,4 +1,4 @@
@@ -249,20 +261,380 @@ index b326b1c..9667899 100644
              emptyLines.push(line);
          }
          const result = [...emptyLines, ...contentLines, ...emptyLines];
+diff --git a/dist/terminal-image.d.ts b/dist/terminal-image.d.ts
+index 5f611e35c5077c07a4aea0e48e429d707a9b8ede..bb3312ab88ada2283444890f4cdf3be6d2da7273 100644
+--- a/dist/terminal-image.d.ts
++++ b/dist/terminal-image.d.ts
+@@ -91,24 +91,38 @@ export interface KittyImageMetadata extends ImageCellSize {
+     widthPx: number;
+     heightPx: number;
+ }
++export interface KittyImageTransmission {
++    start: number;
++    end: number;
++    controls: string;
++    metadata?: KittyImageMetadata & {
++        transmissionGeneration: number;
++    };
++    startCol: number;
++    endCol: number;
++    rows?: number;
++}
+ export interface KittyImagePlacement {
+     imageId: number;
+     transmissionGeneration: number;
+     transmissionBytes: number;
+     estimatedDecodedBytes: number;
+-    rows: number;
+     sequence: string;
+-    replacementLine: string;
++    start: number;
++    end: number;
+ }
+ export declare function registerKittyImageMetadata(metadata: KittyImageMetadata): void;
+ /** Return the row height of the tallest Kitty image registered so far. */
+ export declare function getMaxKittyImageRows(): number;
+ export declare function getKittyImageMetadata(line: string): KittyImageMetadata | undefined;
+-/** Read the number of rows covered by an image placement without scanning its payload. */
++/** Walk complete Kitty transmissions, treating continuation chunks as part of their first command. */
++export declare function getKittyImageTransmissions(line: string): KittyImageTransmission[];
++/** Read the tallest row count covered by the image placements on a line. */
+ export declare function getKittyImagePlacementRows(line: string): number | undefined;
+-/** Build a placement-only command for an image line emitted by {@link renderImage}. */
+-export declare function getKittyImagePlacement(line: string): KittyImagePlacement | undefined;
+-export declare function cropKittyImageLine(line: string, hiddenRows: number, visibleRows: number): string;
++/** Build placement-only commands and their byte ranges for every image on a line. */
++export declare function getKittyImagePlacements(line: string): KittyImagePlacement[];
++/** Crop every Kitty image, optionally limiting the bottom crop to a column range. */
++export declare function cropKittyImageLine(line: string, hiddenRows: number, visibleRows: number, startCol?: number, endCol?: number): string;
+ export declare function calculateImageCellSize(imageDimensions: ImageDimensions, maxWidthCells: number, maxHeightCells?: number, cellDimensions?: CellDimensions, optimizeAspectRatio?: boolean): ImageCellSize;
+ export declare function calculateImageRows(imageDimensions: ImageDimensions, targetWidthCells: number, cellDimensions?: CellDimensions): number;
+ export declare function getPngDimensions(base64Data: string): ImageDimensions | null;
+diff --git a/dist/terminal-image.js b/dist/terminal-image.js
+index ecac64ba6666f8c28943ff8e5bdd6870460bc77b..f7cd1b6ee07a3422c234319f8a93f47826bb2952 100644
+--- a/dist/terminal-image.js
++++ b/dist/terminal-image.js
+@@ -171,14 +171,18 @@ export function isImageLine(line) {
+ export function getImageLineExtent(line) {
+     const kittyStart = line.indexOf(KITTY_PREFIX);
+     if (kittyStart !== -1) {
+-        const controls = /\x1b_G([^;]*);/.exec(line)?.[1] ?? "";
+-        const columnValue = /(?:^|,)c=(\d+)(?:,|$)/.exec(controls)?.[1];
+-        const columns = columnValue === undefined
+-            ? getRegisteredKittyImageMetadataFromControls(controls)?.columns
+-            : Number.parseInt(columnValue, 10);
+-        const startCol = visibleWidth(line.slice(0, kittyStart));
+-        const rows = getKittyImagePlacementRows(line) ?? 1;
+-        return { firstRow: 0, lastRow: rows - 1, startCol, endCol: startCol + (columns ?? Infinity) };
++        const transmissions = getKittyImageTransmissions(line);
++        if (transmissions.length > 0) {
++            let lastRow = 0;
++            for (const transmission of transmissions)
++                lastRow = Math.max(lastRow, (transmission.rows ?? 1) - 1);
++            return {
++                firstRow: 0,
++                lastRow,
++                startCol: Math.min(...transmissions.map((transmission) => transmission.startCol)),
++                endCol: Math.max(...transmissions.map((transmission) => transmission.endCol)),
++            };
++        }
+     }
+     const iterm2Start = line.indexOf(ITERM2_PREFIX);
+     if (iterm2Start === -1)
+@@ -303,9 +307,53 @@ function getRegisteredKittyImageMetadataFromControls(controls) {
+     const imageId = /(?:^|,)i=(\d+)(?:,|$)/.exec(controls)?.[1];
+     return imageId === undefined ? undefined : kittyImageMetadata.get(Number.parseInt(imageId, 10));
+ }
+-function getRegisteredKittyImageMetadata(line) {
+-    const controls = /\x1b_G([^;]*);/.exec(line)?.[1];
+-    return controls === undefined ? undefined : getRegisteredKittyImageMetadataFromControls(controls);
++/** Walk complete Kitty transmissions, treating continuation chunks as part of their first command. */
++export function getKittyImageTransmissions(line) {
++    const transmissions = [];
++    let offset = 0;
++    let startCol = 0;
++    while (offset < line.length) {
++        const start = line.indexOf(KITTY_PREFIX, offset);
++        startCol += visibleWidth(line.slice(offset, start === -1 ? line.length : start));
++        if (start === -1)
++            break;
++        const controlsEnd = line.indexOf(";", start + KITTY_PREFIX.length);
++        if (controlsEnd === -1)
++            break;
++        const controls = line.slice(start + KITTY_PREFIX.length, controlsEnd);
++        let commandStart = start;
++        let commandControls = controls;
++        let end;
++        while (true) {
++            const terminator = line.indexOf("\x1b\\", commandStart + KITTY_PREFIX.length);
++            if (terminator === -1)
++                return transmissions;
++            end = terminator + 2;
++            if (!/(?:^|,)m=1(?:,|$)/.test(commandControls))
++                break;
++            commandStart = end;
++            if (!line.startsWith(KITTY_PREFIX, commandStart))
++                return transmissions;
++            const chunkControlsEnd = line.indexOf(";", commandStart + KITTY_PREFIX.length);
++            if (chunkControlsEnd === -1)
++                return transmissions;
++            commandControls = line.slice(commandStart + KITTY_PREFIX.length, chunkControlsEnd);
++        }
++        const metadata = getRegisteredKittyImageMetadataFromControls(controls);
++        const columnValue = /(?:^|,)c=(\d+)(?:,|$)/.exec(controls)?.[1];
++        const columns = columnValue === undefined ? metadata?.columns : Number.parseInt(columnValue, 10);
++        transmissions.push({
++            start,
++            end,
++            controls,
++            metadata,
++            startCol,
++            endCol: startCol + (columns ?? Infinity),
++            rows: getExplicitKittyImageRows(controls) ?? metadata?.rows,
++        });
++        offset = end;
++    }
++    return transmissions;
+ }
+ function getExplicitKittyImageRows(controls) {
+     const value = /(?:^|,)r=(\d+)(?:,|$)/.exec(controls)?.[1];
+@@ -314,19 +362,20 @@ function getExplicitKittyImageRows(controls) {
+     const rows = Number.parseInt(value, 10);
+     return rows > 0 ? rows : undefined;
+ }
+-function getKittyImageRowsFromControls(controls, fallbackRows) {
+-    return getExplicitKittyImageRows(controls) ?? fallbackRows;
+-}
+ export function getKittyImageMetadata(line) {
+-    const metadata = getRegisteredKittyImageMetadata(line);
+-    if (!metadata)
++    let tallest;
++    for (const transmission of getKittyImageTransmissions(line)) {
++        if (transmission.metadata && (tallest === undefined || transmission.metadata.rows > tallest.rows))
++            tallest = transmission.metadata;
++    }
++    if (!tallest)
+         return undefined;
+     return {
+-        imageId: metadata.imageId,
+-        columns: metadata.columns,
+-        rows: metadata.rows,
+-        widthPx: metadata.widthPx,
+-        heightPx: metadata.heightPx,
++        imageId: tallest.imageId,
++        columns: tallest.columns,
++        rows: tallest.rows,
++        widthPx: tallest.widthPx,
++        heightPx: tallest.heightPx,
+     };
+ }
+ const KITTY_PLACEMENT_CONTROL_KEYS = new Set([
+@@ -348,70 +397,83 @@ const KITTY_PLACEMENT_CONTROL_KEYS = new Set([
+     "H",
+     "V",
+ ]);
+-/** Read the number of rows covered by an image placement without scanning its payload. */
++/** Read the tallest row count covered by the image placements on a line. */
+ export function getKittyImagePlacementRows(line) {
+-    const controls = /\x1b_G([^;]*);/.exec(line)?.[1];
+-    if (controls === undefined)
+-        return undefined;
+-    const explicitRows = getExplicitKittyImageRows(controls);
+-    if (explicitRows !== undefined)
+-        return explicitRows;
+-    return getRegisteredKittyImageMetadataFromControls(controls)?.rows;
+-}
+-/** Build a placement-only command for an image line emitted by {@link renderImage}. */
+-export function getKittyImagePlacement(line) {
+-    const match = /\x1b_G([^;]*);/.exec(line);
+-    if (!match)
+-        return undefined;
+-    const metadata = getRegisteredKittyImageMetadataFromControls(match[1]);
+-    if (!metadata)
+-        return undefined;
+-    let commandStart = match.index;
+-    let commandControls = match[1];
+-    let transmissionEnd;
+-    while (true) {
+-        const terminator = line.indexOf("\x1b\\", commandStart + KITTY_PREFIX.length);
+-        if (terminator === -1)
+-            return undefined;
+-        transmissionEnd = terminator + 2;
+-        if (!/(?:^|,)m=1(?:,|$)/.test(commandControls))
+-            break;
+-        commandStart = transmissionEnd;
+-        if (!line.startsWith(KITTY_PREFIX, commandStart))
+-            return undefined;
+-        const controlsEnd = line.indexOf(";", commandStart + KITTY_PREFIX.length);
+-        if (controlsEnd === -1)
+-            return undefined;
+-        commandControls = line.slice(commandStart + KITTY_PREFIX.length, controlsEnd);
++    let tallest;
++    for (const transmission of getKittyImageTransmissions(line)) {
++        if (transmission.rows !== undefined)
++            tallest = Math.max(tallest ?? 0, transmission.rows);
++    }
++    return tallest;
++}
++/** Build placement-only commands and their byte ranges for every image on a line. */
++export function getKittyImagePlacements(line) {
++    const placements = [];
++    for (const transmission of getKittyImageTransmissions(line)) {
++        const metadata = transmission.metadata;
++        if (!metadata)
++            continue;
++        const controls = transmission.controls
++            .split(",")
++            .filter((control) => KITTY_PLACEMENT_CONTROL_KEYS.has(control.split("=", 1)[0] ?? ""));
++        placements.push({
++            imageId: metadata.imageId,
++            transmissionGeneration: metadata.transmissionGeneration,
++            transmissionBytes: transmission.end - transmission.start,
++            estimatedDecodedBytes: metadata.widthPx * metadata.heightPx * 4,
++            sequence: `\x1b_Ga=p,q=2,${controls.join(",")}\x1b\\`,
++            start: transmission.start,
++            end: transmission.end,
++        });
+     }
+-    const controls = match[1]
+-        .split(",")
+-        .filter((control) => KITTY_PLACEMENT_CONTROL_KEYS.has(control.split("=", 1)[0] ?? ""));
+-    const sequence = `\x1b_Ga=p,q=2,${controls.join(",")}\x1b\\`;
+-    return {
+-        imageId: metadata.imageId,
+-        transmissionGeneration: metadata.transmissionGeneration,
+-        transmissionBytes: transmissionEnd - match.index,
+-        estimatedDecodedBytes: metadata.widthPx * metadata.heightPx * 4,
+-        rows: getKittyImageRowsFromControls(match[1], metadata.rows),
+-        sequence,
+-        replacementLine: `${line.slice(0, match.index)}${sequence}${line.slice(transmissionEnd)}`,
+-    };
++    return placements;
+ }
+-export function cropKittyImageLine(line, hiddenRows, visibleRows) {
+-    const metadata = getKittyImageMetadata(line);
+-    const match = /\x1b_G([^;]*);/.exec(line);
+-    if (!metadata || !match || hiddenRows < 0 || hiddenRows >= metadata.rows || visibleRows <= 0)
+-        return line;
+-    const croppedRows = Math.min(visibleRows, metadata.rows - hiddenRows);
+-    if (hiddenRows === 0 && croppedRows === metadata.rows)
++/** Crop every Kitty image, optionally limiting the bottom crop to a column range. */
++export function cropKittyImageLine(line, hiddenRows, visibleRows, startCol = 0, endCol = Infinity) {
++    if (hiddenRows < 0 || visibleRows < 0 || (hiddenRows > 0 && visibleRows === 0))
+         return line;
+-    const sourceY = Math.floor((metadata.heightPx * hiddenRows) / metadata.rows);
+-    const sourceEnd = Math.ceil((metadata.heightPx * (hiddenRows + croppedRows)) / metadata.rows);
+-    const sourceHeight = Math.max(1, Math.min(metadata.heightPx, sourceEnd) - sourceY);
+-    const controls = match[1].split(",").filter((control) => !/^[yhr]=/.test(control));
+-    controls.push(`y=${sourceY}`, `h=${sourceHeight}`, `r=${croppedRows}`);
+-    return `${line.slice(0, match.index)}\x1b_G${controls.join(",")};${line.slice(match.index + match[0].length)}`;
++    const transmissions = getKittyImageTransmissions(line);
++    let offset = 0;
++    let result = "";
++    let changed = false;
++    for (const transmission of transmissions) {
++        result += line.slice(offset, transmission.start);
++        offset = transmission.end;
++        const original = line.slice(transmission.start, transmission.end);
++        const metadata = transmission.metadata;
++        const currentRows = transmission.rows;
++        if (!metadata || currentRows === undefined || transmission.startCol < startCol || transmission.startCol >= endCol) {
++            result += original;
++            continue;
++        }
++        if (visibleRows === 0 || (hiddenRows > 0 && hiddenRows >= metadata.rows && transmissions.length > 1)) {
++            changed = true;
++            continue;
++        }
++        if (hiddenRows >= metadata.rows || (hiddenRows === 0 && currentRows <= visibleRows)) {
++            result += original;
++            continue;
++        }
++        const preserveCurrentCrop = hiddenRows === 0;
++        const fullRows = preserveCurrentCrop ? currentRows : metadata.rows;
++        const baseY = preserveCurrentCrop
++            ? Number.parseInt(/(?:^|,)y=(\d+)(?:,|$)/.exec(transmission.controls)?.[1] ?? "0", 10)
++            : 0;
++        const fullHeight = preserveCurrentCrop
++            ? Number.parseInt(/(?:^|,)h=(\d+)(?:,|$)/.exec(transmission.controls)?.[1] ?? `${metadata.heightPx}`, 10)
++            : metadata.heightPx;
++        const croppedRows = Math.min(visibleRows, fullRows - hiddenRows);
++        const sourceY = baseY + (preserveCurrentCrop ? 0 : Math.floor((fullHeight * hiddenRows) / fullRows));
++        const sourceEnd = baseY + Math.ceil((fullHeight * (hiddenRows + croppedRows)) / fullRows);
++        const sourceHeight = Math.max(1, Math.min(baseY + fullHeight, sourceEnd) - sourceY);
++        const controls = transmission.controls.split(",").filter((control) => !/^[yhr]=/.test(control));
++        controls.push(`y=${sourceY}`, `h=${sourceHeight}`, `r=${croppedRows}`);
++        const payloadStart = transmission.start + KITTY_PREFIX.length + transmission.controls.length + 1;
++        const cropped = `${KITTY_PREFIX}${controls.join(",")};${line.slice(payloadStart, transmission.end)}`;
++        result += cropped;
++        changed ||= cropped !== original;
++    }
++    return changed ? result + line.slice(offset) : line;
+ }
+ function chooseLessDistortedCellCount(upperCount, idealCount) {
+     if (upperCount <= 1)
 diff --git a/dist/tui-alt-screen.js b/dist/tui-alt-screen.js
-index f95e4e9..6a3df6a 100644
+index e826d3ddaf6e7d936a851c1a7c166a4c123ffe84..6a260057394bc601527c0d09b8067e9250169e58 100644
 --- a/dist/tui-alt-screen.js
 +++ b/dist/tui-alt-screen.js
-@@ -7,7 +7,7 @@ import { getLayoutBoxesAt, getScrollbarGeometry, getScrollViewBox, getScrollView
+@@ -5,9 +5,9 @@ import { getKeybindings } from "./keybindings.js";
+ import { isKeyRelease } from "./keys.js";
+ import { getLayoutBoxesAt, getScrollbarGeometry, getScrollViewBox, getScrollViewsAt, renderLayoutFrame, } from "./layout.js";
  import { getLayoutNode } from "./layout-node.js";
- import { deleteAllKittyImages, deleteAllKittyPlacements, deleteKittyImage, getCapabilities, getKittyImagePlacement, getKittyImagePlacementRows, isImageLine, setCapabilities, } from "./terminal-image.js";
+-import { deleteAllKittyImages, deleteAllKittyPlacements, deleteKittyImage, getCapabilities, getKittyImagePlacement, getKittyImagePlacementRows, isImageLine, setCapabilities, } from "./terminal-image.js";
++import { cropKittyImageLine, deleteAllKittyImages, deleteAllKittyPlacements, deleteKittyImage, getCapabilities, getKittyImagePlacements, getKittyImagePlacementRows, isImageLine, setCapabilities, } from "./terminal-image.js";
  import { Container, CURSOR_MARKER, compositeTuiLine, dispatchMouseEvent, retargetMouseEvent, TuiBase, VIEWPORT_TUI, } from "./tui.js";
 -import { extractAnsiCode, getGraphemeCellRange, getOsc8LinkAtColumn, getWordSegmenter, sliceByColumn, stripTerminalSequences, truncateToWidth, visibleWidth, } from "./utils.js";
 +import { extractAnsiCode, getGraphemeCellRange, getOsc8LinkAtColumn, getWordSegmenter, sliceByColumn, softWrapJoin, stripTerminalSequences, truncateToWidth, visibleWidth, } from "./utils.js";
  import { WheelScrollAccelerator } from "./wheel-scroll.js";
  const ENTER_ALT_SCREEN = "\x1b[?1049h";
  const EXIT_ALT_SCREEN = "\x1b[?1049l";
-@@ -1225,13 +1225,27 @@ export class TuiAltScreen extends TuiBase {
+@@ -248,22 +248,29 @@ export class TuiAltScreen extends TuiBase {
+     prepareKittyScreen(screen) {
+         const visibleImageIds = new Set();
+         const lines = screen.map((line) => {
+-            const placement = getKittyImagePlacement(line);
+-            if (!placement)
++            const placements = getKittyImagePlacements(line);
++            if (placements.length === 0)
+                 return line;
+-            visibleImageIds.add(placement.imageId);
+-            const cachedImage = this.uploadedKittyImages.get(placement.imageId);
+-            const nextCachedImage = {
+-                transmissionGeneration: placement.transmissionGeneration,
+-                transmissionBytes: placement.transmissionBytes,
+-                estimatedDecodedBytes: placement.estimatedDecodedBytes,
+-            };
+-            if (cachedImage)
+-                this.uploadedKittyImages.delete(placement.imageId);
+-            this.uploadedKittyImages.set(placement.imageId, nextCachedImage);
+-            return cachedImage?.transmissionGeneration === placement.transmissionGeneration
+-                ? placement.replacementLine
+-                : line;
++            let offset = 0;
++            let nextLine = "";
++            for (const placement of placements) {
++                visibleImageIds.add(placement.imageId);
++                const cachedImage = this.uploadedKittyImages.get(placement.imageId);
++                const nextCachedImage = {
++                    transmissionGeneration: placement.transmissionGeneration,
++                    transmissionBytes: placement.transmissionBytes,
++                    estimatedDecodedBytes: placement.estimatedDecodedBytes,
++                };
++                if (cachedImage)
++                    this.uploadedKittyImages.delete(placement.imageId);
++                this.uploadedKittyImages.set(placement.imageId, nextCachedImage);
++                nextLine += line.slice(offset, placement.start);
++                nextLine += cachedImage?.transmissionGeneration === placement.transmissionGeneration
++                    ? placement.sequence
++                    : line.slice(placement.start, placement.end);
++                offset = placement.end;
++            }
++            return nextLine + line.slice(offset);
+         });
+         let cachedOffscreenImageCount = 0;
+         let cachedOffscreenTransmissionBytes = 0;
+@@ -1225,13 +1232,27 @@ export class TuiAltScreen extends TuiBase {
                  return undefined;
              sourceLines = box.scrollContentLines;
          }
@@ -293,8 +665,133 @@ index f95e4e9..6a3df6a 100644
          return text.length === 0 ? undefined : text;
      }
      async copySelectionToClipboard() {
+@@ -1420,7 +1441,7 @@ export class TuiAltScreen extends TuiBase {
+         if (!clip || clip.width <= 0 || clip.height <= 0)
+             return screen;
+         const row = clip.y + clip.height - 1;
+-        if (row >= screen.length || isImageLine(screen[row] ?? ""))
++        if (row >= screen.length)
+             return screen;
+         const scrollbarColumn = box ? getScrollbarGeometry(box)?.column : undefined;
+         const label = truncateToWidth(this.scrollToEndIndicator(), clip.width, "");
+@@ -1433,6 +1454,11 @@ export class TuiAltScreen extends TuiBase {
+         if (textWidth === 0)
+             return screen;
+         const result = [...screen];
++        for (let imageRow = Math.max(0, clip.y); imageRow <= row; imageRow++) {
++            if (!isImageLine(result[imageRow] ?? ""))
++                continue;
++            result[imageRow] = cropKittyImageLine(result[imageRow] ?? "", 0, row - imageRow, clip.x, rightEdge);
++        }
+         result[row] = compositeTuiLine(result[row] ?? "", text, column, textWidth, width);
+         this.scrollToEndIndicatorRect = { row, column, width: textWidth };
+         return result;
+diff --git a/dist/tui.js b/dist/tui.js
+index e36f266558d7310540dd03f67c567ea38cb1d14e..3a53a5085b7456ea669b8e5c199c5e5182029172 100644
+--- a/dist/tui.js
++++ b/dist/tui.js
+@@ -4,7 +4,7 @@
+ import { performance } from "node:perf_hooks";
+ import { isKeyRelease, matchesKey } from "./keys.js";
+ import { parseOscColorResponse, parseTerminalColorSchemeReport, } from "./terminal-colors.js";
+-import { getCapabilities, getImageLineExtent, getMaxKittyImageRows, isImageLine, setCellDimensions, stripImageSequences, } from "./terminal-image.js";
++import { getCapabilities, getImageLineExtent, getKittyImageTransmissions, getMaxKittyImageRows, isImageLine, setCellDimensions, stripImageSequences, } from "./terminal-image.js";
+ import { extractSegments, normalizeTerminalOutput, sliceByColumn, sliceWithWidth, visibleWidth } from "./utils.js";
+ /**
+  * Dispatch an event to a component and retain the exact target and coordinate
+@@ -180,11 +180,31 @@ export class Container {
+ const SEGMENT_RESET = "\x1b[0m\x1b]8;;\x07";
+ /** Composite overlay content into a terminal line at a fixed column. */
+ export function compositeTuiLine(baseLine, overlayLine, startCol, overlayWidth, totalWidth) {
+-    if (isImageLine(baseLine))
+-        return baseLine;
++    if (isImageLine(baseLine)) {
++        const transmissions = getKittyImageTransmissions(baseLine);
++        if (transmissions.length === 0 ||
++            transmissions.some((transmission) => transmission.startCol < startCol + overlayWidth && transmission.endCol > startCol))
++            return baseLine;
++    }
++    // The text slicer drops terminal image sequences. Preserve each complete Kitty transmission,
++    // including all continuation chunks, as one zero-column OSC placeholder. Non-images skip this work.
++    const images = new Map();
++    const preserveImages = (line) => {
++        if (!isImageLine(line))
++            return line;
++        let result = "", offset = 0;
++        for (const transmission of getKittyImageTransmissions(line)) {
++            const marker = `\x1b]1338;kimchi-image-${images.size};\x07`;
++            images.set(marker, line.slice(transmission.start, transmission.end));
++            result += line.slice(offset, transmission.start) + marker;
++            offset = transmission.end;
++        }
++        return result + line.slice(offset);
++    };
++    const hasImages = isImageLine(baseLine) || isImageLine(overlayLine);
+     const afterStart = startCol + overlayWidth;
+-    const base = extractSegments(baseLine, startCol, afterStart, totalWidth - afterStart, true);
+-    const overlay = sliceWithWidth(overlayLine, 0, overlayWidth, true);
++    const base = extractSegments(hasImages ? preserveImages(baseLine) : baseLine, startCol, afterStart, totalWidth - afterStart, true);
++    const overlay = sliceWithWidth(hasImages ? preserveImages(overlayLine) : overlayLine, 0, overlayWidth, true);
+     const beforePad = Math.max(0, startCol - base.beforeWidth);
+     const overlayPad = Math.max(0, overlayWidth - overlay.width);
+     const actualBeforeWidth = Math.max(startCol, base.beforeWidth);
+@@ -199,14 +219,39 @@ export function compositeTuiLine(baseLine, overlayLine, startCol, overlayWidth,
+         SEGMENT_RESET +
+         base.after +
+         " ".repeat(afterPad);
+-    return visibleWidth(result) <= totalWidth ? result : sliceByColumn(result, 0, totalWidth, true);
++    const restoreImages = (line) => line.replace(/\x1b\]1338;kimchi-image-\d+;\x07/g, (marker) => images.get(marker) ?? marker);
++    return visibleWidth(result) <= totalWidth
++        ? (hasImages ? restoreImages(result) : result)
++        : restoreImages(sliceByColumn(result, 0, totalWidth, true));
++}
++/** Remove only the Kitty transmissions that intersect an overlay, preserving all other bytes. */
++function hideKittyImagesUnderOverlay(line, imageRow, overlay) {
++    const transmissions = getKittyImageTransmissions(line);
++    if (transmissions.length === 0)
++        return undefined;
++    let result = "", offset = 0, changed = false;
++    for (const transmission of transmissions) {
++        result += line.slice(offset, transmission.start);
++        const lastRow = imageRow + (transmission.rows ?? 1) - 1;
++        if (imageRow < overlay.row + overlay.height &&
++            lastRow >= overlay.row &&
++            transmission.startCol < overlay.col + overlay.width &&
++            transmission.endCol > overlay.col) {
++            changed = true;
++        }
++        else {
++            result += line.slice(transmission.start, transmission.end);
++        }
++        offset = transmission.end;
++    }
++    return changed ? result + line.slice(offset) : line;
+ }
+ /**
+  * Drop image placements that intersect an overlay rectangle (`row` is viewport-relative).
+  * Terminals draw images above text, so an overlay cannot paint over them. The renderers delete a
+  * placement once its line changes and draw it again when the overlay no longer covers it.
+- * Images beside the overlay stay; on the row holding such an image's sequence the overlay is not
+- * drawn, because `compositeTuiLine` passes image lines through.
++ * Images beside the overlay stay and `compositeTuiLine` draws both on that row. Only an image
++ * whose horizontal extent intersects the overlay suppresses the overlay on its sequence row.
+  */
+ function hideImagesUnderOverlay(lines, overlay, viewportStart) {
+     if (overlay.height === 0)
+@@ -214,6 +259,11 @@ function hideImagesUnderOverlay(lines, overlay, viewportStart) {
+     // Kitty images extend downward, so an image line above the viewport can still reach into it.
+     for (let index = Math.max(0, viewportStart - getMaxKittyImageRows()); index < lines.length; index++) {
+         const line = lines[index];
++        const withoutCoveredKittyImages = hideKittyImagesUnderOverlay(line, index - viewportStart, overlay);
++        if (withoutCoveredKittyImages !== undefined) {
++            lines[index] = withoutCoveredKittyImages;
++            continue;
++        }
+         const extent = getImageLineExtent(line);
+         if (!extent)
+             continue;
 diff --git a/dist/utils.js b/dist/utils.js
-index 2f85790..253176c 100644
+index 20a0ec9b9a25b2f1a252503d3b8a85473c449ed4..3013875b308dac467434ab68a9df3a055f3ddaeb 100644
 --- a/dist/utils.js
 +++ b/dist/utils.js
 @@ -955,6 +955,58 @@ export function flattenLines(lines) {

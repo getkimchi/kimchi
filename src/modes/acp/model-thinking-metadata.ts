@@ -2,7 +2,7 @@ import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai"
 import type { AgentSession } from "@earendil-works/pi-coding-agent"
 import type { readModelThinkingLevelDefaults } from "../../config.js"
 import { isAutoRoutedModel } from "../../extensions/auto-model/constants.js"
-import { parseModelThinkingLevel } from "../../model-thinking.js"
+import { DEFAULT_MODEL_THINKING_LEVEL, parseModelThinkingLevel } from "../../model-thinking.js"
 import { getModelVirtualIdentity } from "../../models.js"
 import { refFromModel } from "../../shared/model-ref.js"
 import { clampToSelection, thinkingSelection } from "../../thinking-selection.js"
@@ -78,7 +78,7 @@ export function buildModelThinkingMeta(
 		? context.currentThinkingLevel
 		: (context.settingsManager.getModelThinkingLevel(model.provider, model.id) ??
 			context.settingsManager.getDefaultThinkingLevel() ??
-			context.currentThinkingLevel)
+			DEFAULT_MODEL_THINKING_LEVEL)
 	const currentValue = parseModelThinkingLevel(
 		clampToSelection(remembered ?? storedDefault ?? harnessFallback, selection),
 	)
