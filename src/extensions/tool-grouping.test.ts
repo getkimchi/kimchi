@@ -2601,7 +2601,7 @@ describe("fold render patches", () => {
 			const bottom = lines.findIndex((line) => line.includes("╰"))
 			expect(bottom).toBeGreaterThanOrEqual(0)
 			component.handleMouse(mouseEvent("move", 1, bottom, lines.length))
-			expect(write).toHaveBeenCalledWith("\x1b]22;pointer\x07")
+			expect(write).toHaveBeenCalledWith("\x1b]22;pointer\x07\x1b]22;hand2\x07")
 			expect(component.render(100).join("\n")).toContain("<accent>╰")
 			expect(component.handleMouse(mouseEvent("click", 1, bottom, lines.length))).toEqual({ handled: true })
 			expect(imageWidth(component.render(100).join("\n"))).toBeGreaterThan(smallWidth)
