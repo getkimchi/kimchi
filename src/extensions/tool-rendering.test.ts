@@ -106,10 +106,7 @@ const thumbnailMock = await vi.hoisted(async () => {
 	const { mockPreviewThumbnail } = await import("./__mocks__/thumbnail-preview.js")
 	return mockPreviewThumbnail()
 })
-vi.mock("./user-image-preview-thumbnail.js", () => ({
-	createPreviewThumbnail: thumbnailMock.create,
-	queuePreviewThumbnail: (job: () => void | Promise<void>) => thumbnailMock.jobs.push(job),
-}))
+vi.mock("./user-image-preview-thumbnail.js", () => thumbnailMock.module)
 
 const OSC133_A = "\x1b]133;A\x07"
 const OSC133_B = "\x1b]133;B\x07"
@@ -370,7 +367,7 @@ describe("user image previews", () => {
 
 		const host = getSideChatHostMock()
 		vi.mocked(host.requestRender).mockClear()
-		await finishNextThumbnail()
+		await finishNextThumbnail(thumbnailMock)
 		expect(host.requestRender).toHaveBeenCalled()
 		const ready = component.render(80)
 		expect(ready.find((line) => line.includes("╭"))).toBe(pendingTop)
@@ -940,13 +937,13 @@ describe("user image previews", () => {
 		addImage(sessionId, 1, { type: "image", data: "/9j/4AAQSkZJRg==", mimeType: "image/jpeg" })
 		const component = new UserMessageComponent("[Image #1] inspect this")
 		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(false)
-		await finishNextThumbnail()
+		await finishNextThumbnail(thumbnailMock)
 		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(false)
 
 		setImageTranscoder(() => png)
 		component.invalidate()
 		component.render(80)
-		await finishNextThumbnail()
+		await finishNextThumbnail(thumbnailMock)
 
 		expect(component.render(80).some((line) => line.includes(`;${png}\x1b\\`))).toBe(true)
 	})
@@ -963,7 +960,7 @@ describe("user image previews", () => {
 
 		const component = new UserMessageComponent("[Image #1] inspect this")
 		component.render(80)
-		await finishNextThumbnail()
+		await finishNextThumbnail(thumbnailMock)
 		const imageLine = component.render(80).find((line) => line.includes("\x1b_G"))
 
 		expect(transcoded).toEqual({ data: jpeg, mimeType: "image/jpeg" })
@@ -1038,7 +1035,7 @@ describe("user image previews", () => {
 
 		let lines = component.render(80)
 		if (thumbnailMock.jobs.length > 0) {
-			await finishNextThumbnail()
+			await finishNextThumbnail(thumbnailMock)
 			lines = component.render(80)
 		}
 

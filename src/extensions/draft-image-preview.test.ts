@@ -32,10 +32,7 @@ const thumbnailMock = await vi.hoisted(async () => {
 	const { mockPreviewThumbnail } = await import("./__mocks__/thumbnail-preview.js")
 	return mockPreviewThumbnail()
 })
-vi.mock("./user-image-preview-thumbnail.js", () => ({
-	createPreviewThumbnail: thumbnailMock.create,
-	queuePreviewThumbnail: (job: () => void | Promise<void>) => thumbnailMock.jobs.push(job),
-}))
+vi.mock("./user-image-preview-thumbnail.js", () => thumbnailMock.module)
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC"
 const color = (text: string) => text
@@ -143,7 +140,7 @@ describe("draft image preview overlay", () => {
 		expect(pendingTop).toBeDefined()
 		expect(pending).not.toContain("\x1b_G")
 		const requestRender = vi.spyOn(altScreen, "requestRender").mockImplementation(() => {})
-		await finishNextThumbnail()
+		await finishNextThumbnail(thumbnailMock)
 
 		expect(requestRender).toHaveBeenCalled()
 		const ready = draw()

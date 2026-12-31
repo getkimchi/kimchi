@@ -1,17 +1,25 @@
 import { vi } from "vitest"
+import type * as thumbnailModule from "../user-image-preview-thumbnail.js"
 
 export interface PreviewThumbnailMock {
 	jobs: Array<() => void | Promise<void>>
 	create: ReturnType<typeof vi.fn>
+	module: Pick<typeof thumbnailModule, "createPreviewThumbnail" | "queuePreviewThumbnail">
 }
-
-let currentMock: PreviewThumbnailMock | undefined
 
 export function mockPreviewThumbnail(): PreviewThumbnailMock {
 	const jobs: PreviewThumbnailMock["jobs"] = []
 	const create = vi.fn()
-	currentMock = { jobs, create }
-	return currentMock
+	return {
+		jobs,
+		create,
+		module: {
+			createPreviewThumbnail: create,
+			queuePreviewThumbnail: (job) => {
+				jobs.push(job)
+			},
+		},
+	}
 }
 
 export function resetPreviewThumbnailMock(mock: PreviewThumbnailMock): void {
@@ -19,8 +27,7 @@ export function resetPreviewThumbnailMock(mock: PreviewThumbnailMock): void {
 	mock.create.mockReset()
 }
 
-export async function finishNextThumbnail(mock = currentMock): Promise<void> {
-	if (!mock) throw new Error("thumbnail mock not installed")
+export async function finishNextThumbnail(mock: PreviewThumbnailMock): Promise<void> {
 	const job = mock.jobs.shift()
 	if (!job) throw new Error("thumbnail job missing")
 	await job()

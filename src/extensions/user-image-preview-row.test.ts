@@ -29,10 +29,7 @@ const thumbnailMock = await vi.hoisted(async () => {
 	const { mockPreviewThumbnail } = await import("./__mocks__/thumbnail-preview.js")
 	return mockPreviewThumbnail()
 })
-vi.mock("./user-image-preview-thumbnail.js", () => ({
-	createPreviewThumbnail: thumbnailMock.create,
-	queuePreviewThumbnail: (job: () => void | Promise<void>) => thumbnailMock.jobs.push(job),
-}))
+vi.mock("./user-image-preview-thumbnail.js", () => thumbnailMock.module)
 
 import { installUserImagePreviewHarnessPatch } from "./user-image-preview-harness.js"
 import {
@@ -293,7 +290,7 @@ describe("user image preview layout", () => {
 		expect(pending.complete).toBe(false)
 		expect(pending.lines.join("\n")).not.toContain("\x1b_G")
 		expect(thumbnailMock.create).not.toHaveBeenCalled()
-		await finishNextThumbnail()
+		await finishNextThumbnail(thumbnailMock)
 		const small = gallery([entry(1, "small", original)], { onImageReady }, renderer)
 		expect(onImageReady).toHaveBeenCalledOnce()
 		expect(thumbnailMock.create).toHaveBeenCalledWith(original, 520, 320)
@@ -317,7 +314,7 @@ describe("user image preview layout", () => {
 		thumbnailMock.create.mockResolvedValue({ content: thumbnail, dimensions })
 		const renderer = createUserImagePreviewGalleryRenderer()
 		gallery([entry(1, "small", original)], {}, renderer)
-		await finishNextThumbnail()
+		await finishNextThumbnail(thumbnailMock)
 		const rendered = gallery([entry(1, "small", original)], {}, renderer)
 		const image = rendered.lines.find((line) => line.includes("\x1b_G"))
 		if (!image) throw new Error("prepared image line missing")
@@ -375,7 +372,7 @@ describe("user image preview layout", () => {
 		const expandedWhilePending = gallery([entry(1, "expanded", original)], {}, renderer)
 		expect(expandedWhilePending.lines.some((line) => line.includes("\x1b_G"))).toBe(true)
 		gallery([entry(1, "small", original)], {}, renderer)
-		await finishNextThumbnail()
+		await finishNextThumbnail(thumbnailMock)
 		expectGrid(gallery([entry(1, "small", original)], {}, renderer), 41, 8)
 		expect(thumbnailMock.create).toHaveBeenCalledTimes(1)
 		expectGrid(gallery([entry(1, "expanded", original)], {}, renderer), 128, 30)
@@ -385,7 +382,7 @@ describe("user image preview layout", () => {
 		thumbnailMock.create.mockResolvedValue(undefined)
 		const fallbackRenderer = createUserImagePreviewGalleryRenderer()
 		gallery([entry(2, "small", original)], {}, fallbackRenderer)
-		await finishNextThumbnail()
+		await finishNextThumbnail(thumbnailMock)
 		expectGrid(gallery([entry(2, "small", original)], {}, fallbackRenderer), 41, 8)
 	})
 
@@ -393,7 +390,7 @@ describe("user image preview layout", () => {
 		const original = sourceWithSize(20, 1600)
 		const pending = gallery([entry(1, "small", original)])
 		expect(pending.complete).toBe(false)
-		await finishNextThumbnail()
+		await finishNextThumbnail(thumbnailMock)
 		expect(thumbnailMock.create).toHaveBeenCalledWith(original, expect.any(Number), 320)
 	})
 
@@ -402,7 +399,7 @@ describe("user image preview layout", () => {
 		const renderer = createUserImagePreviewGalleryRenderer()
 		thumbnailMock.create.mockResolvedValue(undefined)
 		gallery([entry(1, "small", original)], {}, renderer)
-		await finishNextThumbnail()
+		await finishNextThumbnail(thumbnailMock)
 
 		const fallback = gallery([entry(1, "small", original)], {}, renderer)
 		expect(fallback.complete).toBe(true)
@@ -413,7 +410,7 @@ describe("user image preview layout", () => {
 		const renderer = createUserImagePreviewGalleryRenderer()
 		const images = [entry(1, "small", sourceWithSize(480, 30)), entry(2, "small", sourceWithSize(20, 1600))]
 		gallery(images, {}, renderer)
-		await finishNextThumbnail()
+		await finishNextThumbnail(thumbnailMock)
 		const rendered = gallery(images, {}, renderer)
 		expect(rendered.regions[0]?.endY).toBeLessThan(rendered.regions[1]?.endY ?? 0)
 		expect(rendered.regions[1]?.endY).toBe(10)
@@ -430,7 +427,7 @@ describe("user image preview layout", () => {
 
 		await oldJob()
 		expect(thumbnailMock.create).not.toHaveBeenCalled()
-		await finishNextThumbnail()
+		await finishNextThumbnail(thumbnailMock)
 		expect(thumbnailMock.create).toHaveBeenCalledOnce()
 		expect(thumbnailMock.create.mock.calls[0]?.[1]).toBeLessThan(520)
 		const resized = gallery(images, { terminalColumns: 80, availableWidth: 80 }, renderer)
@@ -447,7 +444,7 @@ describe("user image preview layout", () => {
 		]
 		thumbnailMock.create.mockResolvedValue(undefined)
 		gallery(images, {}, renderer)
-		await finishNextThumbnail()
+		await finishNextThumbnail(thumbnailMock)
 		const rendered = gallery(images, {}, renderer)
 		expect(rendered.lines[0]?.match(/╭/g)).toHaveLength(1)
 		expect(rendered.regions.map((region) => region.id)).toEqual([1])
