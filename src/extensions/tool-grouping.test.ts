@@ -5,14 +5,21 @@ import {
 	Box,
 	type Component,
 	Container,
+	getCapabilities,
 	SettingsList,
 	type SettingsListTheme,
+	setCapabilities,
+	type TerminalCapabilities,
+	type TuiMouseEvent,
 	visibleWidth,
 } from "@earendil-works/pi-tui"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { liveTheme } from "../components/live-theme.js"
 import { ToolBlockView } from "../components/tool-block.js"
 import { createContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
+import { createReadImageComponent } from "./__mocks__/read-image-tool.js"
+import { createSideChatHost } from "./__mocks__/side-chat-host.js"
 import { testTheme } from "./__mocks__/theme.js"
 import { retainThinkingStepsPatch } from "./thinking-steps/internal-patch.js"
 import { resetThinkingStepsViewState } from "./thinking-steps/state.js"
@@ -30,7 +37,7 @@ import registerToolGrouping, {
 	resetToolGroupingSessionState,
 	rowHint,
 } from "./tool-grouping.js"
-import { patchAssistantMessageRender } from "./tool-rendering.js"
+import toolRenderingExtension, { clearUserImagePreviewHover, patchAssistantMessageRender } from "./tool-rendering.js"
 import type { FoldSegment } from "./work-collapse/fold-plan.js"
 import { collectFoldUnits, resetFoldPlanCache } from "./work-collapse/fold-units.js"
 import { messagePartKind, tagThinkingPart } from "./work-collapse/message-parts.js"
@@ -50,6 +57,12 @@ const classicToolRender = ToolExecutionComponent.prototype.render
 // The fold mode is the only input these render paths take from settings; keep it
 // controllable per test instead of touching the user's real settings file.
 const settings = vi.hoisted(() => ({ mode: "tools" as "all" | "tools" | "off", reads: 0, writeFails: false }))
+const getSideChatHostMock = vi.hoisted(() => vi.fn())
+
+vi.mock("./side-chat/harness.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("./side-chat/harness.js")>()),
+	getSideChatHost: getSideChatHostMock,
+}))
 
 import type * as WorkCollapseSettings from "./work-collapse-settings.js"
 
@@ -2504,5 +2517,200 @@ describe("fold render patches", () => {
 		const first = m3.render(80)
 		resetFoldPlanCache()
 		expect(m3.render(80)).toBe(first)
+	})
+
+	/** A finished read with one image, in the fullscreen preview environment:
+	 * side-chat host, kitty protocol and the real read renderer. */
+	function readImageEnvironment(): {
+		component: ToolExecutionComponent
+		write: ReturnType<typeof vi.fn>
+		restore: () => Promise<void>
+	} {
+		const capabilities: TerminalCapabilities = { ...getCapabilities() }
+		const { host } = createSideChatHost()
+		const write = vi.fn()
+		Object.assign(host.ui.terminal, { write })
+		getSideChatHostMock.mockReturnValue(host)
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false })
+		const rendering = createExtensionApi()
+		toolRenderingExtension(rendering.api)
+		const component = createReadImageComponent(rendering, { path: "shot.png" })
+		return {
+			component,
+			write,
+			restore: async () => {
+				getSideChatHostMock.mockReset()
+				setCapabilities(capabilities)
+				vi.restoreAllMocks()
+				await endSession()
+			},
+		}
+	}
+
+	function imageWidth(output: string): number {
+		return Number(/\bc=(\d+)/.exec(output)?.[1])
+	}
+
+	function mouseEvent(type: "move" | "click", x: number, y: number, height: number): TuiMouseEvent {
+		return {
+			type,
+			button: type === "click" ? "left" : "none",
+			x,
+			y,
+			screenX: x,
+			screenY: y,
+			width: 100,
+			height,
+			shift: false,
+			alt: false,
+			ctrl: false,
+		}
+	}
+
+	it("keeps hover and clicks working on the read gallery after fold and reopen", async () => {
+		const { component, write, restore } = readImageEnvironment()
+		try {
+			settings.mode = "tools"
+			setQuietWorkOverrideForTest(true)
+			await startIdleSession()
+			chat(component)
+
+			// Open row: the classic render fills the tool cache, gallery and all.
+			applyExpandStep({ level: "open" })
+			const open = component.render(100).join("\n")
+			expect(open).toContain("Image loaded")
+			const smallWidth = imageWidth(open)
+			expect(smallWidth).toBeGreaterThan(0)
+
+			// Folded row: the gallery moves under the row, in row coordinates.
+			applyExpandStep({ level: "folded" })
+			resetFoldPlanCache()
+			const folded = component.render(100).join("\n")
+			expect(folded).toContain("read 1 file")
+			expect(folded).toContain("╭")
+			expect(folded).not.toContain("Image loaded")
+
+			// Reopen: the classic render comes back from the cache, so its own
+			// gallery regions — not the folded ones — must take hover and clicks.
+			applyExpandStep({ level: "open" })
+			resetFoldPlanCache()
+			const theme = liveTheme()
+			if (!theme) throw new Error("preview theme missing")
+			vi.spyOn(theme, "fg").mockImplementation((role, value) => `<${role}>${value}</${role}>`)
+			const lines = component.render(100)
+			const bottom = lines.findIndex((line) => line.includes("╰"))
+			expect(bottom).toBeGreaterThanOrEqual(0)
+			component.handleMouse(mouseEvent("move", 1, bottom, lines.length))
+			expect(write).toHaveBeenCalledWith("\x1b]22;pointer\x07\x1b]22;hand2\x07")
+			expect(component.render(100).join("\n")).toContain("<accent>╰")
+			expect(component.handleMouse(mouseEvent("click", 1, bottom, lines.length))).toEqual({ handled: true })
+			expect(imageWidth(component.render(100).join("\n"))).toBeGreaterThan(smallWidth)
+			expect(Reflect.get(component, "expanded")).toBe(false)
+
+			// Fold again: the enlarged image follows into the folded row, where
+			// another click shrinks it.
+			applyExpandStep({ level: "folded" })
+			resetFoldPlanCache()
+			let refolded = component.render(100)
+			const frame = refolded.findIndex((line) => line.includes("╭"))
+			expect(frame).toBeGreaterThanOrEqual(0)
+			expect(component.handleMouse(mouseEvent("click", 1, frame, refolded.length))).toEqual({ handled: true })
+			refolded = component.render(100)
+			expect(imageWidth(refolded.join("\n"))).toBe(smallWidth)
+
+			// The blank space right of the small frame keeps neither the opened
+			// view's hand pointer nor its clicks.
+			clearUserImagePreviewHover(false)
+			write.mockClear()
+			for (let row = frame + 1; row < frame + 4; row++) {
+				component.handleMouse(mouseEvent("move", 60, row, refolded.length))
+			}
+			expect(write).not.toHaveBeenCalled()
+			component.handleMouse(mouseEvent("click", 60, frame + 3, refolded.length))
+			expect(imageWidth(component.render(100).join("\n"))).toBe(smallWidth)
+		} finally {
+			applyExpandStep({ level: "folded" })
+			await restore()
+		}
+	})
+
+	it("clicks the folded gallery of a row with a live owner without opening it", async () => {
+		const { component, restore } = readImageEnvironment()
+		try {
+			settings.mode = "tools"
+			setQuietWorkOverrideForTest(false)
+			await startSession(
+				() => false,
+				() => false,
+			)
+			const owner = tool("owner", { running: true })
+			// A tall clickable region in the owner's classic output: a click on the
+			// row's padding must not fall through to it at shifted-wrong coordinates.
+			const clickable = {
+				render: () => Array.from({ length: 24 }, (_, row) => `padding-${row}`),
+				invalidate: () => {},
+				handleMouse: () => ({ handled: true }),
+			}
+			owner.contentBox.children = [...owner.contentBox.children, clickable]
+			chat(owner, component)
+
+			// Folded row with a live owner: the row box, its gallery, then the
+			// owner's own running output below them.
+			const lines: string[] = owner.render(100)
+			const out = lines.join("\n")
+			expect(out).toContain("reading 1 file")
+			expect(out).toContain("result-owner")
+			const frame = lines.findIndex((line) => line.includes("╭"))
+			const smallWidth = imageWidth(out)
+			expect(frame).toBeGreaterThanOrEqual(0)
+			expect(smallWidth).toBeGreaterThan(0)
+
+			expect(owner.handleMouse(mouseEvent("click", 1, frame, lines.length))).toEqual({ handled: true })
+			const after = owner.render(100).join("\n")
+			expect(imageWidth(after)).toBeGreaterThan(smallWidth)
+			// The row stays folded: the read's classic result never shows.
+			expect(after).not.toContain("Image loaded")
+			expect(after).toContain("reading 1 file")
+
+			expect(owner.handleMouse(mouseEvent("click", 60, frame - 1, lines.length))).toBeUndefined()
+		} finally {
+			await restore()
+		}
+	})
+
+	it("draws and clicks the folded gallery of an assistant-owned row", async () => {
+		const { component, restore } = readImageEnvironment()
+		try {
+			settings.mode = "tools"
+			setQuietWorkOverrideForTest(true)
+			await startIdleSession()
+			const owner = message([th("plan"), call("read-image")])
+			chat(message([x("intro")]), owner, component)
+
+			// The assistant's render draws the row and, under it, the read gallery.
+			const lines = owner.render(100)
+			const out = lines.join("\n")
+			expect(out).toContain("read 1 file")
+			expect(out).not.toContain("Image loaded")
+			const frame = lines.findIndex((line) => line.includes("╭"))
+			const smallWidth = imageWidth(out)
+			expect(frame).toBeGreaterThanOrEqual(0)
+			expect(smallWidth).toBeGreaterThan(0)
+
+			// A click on the frame enlarges the image; the row stays folded.
+			expect(owner.handleMouse(mouseEvent("click", 1, frame, lines.length))).toEqual({ handled: true })
+			const enlarged = owner.render(100).join("\n")
+			expect(imageWidth(enlarged)).toBeGreaterThan(smallWidth)
+			expect(enlarged).not.toContain("Image loaded")
+			expect(enlarged).toContain("read 1 file")
+
+			// A second click shrinks it again.
+			const enlargedLines = owner.render(100)
+			const enlargedFrame = enlargedLines.findIndex((line) => line.includes("╭"))
+			expect(owner.handleMouse(mouseEvent("click", 1, enlargedFrame, enlargedLines.length))).toEqual({ handled: true })
+			expect(imageWidth(owner.render(100).join("\n"))).toBe(smallWidth)
+		} finally {
+			await restore()
+		}
 	})
 })

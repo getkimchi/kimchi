@@ -34,6 +34,7 @@ import { registerMcpCallLabelLookup } from "../shared/mcp-call-lookup.js"
 import { __resetImageRegistryForTest, addImage } from "../utils/image-registry.js"
 import { createContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
+import { createReadImageComponent } from "./__mocks__/read-image-tool.js"
 import { createSideChatHost } from "./__mocks__/side-chat-host.js"
 import { createToolRenderContext } from "./__mocks__/tool-render-context.js"
 import clipboardImageExtension, { __resetClipboardImageForTest } from "./clipboard-image.js"
@@ -42,6 +43,7 @@ import { parseLocalPolicy } from "./pii-redaction/policy.js"
 import { installVaultLifecycle, resetTokenVaults, tokenFor, vaultForSession } from "./pii-redaction/vault.js"
 import { installSideChatHarnessPatch } from "./side-chat/harness.js"
 import { __resetCheckinGate, recordGateBlockedToolCall } from "./todos/checkin-gate.js"
+import { patchToolGroupRendering } from "./tool-grouping.js"
 import {
 	createToolOutputStore,
 	makeMarker,
@@ -50,6 +52,7 @@ import {
 	type ToolOutputStore,
 } from "./tool-output-store.js"
 import toolRenderingExtension, {
+	appendReadImageGallery,
 	claimRenderSession,
 	createErrorTruncatingResultRenderer,
 	explainRedactedEditFailure,
@@ -65,7 +68,6 @@ import toolRenderingExtension, {
 	patchToolRenderCacheInvalidation,
 	patchUserMessageRender,
 	releaseRenderSession,
-	removeImageChildren,
 	splitLeadingOsc133Markers,
 	summarizeMcpToolInvocationArgs,
 	summarizeOpenAiToolCall,
@@ -243,6 +245,8 @@ describe("user message render patch", () => {
 })
 
 describe("user image previews", () => {
+	beforeAll(() => patchToolGroupRendering())
+
 	const sessionId = "user-image-preview-test"
 	function sizedPng(widthPx: number, heightPx: number): string {
 		const data = Buffer.from(
@@ -302,7 +306,7 @@ describe("user image previews", () => {
 		vi.unstubAllEnvs()
 	})
 
-	function clickAt(component: UserMessageComponent, x: number, y: number, width = 80) {
+	function clickAt(component: UserMessageComponent | ToolExecutionComponent, x: number, y: number, width = 80) {
 		const height = component.render(width).length
 		return component.handleMouse({
 			type: "click",
@@ -385,6 +389,161 @@ describe("user image previews", () => {
 		expect(firstFrame.findIndex((line) => line.includes("BELOW"))).toBe(belowRow)
 		Reflect.get(altScreen, "beforeTerminalStop").call(altScreen, { preserveScreen: true })
 		Reflect.get(altScreen, "afterTerminalStop").call(altScreen, { preserveScreen: true })
+	})
+
+	it("shows a collapsed read as one small framed preview without clearing upstream image state", () => {
+		const component = createReadImageComponent(harness)
+
+		const lines = component.render(80)
+		const top = lines.findIndex((line) => line.includes("╭"))
+		const bottom = lines.findIndex((line) => line.includes("╰"))
+
+		expect(top).toBeGreaterThanOrEqual(0)
+		expect(bottom - top + 1).toBeLessThanOrEqual(10)
+		expect(stripSgr(lines.join("\n"))).toContain("ctrl+o to expand")
+		expect(Reflect.get(component, "imageComponents")).toHaveLength(1)
+		expect(Reflect.get(component, "imageSources")).toHaveLength(1)
+
+		for (const width of [1, 12, 20]) {
+			Object.assign(getSideChatHostMock().ui.terminal, { columns: width })
+			const narrow = component.render(width)
+			expect(narrow.every((line) => visibleWidth(line) <= width)).toBe(true)
+		}
+		Object.assign(getSideChatHostMock().ui.terminal, { columns: 130 })
+
+		// Expanded, the read details show and the image is drawn once, through the gallery.
+		component.setExpanded(true)
+		const output = component.render(80).join("\n")
+		expect(stripSgr(output)).toContain("Image loaded")
+		expect(stripSgr(output)).not.toContain("ctrl+o to show")
+		expect(output.split("╭")).toHaveLength(2)
+		expect(output.split("a=T")).toHaveLength(2)
+	})
+
+	it("keeps read image components and sources aligned across display updates", () => {
+		const component = createReadImageComponent(harness)
+		const mounted = Reflect.get(component, "imageComponents")[0]
+
+		component.updateResult(Reflect.get(component, "result"))
+
+		expect(Reflect.get(component, "imageComponents")).toEqual([mounted])
+		expect(Reflect.get(component, "imageSources")).toHaveLength(1)
+		expect(component.render(80).some((line) => line.includes("╭"))).toBe(true)
+	})
+
+	it("gathers four completed reads into one three-image gallery with a remainder", () => {
+		const reads = [1, 2, 3, 4].map((id) => createReadImageComponent(harness, { callId: `read-${id}` }))
+		const lines = ["read 4 files"]
+
+		appendReadImageGallery(reads[0], 130, lines, reads)
+
+		const output = lines.join("\n")
+		expect(output.split("╭")).toHaveLength(4)
+		expect(output.split("a=T")).toHaveLength(4)
+		expect(output).toContain("+1 image")
+		expect(output).not.toContain("+1 images")
+	})
+
+	it("gives each read its own image when a later read finishes first", () => {
+		const earlier = createReadImageComponent(harness, { callId: "read-earlier" })
+		const later = createReadImageComponent(harness, { callId: "read-later" })
+		later.updateResult({
+			content: [
+				{ type: "text", text: "Read image file [image/png]" },
+				{ type: "image", data: sizedPng(1600, 400), mimeType: "image/png" },
+			],
+			isError: false,
+		})
+		// The later read finishes first and draws alone; the earlier one still runs.
+		const running = ["read 2 files"]
+		Reflect.set(earlier, "isPartial", true)
+		appendReadImageGallery(earlier, 130, running, [earlier, later])
+		Reflect.set(earlier, "isPartial", false)
+		const laterWidth = /╭(─+)╮/.exec(running.join("\n"))?.[1].length ?? 0
+		expect(laterWidth).toBeGreaterThan(0)
+
+		// Once the earlier read finishes, each slot keeps its own image.
+		const done = ["read 2 files"]
+		appendReadImageGallery(earlier, 130, done, [earlier, later])
+		const widths = [...done.join("\n").matchAll(/╭(─+)╮/g)].map((match) => match[1].length)
+		expect(widths[0]).not.toBe(laterWidth)
+		expect(widths[1]).toBe(laterWidth)
+	})
+
+	it("shares hover and click behavior with read images without expanding the tool", () => {
+		const component = createReadImageComponent(harness)
+		const terminal = getSideChatHostMock().ui.terminal
+		const write = vi.fn()
+		Object.assign(terminal, { write })
+		const theme = liveTheme()
+		if (!theme) throw new Error("preview theme missing")
+		vi.spyOn(theme, "fg").mockImplementation((role, text) => `<${role}>${text}</${role}>`)
+		const row = component.render(80).findIndex((line) => line.includes("╭"))
+
+		component.handleMouse({
+			type: "move",
+			button: "none",
+			x: 1,
+			y: row,
+			screenX: 1,
+			screenY: row,
+			width: 80,
+			height: component.render(80).length,
+			shift: false,
+			alt: false,
+			ctrl: false,
+		})
+		expect(component.render(80).join("\n")).toContain("<accent>╭")
+		expect(write).toHaveBeenCalledWith("\x1b]22;pointer\x07\x1b]22;hand2\x07")
+
+		expect(clickAt(component, 1, row)).toMatchObject({ handled: true })
+		expect(Reflect.get(component, "expanded")).toBe(false)
+		expect(component.render(80).find((line) => line.includes("\x1b_G"))).toContain("c=77")
+		expect(clickAt(component, 1, row)).toMatchObject({ handled: true })
+		expect(component.render(80).find((line) => line.includes("\x1b_G"))).toContain("c=26")
+	})
+
+	it("keeps regular read images collapsed until expansion, then restores fullscreen galleries live", () => {
+		mockPreviewTuiMode.value = "regular"
+		const component = createReadImageComponent(harness)
+
+		expect(stripSgr(component.render(80).join("\n"))).toContain("ctrl+o to show")
+		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(false)
+		component.setExpanded(true)
+		const expanded = component.render(80)
+		expect(expanded.some((line) => line.includes("\x1b_G"))).toBe(true)
+		expect(expanded.some((line) => line.includes("╭"))).toBe(false)
+
+		component.setExpanded(false)
+		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(false)
+		mockPreviewTuiMode.value = "fullscreen"
+		expect(component.render(80).some((line) => line.includes("╭"))).toBe(true)
+	})
+
+	it("keeps the ordinary read fallback when Show images is off or the terminal has no support", () => {
+		const cases: Array<{ name: string; setup: () => void; turnOff: (component: ToolExecutionComponent) => void }> = [
+			{ name: "show-images-off", setup: () => {}, turnOff: (component) => component.setShowImages(false) },
+			{
+				name: "no-terminal-support",
+				setup: () => setCapabilities({ images: null, trueColor: true, hyperlinks: false }),
+				turnOff: () => {},
+			},
+		]
+		for (const { name, setup, turnOff } of cases) {
+			setup()
+			const component = createReadImageComponent(harness, { callId: `read-${name}` })
+			turnOff(component)
+			const collapsed = component.render(80).join("\n")
+			expect(collapsed).not.toContain("╭")
+			expect(collapsed).not.toContain("\x1b_G")
+			expect(stripSgr(collapsed)).toContain("ctrl+o to show")
+
+			component.setExpanded(true)
+			const output = component.render(80).join("\n")
+			expect(output).not.toContain("\x1b_G")
+			expect(stripSgr(output)).toContain(`read-${name}.png`)
+			expect(stripSgr(output)).toContain("800x500")
+		}
 	})
 
 	it("cycles a sent preview from normal to expanded and back on image clicks", () => {
@@ -637,6 +796,26 @@ describe("user image previews", () => {
 		} finally {
 			failure.mockRestore()
 			report.mockRestore()
+		}
+	})
+
+	it("keeps read output usable after a gallery drawing failure and recovers later", () => {
+		const component = createReadImageComponent(harness)
+		const failure = vi.spyOn(Image.prototype, "render").mockImplementation(() => {
+			throw new Error("read preview drawing failed")
+		})
+		try {
+			const lines = component.render(80)
+			expect(lines.some((line) => line.includes("╭"))).toBe(false)
+			expect(stripSgr(lines.join("\n"))).toContain("Image loaded")
+			// The hint follows the display state, not the draw outcome: a retry at a
+			// new width may draw the preview again, so the key still expands details.
+			expect(stripSgr(lines.join("\n"))).toContain("ctrl+o to expand")
+
+			failure.mockRestore()
+			expect(component.render(81).some((line) => line.includes("╭"))).toBe(true)
+		} finally {
+			failure.mockRestore()
 		}
 	})
 
@@ -2387,42 +2566,6 @@ describe("tool-rendering check-in gate collapse", () => {
 		expect(shown(false)).toContain("Questions go to shop [9968f9]")
 		expect(shown(false)).not.toContain("Held, not failed")
 		expect(shown(true)).toContain("Held, not failed")
-	})
-})
-
-describe("removeImageChildren (read-image collapse)", () => {
-	it("clears imageSources alongside components and spacers, keeping upstream's index-aligned reuse invariant", () => {
-		// Regression test: leaving imageSources stale made the next updateDisplay
-		// match a source against an empty imageComponents array, reuse `undefined`
-		// and pass it to addChild — crashing --continue replay of a read image
-		// (WeakMap keys must be objects or non-registered symbols).
-		const removed: unknown[] = []
-		const image = { kind: "image" }
-		const spacer = { kind: "spacer" }
-		const source = { data: "AAAA", mimeType: "image/png", widthCells: 40 }
-		const component = {
-			imageComponents: [image],
-			imageSpacers: [spacer],
-			imageSources: [source],
-			removeChild: (child: unknown) => {
-				removed.push(child)
-			},
-		}
-
-		// deleteRenderedKittyImages only fires on image-capable TTYs; force the
-		// non-TTY path so the test is deterministic in any terminal.
-		const originalIsTTY = process.stdout.isTTY
-		Object.defineProperty(process.stdout, "isTTY", { value: false, configurable: true })
-		try {
-			removeImageChildren(component)
-		} finally {
-			Object.defineProperty(process.stdout, "isTTY", { value: originalIsTTY, configurable: true })
-		}
-
-		expect(component.imageComponents).toEqual([])
-		expect(component.imageSpacers).toEqual([])
-		expect(component.imageSources).toEqual([])
-		expect(removed).toEqual([image, spacer])
 	})
 })
 

@@ -2,7 +2,7 @@ import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, test } from "@microsoft/tui-test"
 import type { Terminal } from "@microsoft/tui-test/lib/terminal/term.js"
-import { INPUT_TIMEOUT_MS, viewText, waitForText } from "./support/assertions.js"
+import { INPUT_TIMEOUT_MS, previewInnerWidth, viewText, waitForText } from "./support/assertions.js"
 import type { FakeModel } from "./support/fake-openai-server.js"
 import { runKimchiSession, TUI_TEST_CONFIG } from "./support/kimchi-fixture.js"
 import { makeSolidPng } from "./support/png.js"
@@ -27,10 +27,6 @@ function seedDroppedImage(workDir: string): void {
 
 function previewBorder(innerWidth: number): string {
 	return `╭${"─".repeat(innerWidth)}╮`
-}
-
-function previewInnerWidth(text: string): number {
-	return /╭(─+)╮/.exec(text)?.[1]?.length ?? 0
 }
 
 function hasImagePreviewBorder(text: string): boolean {

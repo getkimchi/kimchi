@@ -19,6 +19,11 @@ export function fullText(terminal: Terminal): string {
 	return render(terminal.getBuffer())
 }
 
+/** Inner width of the first `╭──╮` image preview frame in `text`. */
+export function previewInnerWidth(text: string): number {
+	return /╭(─+)╮/.exec(text)?.[1]?.length ?? 0
+}
+
 export async function waitForText(
 	terminal: Terminal,
 	pattern: string | RegExp | ((text: string) => boolean),

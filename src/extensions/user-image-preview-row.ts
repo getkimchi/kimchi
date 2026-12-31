@@ -55,7 +55,7 @@ export interface UserImagePreviewEntry {
 	visibility: UserImagePreviewVisibility
 }
 
-interface UserImagePreviewGalleryOptions {
+export interface UserImagePreviewGalleryOptions {
 	terminalColumns: number
 	terminalRows: number
 	availableWidth: number
@@ -67,6 +67,8 @@ interface UserImagePreviewGalleryOptions {
 interface UserImagePreviewGallery {
 	lines: string[]
 	regions: ImagePreviewHitRegion[]
+	/** False when a shown entry did not draw, so the next render must retry. */
+	complete: boolean
 }
 
 interface UserImagePreviewGalleryRenderer {
@@ -90,22 +92,43 @@ type RenderedEntry = { entry: UserImagePreviewEntry; lines: readonly string[]; c
 /** Component-owned image instances, retained only for the current layout. */
 export function createUserImagePreviewGalleryRenderer(): UserImagePreviewGalleryRenderer {
 	const images: UserImagePreviewImageCache = new Map()
-	let cacheKey: string | undefined
+	let imageKey: string | undefined
+	// The last complete render, returned while its key holds.
+	let resultKey: string | undefined
+	let lastResult: UserImagePreviewGallery | undefined
 	return {
 		render(entries, options, sessionId) {
-			const nextKey = JSON.stringify([
+			const nextImageKey = JSON.stringify([
 				options.terminalColumns,
 				options.terminalRows,
 				options.availableWidth,
 				getCapabilities().images,
 				sessionId,
 			])
-			if (cacheKey !== nextKey) images.clear()
-			cacheKey = nextKey
-			return renderGallery(entries, options, images)
+			const nextResultKey = JSON.stringify([
+				nextImageKey,
+				entries.map((entry) => [entry.id, entry.visibility]),
+				options.hoveredId,
+				getCellDimensions(),
+				options.color("x"),
+				options.borderColor("x", false),
+				options.borderColor("x", true),
+			])
+			if (resultKey === nextResultKey && lastResult) return lastResult
+			if (imageKey !== nextImageKey) {
+				images.clear()
+				imageKey = nextImageKey
+			}
+			resultKey = nextResultKey
+			lastResult = undefined
+			const result = renderGallery(entries, options, images)
+			if (result.complete) lastResult = result
+			return result
 		},
 		invalidate() {
-			cacheKey = undefined
+			imageKey = undefined
+			resultKey = undefined
+			lastResult = undefined
 			images.clear()
 		},
 	}
@@ -188,10 +211,10 @@ function renderGallery(
 	options: UserImagePreviewGalleryOptions,
 	imageCache: UserImagePreviewImageCache,
 ): UserImagePreviewGallery {
-	if (entries.length === 0) return { lines: [], regions: [] }
+	if (entries.length === 0) return { lines: [], regions: [], complete: true }
 	const availableWidth = Math.max(1, Math.floor(options.availableWidth))
 	const shown = entries.slice(-MAX_GALLERY_IMAGES)
-	if (availableWidth < shown.length * 3) return { lines: [], regions: [] }
+	if (availableWidth < shown.length * 3) return { lines: [], regions: [], complete: true }
 
 	const expandedIndex = shown.findIndex((entry) => entry.visibility === "expanded")
 	const smallWidth = smallInnerColumns(options, shown.length)
@@ -210,7 +233,7 @@ function renderGallery(
 	for (const id of imageCache.keys()) {
 		if (!renderedIds.has(id)) imageCache.delete(id)
 	}
-	if (visible.length === 0) return { lines: [], regions: [] }
+	if (visible.length === 0) return { lines: [], regions: [], complete: false }
 
 	const rowCount = Math.max(...visible.map(({ lines }) => lines.length))
 	const rowLines: string[] = []
@@ -224,6 +247,6 @@ function renderGallery(
 		return { id: entry.id, startX, endX: nextRegionX, startY: 0, endY: lines.length }
 	})
 	const remainder = entries.length - shown.length
-	if (remainder > 0) rowLines.push(options.color(`+${remainder} images`))
-	return { lines: rowLines, regions }
+	if (remainder > 0) rowLines.push(options.color(`+${remainder} image${remainder === 1 ? "" : "s"}`))
+	return { lines: rowLines, regions, complete: rendered.every((item) => item !== undefined) }
 }
