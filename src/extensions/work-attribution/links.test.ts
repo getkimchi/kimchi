@@ -784,7 +784,7 @@ it.each(["later request", "earlier request"])("never uses a later same-hash plan
 	expect(links()).toEqual([])
 })
 
-it("abandons an over-budget source scan before writing and retries it later", async () => {
+it("completes a source scan slower than the repair budget and still links on that pass", async () => {
 	acceptedContinuation()
 	await flushWorkSummaries()
 	let now = 0
@@ -795,11 +795,11 @@ it("abandons an over-budget source scan before writing and retries it later", as
 		now += 4000
 		return read(after, through, limit, checkBudget)
 	})
-	await expect(repair()).rejects.toThrow("time limit")
+	const progress: ContinuationProgress = {}
+	await repair(progress)
 	slow.mockRestore()
-	expect(links()).toEqual([])
-	await repair()
 	expect(links()).toHaveLength(1)
+	expect(progress.historySince).toBeDefined()
 })
 
 it("moves a slow receipt behind its sibling on the next bounded pass", async () => {
