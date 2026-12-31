@@ -24,6 +24,8 @@ overrides:
   # 7.0.6. Remove when pi is upgraded to a version that pins >=7.1.0.
   cross-spawn: ^7.1.2
   fast-uri: ^3.1.7
+  # GHSA-6746-99mh-37fc (high, prod via mem0ai>axios)
+  axios: 1.21.0
   # GHSA-mrwp-f3q8-3g9p (high, prod via mem0ai>axios)
   follow-redirects: ^1.16.2
   hono: ^4.13.11

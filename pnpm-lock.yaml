@@ -12,6 +12,7 @@ overrides:
   body-parser: ^2.4.0
   cross-spawn: ^7.1.2
   fast-uri: ^3.1.7
+  axios: 1.21.0
   follow-redirects: ^1.16.2
   hono: ^4.13.11
   image-size: ^2.0.3
@@ -1718,8 +1719,8 @@ packages:
   asynckit@0.4.0:
     resolution: {integrity: sha512-Oei9OH4tRh0YqU3GxhX79dM/mwVgvbZJaSNaRk+bshkj0S5cfHcgYakreBjrHwatXKbz+IoIdYLxrKim2MjW0Q==}
 
-  axios@1.20.0:
-    resolution: {integrity: sha512-r8aOh8j9cGKpgQAqpzrUHnSIc6a59Y3Xf/cv8sy1DrHCkZHzQGEuoq1tARk6qSyDdtQGSDgpb9kFlruzPvrgwg==}
+  axios@1.21.0:
+    resolution: {integrity: sha512-YCzXMB53Q9PZBsh7yN7wtapit4WepwcHS2fP8QhGsBxSz5YtgYobV7GGlWlAJi+RxfU77GQTQi2DSLUma42EYA==}
 
   balanced-match@4.0.4:
     resolution: {integrity: sha512-BLrgEcRTwX2o6gGxGOCNyMvGSp35YofuYzw9h1IMTRmKqttAZZVU67bdb9Pr2vUHA8+j3i2tJfjO6C6+4myGTA==}
@@ -4981,7 +4982,7 @@ snapshots:
 
   asynckit@0.4.0: {}
 
-  axios@1.20.0(supports-color@10.2.2):
+  axios@1.21.0(supports-color@10.2.2):
     dependencies:
       follow-redirects: 1.16.2
       form-data: 4.0.6
@@ -5735,7 +5736,7 @@ snapshots:
       '@cloudflare/workers-types': 4.20260702.1
       '@types/jest': 29.5.14
       '@types/pg': 8.11.0
-      axios: 1.20.0(supports-color@10.2.2)
+      axios: 1.21.0(supports-color@10.2.2)
       better-sqlite3: file:shims/better-sqlite3
       compromise: 14.17.0
       natural: file:shims/natural
