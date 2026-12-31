@@ -7,9 +7,10 @@ import {
 	Image,
 	type ImageDimensions,
 } from "@earendil-works/pi-tui"
-import { getImageLineExtent } from "@earendil-works/pi-tui/dist/terminal-image.js"
+import { getImageLineExtent, registerKittyImageMetadata } from "@earendil-works/pi-tui/dist/terminal-image.js"
 import { themeBgRgb } from "../utils/theme-rgb.js"
 import { calculateUserImagePreviewSize } from "./user-image-preview-size.js"
+import { createPreviewThumbnail, type PreviewThumbnail, queuePreviewThumbnail } from "./user-image-preview-thumbnail.js"
 
 const KITTY_IMAGE_PREFIX = "\x1b_G"
 const ITERM2_IMAGE_PREFIX = "\x1b]1337;File="
@@ -20,6 +21,7 @@ const SMALL_IMAGE_MAX_ROWS = 8
 const SMALL_MIN_INNER_COLUMNS = 24
 const EXPANDED_VERTICAL_CHROME_ROWS = 12
 const MAX_GALLERY_IMAGES = 3
+const THUMBNAIL_PIXEL_SCALE = 2
 
 export type UserImagePreviewVisibility = "small" | "expanded"
 
@@ -62,6 +64,7 @@ export interface UserImagePreviewGalleryOptions {
 	hoveredId?: number
 	color: (text: string) => string
 	borderColor: (text: string, hovered: boolean) => string
+	onImageReady?: () => void
 }
 
 interface UserImagePreviewGallery {
@@ -84,10 +87,12 @@ interface CachedPreviewEntry {
 	source: ImageContent
 	dimensions: ImageDimensions
 	images: Map<string, Image>
+	/** Not asked for yet = undefined, queued = "pending", prepared = a thumbnail, unusable = null (draw the original). */
+	thumbnail?: "pending" | PreviewThumbnail | null
 }
 
 type UserImagePreviewImageCache = Map<number, CachedPreviewEntry>
-type RenderedEntry = { entry: UserImagePreviewEntry; lines: readonly string[]; cellWidth: number }
+type RenderedEntry = { entry: UserImagePreviewEntry; lines: readonly string[]; cellWidth: number; pending?: boolean }
 
 /** Component-owned image instances, retained only for the current layout. */
 export function createUserImagePreviewGalleryRenderer(): UserImagePreviewGalleryRenderer {
@@ -149,35 +154,62 @@ function renderEntry(
 	options: UserImagePreviewGalleryOptions,
 	imageCache: UserImagePreviewImageCache,
 ): RenderedEntry | undefined {
-	const source = imageCache.get(entry.id)?.source ?? entry.source()
+	const existing = imageCache.get(entry.id)
+	const source = existing?.source ?? entry.source()
 	if (!source) {
 		imageCache.delete(entry.id)
 		return undefined
 	}
-	const dimensions = imageCache.get(entry.id)?.dimensions ??
+	const dimensions = existing?.dimensions ??
 		getImageDimensions(source.data, source.mimeType) ?? {
 			widthPx: 800,
 			heightPx: 600,
 		}
-	const size = calculateUserImagePreviewSize(dimensions, getCellDimensions(), maxInnerColumns, maxImageRows)
-	const sizeKey = `${size.columns}:${size.rows}`
-	const sizes = imageCache.get(entry.id)?.images ?? new Map<string, Image>()
-	let image = sizes.get(sizeKey)
-	if (!image) {
-		image = new Image(
-			source.data,
-			source.mimeType,
+	const cell = getCellDimensions()
+	const size = calculateUserImagePreviewSize(dimensions, cell, maxInnerColumns, maxImageRows)
+	const sizeKey = `${entry.visibility}:${size.columns}:${size.rows}`
+	const cached = existing ?? {
+		source,
+		dimensions,
+		images: new Map<string, Image>(),
+	}
+	const maxWidth = size.columns * cell.widthPx * THUMBNAIL_PIXEL_SCALE
+	const maxHeight = size.rows * cell.heightPx * THUMBNAIL_PIXEL_SCALE
+	const wantsThumbnail =
+		getCapabilities().images === "kitty" &&
+		entry.visibility === "small" &&
+		(dimensions.widthPx > maxWidth || dimensions.heightPx > maxHeight)
+	let image = cached.images.get(sizeKey)
+	let pending = false
+	let body: readonly string[]
+	if (!image && wantsThumbnail && cached.thumbnail === undefined) {
+		queueThumbnail(imageCache, entry.id, cached, maxWidth, maxHeight, options.onImageReady)
+	}
+	const thumbnail = wantsThumbnail ? cached.thumbnail : null
+	const prepared = thumbnail && thumbnail !== "pending" ? thumbnail : undefined
+	if (!image && thumbnail === "pending") {
+		pending = true
+		body = Array.from({ length: size.rows }, () => "")
+	} else {
+		const previewSource = prepared?.content ?? source
+		image ??= new Image(
+			previewSource.data,
+			previewSource.mimeType,
 			{ fallbackColor: options.color },
 			{ maxWidthCells: size.columns, maxHeightCells: size.rows },
+			prepared?.dimensions,
 		)
+		body = image.render(size.columns + 2)
+		if (!body.some((line) => line.includes(KITTY_IMAGE_PREFIX) || line.includes(ITERM2_IMAGE_PREFIX))) {
+			cached.images.delete(sizeKey)
+			return undefined
+		}
+		if (prepared?.content && !cached.images.has(sizeKey)) {
+			registerThumbnailBitmap(image, prepared.content, size)
+		}
+		cached.images.set(sizeKey, image)
 	}
-	const body = image.render(size.columns + 2)
-	if (!body.some((line) => line.includes(KITTY_IMAGE_PREFIX) || line.includes(ITERM2_IMAGE_PREFIX))) {
-		sizes.delete(sizeKey)
-		return undefined
-	}
-	sizes.set(sizeKey, image)
-	imageCache.set(entry.id, { source, dimensions, images: sizes })
+	imageCache.set(entry.id, cached)
 
 	// Use the rendered extent so the frame always hugs the scaled image. Native
 	// iTerm2 rows declare physical columns; Kitty payloads occupy no text columns.
@@ -188,7 +220,7 @@ function renderEntry(
 			return extent ? extent.endCol - extent.startCol : 1
 		}),
 	)
-	const innerWidth = Math.min(size.columns, scaledWidth)
+	const innerWidth = pending ? size.columns : Math.min(size.columns, scaledWidth)
 	const border = (text: string) => options.borderColor(text, entry.id === options.hoveredId)
 	const top = border(`╭${"─".repeat(innerWidth)}╮`)
 	const bottom = border(`╰${"─".repeat(innerWidth)}╯`)
@@ -202,7 +234,35 @@ function renderEntry(
 		}
 		return `${border("│")}${pixels}${" ".repeat(padding)}${border("│")}`
 	})
-	return { entry, lines: [top, ...content, bottom], cellWidth: innerWidth + 2 }
+	return { entry, lines: [top, ...content, bottom], cellWidth: innerWidth + 2, pending }
+}
+
+/** The layout uses the original dimensions, but Kitty crops in pixels of the uploaded picture. */
+function registerThumbnailBitmap(image: Image, content: ImageContent, size: { columns: number; rows: number }): void {
+	const bitmap = getImageDimensions(content.data, content.mimeType)
+	const imageId = image.getImageId()
+	if (bitmap && imageId !== undefined) {
+		registerKittyImageMetadata({ imageId, columns: size.columns, rows: size.rows, ...bitmap })
+	}
+}
+
+function queueThumbnail(
+	imageCache: UserImagePreviewImageCache,
+	entryId: number,
+	cached: CachedPreviewEntry,
+	maxWidth: number,
+	maxHeight: number,
+	onImageReady: (() => void) | undefined,
+): void {
+	cached.thumbnail = "pending"
+	queuePreviewThumbnail(async () => {
+		if (imageCache.get(entryId) !== cached) return
+		const thumbnail = await createPreviewThumbnail(cached.source, maxWidth, maxHeight)
+		if (imageCache.get(entryId) !== cached) return
+		cached.thumbnail = thumbnail ?? null
+		if (thumbnail) cached.dimensions = thumbnail.dimensions
+		onImageReady?.()
+	})
 }
 
 /** Render a single preview or a horizontal gallery and its image click regions. */
@@ -248,5 +308,5 @@ function renderGallery(
 	})
 	const remainder = entries.length - shown.length
 	if (remainder > 0) rowLines.push(options.color(`+${remainder} image${remainder === 1 ? "" : "s"}`))
-	return { lines: rowLines, regions, complete: rendered.every((item) => item !== undefined) }
+	return { lines: rowLines, regions, complete: rendered.every((item) => item !== undefined && !item.pending) }
 }

@@ -104,6 +104,9 @@ export function createDraftImagePreviewOverlay(options: DraftImagePreviewOverlay
 					terminalRows: host.ui.terminal.rows,
 					availableWidth: rect.width,
 					color: options.color,
+					onImageReady: () => {
+						if (!disposed) options.host()?.ui.requestRender()
+					},
 					borderColor: (text) => options.color(text),
 				},
 				options.sessionId,

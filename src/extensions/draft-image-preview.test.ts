@@ -5,7 +5,7 @@ import {
 	compositeTuiLine,
 	getCapabilities,
 	Image,
-	ScrollView,
+	type ScrollView,
 	setCapabilities,
 	stripTerminalSequences,
 	type TerminalCapabilities,
@@ -22,10 +22,18 @@ import {
 import { makeBackspaceKeybindings, makeEditor } from "../components/__mocks__/editor.js"
 import { liveTheme } from "../components/live-theme.js"
 import { createSideChatHost, frameBox, frameOf } from "./__mocks__/side-chat-host.js"
+import { sizedPng } from "./__mocks__/sized-png.js"
+import { finishNextThumbnail, resetPreviewThumbnailMock } from "./__mocks__/thumbnail-preview.js"
 import { createDraftImagePreviewOverlay, draftImagePreviewIdAtCursor } from "./draft-image-preview.js"
 import type { FrameBox, LayoutRect } from "./side-chat/harness.js"
 import { installUserImagePreviewHarnessPatch } from "./user-image-preview-harness.js"
 import { userImagePreviewFrameColor } from "./user-image-preview-row.js"
+
+const thumbnailMock = await vi.hoisted(async () => {
+	const { mockPreviewThumbnail } = await import("./__mocks__/thumbnail-preview.js")
+	return mockPreviewThumbnail()
+})
+vi.mock("./user-image-preview-thumbnail.js", () => thumbnailMock.module)
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC"
 const color = (text: string) => text
@@ -37,6 +45,11 @@ beforeAll(() => {
 })
 
 beforeEach(() => {
+	resetPreviewThumbnailMock(thumbnailMock)
+	thumbnailMock.create.mockResolvedValue({
+		content: { type: "image", data: PNG, mimeType: "image/png" },
+		dimensions: { widthPx: 800, heightPx: 500 },
+	})
 	initTheme("default")
 	capabilities = { ...getCapabilities() }
 	setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false })
@@ -91,6 +104,45 @@ describe("draft image preview cursor selection", () => {
 })
 
 describe("draft image preview overlay", () => {
+	it("shows the final-sized empty frame, then draws after the ready signal without more input", async () => {
+		const editor = editorWithMarkers("[Image #1]")
+		const altScreen = new TuiAltScreen({ columns: 80, rows: 24, write: () => {}, hideCursor: () => {} } as never, false)
+		const { host } = createSideChatHost()
+		const container = { render: () => [], invalidate: () => {} }
+		Object.assign(host, {
+			ui: altScreen,
+			mainEditor: () => editor,
+			mainEditorContainer: () => container,
+			frame: () => frameOf(80, 24, [frameBox(container, { x: 0, y: 18, width: 80, height: 6 })]),
+		})
+		const preview = createDraftImagePreviewOverlay({
+			host: () => host,
+			editor: () => editor,
+			editorContainer: () => container,
+			images: () => [{ id: 1, source: () => ({ type: "image", mimeType: "image/png", data: sizedPng(800, 500) }) }],
+			terminalSettings: () => ({ showImages: true }),
+			sessionId: "draft-thumbnail-ready",
+			color,
+		})
+		const base = Array.from({ length: 24 }, () => "chat text")
+		const draw = () =>
+			(Reflect.get(altScreen, "compositeOverlays").call(altScreen, base, 80, 24) as string[]).join("\n")
+
+		preview.sync()
+		const pending = draw()
+		const pendingTop = pending.split("\n").find((line) => line.includes("╭"))
+		expect(pendingTop).toBeDefined()
+		expect(pending).not.toContain("\x1b_G")
+		const requestRender = vi.spyOn(altScreen, "requestRender").mockImplementation(() => {})
+		await finishNextThumbnail(thumbnailMock)
+
+		expect(requestRender).toHaveBeenCalled()
+		const ready = draw()
+		expect(ready.split("\n").find((line) => line.includes("╭"))).toBe(pendingTop)
+		expect(ready).toContain(PNG)
+		preview.dispose()
+	})
+
 	it("recolours the visible frame after a theme switch without resending image data", () => {
 		const themesDir = fileURLToPath(new URL("../../themes/", import.meta.url))
 		setRegisteredThemes(["dark", "light"].map((name) => loadThemeFromPath(`${themesDir}${name}.json`, "truecolor")))

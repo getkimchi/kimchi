@@ -882,6 +882,11 @@ function imagePreviewGalleryOptions(
 		hoveredId:
 			userImagePreviewHover && userImagePreviewHover.component === component ? userImagePreviewHover.id : undefined,
 		color: (text) => liveTheme()?.fg(role, text) ?? text,
+		onImageReady: () => {
+			delete component[MESSAGE_RENDER_CACHE]
+			clearToolRenderCache(component)
+			getSideChatHost()?.requestRender()
+		},
 		borderColor: (text, hovered) => userImagePreviewFrameColor(liveTheme(), text, hovered),
 	}
 }

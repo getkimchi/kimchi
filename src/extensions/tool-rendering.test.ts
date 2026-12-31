@@ -24,6 +24,7 @@ import {
 	TuiMainScreen,
 	visibleWidth,
 } from "@earendil-works/pi-tui"
+import { getCellDimensions, setCellDimensions } from "@earendil-works/pi-tui/dist/terminal-image.js"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import {
 	loadThemeFromPath,
@@ -36,6 +37,8 @@ import { createContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
 import { createReadImageComponent } from "./__mocks__/read-image-tool.js"
 import { createSideChatHost } from "./__mocks__/side-chat-host.js"
+import { sizedPng } from "./__mocks__/sized-png.js"
+import { finishNextThumbnail, finishThumbnails, resetPreviewThumbnailMock } from "./__mocks__/thumbnail-preview.js"
 import { createToolRenderContext } from "./__mocks__/tool-render-context.js"
 import clipboardImageExtension, { __resetClipboardImageForTest } from "./clipboard-image.js"
 import { FERMENT_V2_TOOL_NAMES } from "./ferment-v2/constants.js"
@@ -99,6 +102,12 @@ vi.mock("./side-chat/harness.js", async (importOriginal) => {
 		getSideChatHost: getSideChatHostMock,
 	}
 })
+
+const thumbnailMock = await vi.hoisted(async () => {
+	const { mockPreviewThumbnail } = await import("./__mocks__/thumbnail-preview.js")
+	return mockPreviewThumbnail()
+})
+vi.mock("./user-image-preview-thumbnail.js", () => thumbnailMock.module)
 
 const OSC133_A = "\x1b]133;A\x07"
 const OSC133_B = "\x1b]133;B\x07"
@@ -248,28 +257,33 @@ describe("user image previews", () => {
 	beforeAll(() => patchToolGroupRendering())
 
 	const sessionId = "user-image-preview-test"
-	function sizedPng(widthPx: number, heightPx: number): string {
-		const data = Buffer.from(
-			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-			"base64",
-		)
-		data.writeUInt32BE(widthPx, 16)
-		data.writeUInt32BE(heightPx, 20)
-		return data.toString("base64")
-	}
-	const png = sizedPng(800, 500)
-	const secondPng = sizedPng(800, 500)
+	const png = sizedPng(400, 250)
+	const secondPng = sizedPng(400, 250)
 	let cacheDir: string
 	let capabilities: TerminalCapabilities
+	let cellDimensions: ReturnType<typeof getCellDimensions>
 	let harness: ReturnType<typeof createExtensionApi>
 	let context: ReturnType<typeof createContext>
 
 	beforeEach(async () => {
+		resetPreviewThumbnailMock(thumbnailMock)
+		thumbnailMock.create.mockImplementation((source: { mimeType: string }) =>
+			Promise.resolve(
+				source.mimeType === "image/png"
+					? {
+							content: { type: "image", data: sizedPng(52, 32), mimeType: "image/png" },
+							dimensions: { widthPx: 800, heightPx: 500 },
+						}
+					: undefined,
+			),
+		)
 		__resetClipboardImageForTest()
 		initTheme("default")
 		patchUserMessageRender()
 		capabilities = { ...getCapabilities() }
+		cellDimensions = { ...getCellDimensions() }
 		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false })
+		setCellDimensions({ widthPx: 10, heightPx: 20 })
 		cacheDir = mkdtempSync(join(tmpdir(), "kimchi-user-image-preview-"))
 		rmSync(previewAgentDir, { recursive: true, force: true })
 		mkdirSync(previewAgentDir, { recursive: true })
@@ -297,6 +311,7 @@ describe("user image previews", () => {
 		setRegisteredThemes([])
 		await harness.emit("session_shutdown", {}, context)
 		setCapabilities(capabilities)
+		setCellDimensions(cellDimensions)
 		rmSync(cacheDir, { recursive: true, force: true })
 		rmSync(previewAgentDir, { recursive: true, force: true })
 		__resetImageRegistryForTest()
@@ -322,6 +337,34 @@ describe("user image previews", () => {
 			ctrl: false,
 		})
 	}
+
+	it.each([
+		"sent",
+		"folded read",
+		"opened read",
+	])("%s preview appears after its ready signal without more input", async (kind) => {
+		const original = sizedPng(800, 500)
+		let component: UserMessageComponent | ToolExecutionComponent
+		if (kind === "sent") {
+			addImage(sessionId, 1, { type: "image", data: original, mimeType: "image/png" })
+			component = new UserMessageComponent("[Image #1] inspect this")
+		} else {
+			component = createReadImageComponent(harness, { image: original })
+			if (kind === "opened read") component.setExpanded(true)
+		}
+		const pending = component.render(80)
+		const pendingTop = pending.find((line) => line.includes("╭"))
+		expect(pendingTop).toBeDefined()
+		expect(pending.some((line) => line.includes("\x1b_G"))).toBe(false)
+
+		const host = getSideChatHostMock()
+		vi.mocked(host.requestRender).mockClear()
+		await finishNextThumbnail(thumbnailMock)
+		expect(host.requestRender).toHaveBeenCalled()
+		const ready = component.render(80)
+		expect(ready.find((line) => line.includes("╭"))).toBe(pendingTop)
+		expect(ready.join("\n")).toContain(sizedPng(52, 32))
+	})
 
 	it("suppresses sent previews in normal-screen output and restores them on resume", () => {
 		addImage(sessionId, 1, { type: "image", data: png, mimeType: "image/png" })
@@ -450,7 +493,7 @@ describe("user image previews", () => {
 		later.updateResult({
 			content: [
 				{ type: "text", text: "Read image file [image/png]" },
-				{ type: "image", data: sizedPng(1600, 400), mimeType: "image/png" },
+				{ type: "image", data: sizedPng(800, 200), mimeType: "image/png" },
 			],
 			isError: false,
 		})
@@ -542,7 +585,7 @@ describe("user image previews", () => {
 			const output = component.render(80).join("\n")
 			expect(output).not.toContain("\x1b_G")
 			expect(stripSgr(output)).toContain(`read-${name}.png`)
-			expect(stripSgr(output)).toContain("800x500")
+			expect(stripSgr(output)).toContain("400x250")
 		}
 	})
 
@@ -884,19 +927,23 @@ describe("user image previews", () => {
 		}
 	})
 
-	it("refreshes non-PNG previews when invalidate reports transcoder readiness", () => {
+	it("refreshes non-PNG previews when invalidate reports transcoder readiness", async () => {
 		setImageTranscoder(undefined)
 		addImage(sessionId, 1, { type: "image", data: "/9j/4AAQSkZJRg==", mimeType: "image/jpeg" })
 		const component = new UserMessageComponent("[Image #1] inspect this")
 		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(false)
+		await finishNextThumbnail(thumbnailMock)
+		expect(component.render(80).some((line) => line.includes("\x1b_G"))).toBe(false)
 
 		setImageTranscoder(() => png)
 		component.invalidate()
+		component.render(80)
+		await finishNextThumbnail(thumbnailMock)
 
 		expect(component.render(80).some((line) => line.includes(`;${png}\x1b\\`))).toBe(true)
 	})
 
-	it("uses the registered PNG transcoder for non-PNG attachments on Kitty terminals", () => {
+	it("uses the registered PNG transcoder for non-PNG attachments on Kitty terminals", async () => {
 		const jpeg = "/9j/4AAQSkZJRg=="
 		const transcoded = { data: "", mimeType: "" }
 		setImageTranscoder((data, mimeType) => {
@@ -907,6 +954,8 @@ describe("user image previews", () => {
 		addImage(sessionId, 1, { type: "image", data: jpeg, mimeType: "image/jpeg" })
 
 		const component = new UserMessageComponent("[Image #1] inspect this")
+		component.render(80)
+		await finishNextThumbnail(thumbnailMock)
 		const imageLine = component.render(80).find((line) => line.includes("\x1b_G"))
 
 		expect(transcoded).toEqual({ data: jpeg, mimeType: "image/jpeg" })
@@ -975,10 +1024,12 @@ describe("user image previews", () => {
 				return ["[Image #1] plain terminal", "[Image #1]"]
 			},
 		],
-	])("retains plain text without a preview when %s", (_scenario, setup) => {
+	])("retains plain text without a preview when %s", async (_scenario, setup) => {
 		const [text] = setup()
 		const component = new UserMessageComponent(text)
 
+		component.render(80)
+		await finishThumbnails(thumbnailMock)
 		const lines = component.render(80)
 
 		expect(stripSgr(lines.join("\n"))).toContain(text)

@@ -2,6 +2,7 @@ import { ToolExecutionComponent } from "@earendil-works/pi-coding-agent"
 import { ProcessTerminal, TuiMainScreen } from "@earendil-works/pi-tui"
 import { expect, vi } from "vitest"
 import type { createExtensionApi } from "./extension-api.js"
+import { sizedPng } from "./sized-png.js"
 
 /** A finished read ToolExecutionComponent with one image result, through the
  * read definition registered on `rendering`. */
@@ -26,20 +27,10 @@ export function createReadImageComponent(
 	component.updateResult({
 		content: [
 			{ type: "text", text: "Read image file [image/png]" },
-			{ type: "image", data: options.image ?? readImagePng(), mimeType: "image/png" },
+			// 400x250: aspect-ratio fixture small enough not to need thumbnail preparation.
+			{ type: "image", data: options.image ?? sizedPng(400, 250), mimeType: "image/png" },
 		],
 		isError: false,
 	})
 	return component
-}
-
-/** The 800×500 PNG the read-preview tests use. */
-function readImagePng(): string {
-	const data = Buffer.from(
-		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-		"base64",
-	)
-	data.writeUInt32BE(800, 16)
-	data.writeUInt32BE(500, 20)
-	return data.toString("base64")
 }
