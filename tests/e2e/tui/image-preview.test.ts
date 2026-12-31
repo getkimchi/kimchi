@@ -98,10 +98,12 @@ test("fullscreen shows a sent image and a real click expands it", async ({ termi
 			const column = lines[row]?.indexOf(frame) ?? -1
 			expect(column).toBeGreaterThanOrEqual(0)
 			terminal.mouseTo(column, row)
-			await waitForText(terminal, () => rawOutput().includes("\x1b]22;pointer\x07"), { full: false })
+			await waitForText(terminal, () => rawOutput().includes("\x1b]22;pointer\x07\x1b]22;hand2\x07"), {
+				full: false,
+			})
 			terminal.mouseTo(0, 0)
 			await waitForText(terminal, () => rawOutput().includes("\x1b]22;default\x07"), { full: false })
-			trace.step("moving over the image writes pointer once, then moving away restores default")
+			trace.step("moving over the image requests the hand as pointer, then hand2; moving away restores default")
 
 			clickText(terminal, previewBorder(smallWidth))
 			await waitForText(terminal, (text) => previewInnerWidth(text) > smallWidth, {
