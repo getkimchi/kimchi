@@ -84,6 +84,14 @@ jobs:
         run: |
           git fetch --depth=1 origin "$SAMPLE_SHA"
           git checkout FETCH_HEAD -- tools/perf
+          # The harness TS helpers import @getkimchi/kimchi-bridge. Trees before
+          # v1.51.0 have no such dependency, and their typecheck (whose include
+          # list names tools/perf/validate-fixture.ts) fails on the overlaid
+          # imports; drop them there. They only serve the selfcheck (the
+          # validator) and the ledger warm-up (warm-billing.ts).
+          if ! grep -q '"@getkimchi/kimchi-bridge"' package.json; then
+            rm -f tools/perf/validate-fixture.ts tools/perf/warm-billing.ts
+          fi
           git status --short | head -40
 
       - uses: ./.github/actions/setup
@@ -128,6 +136,18 @@ jobs:
           # form is a single newline-free line, so a crafted dispatch value
           # cannot inject extra output keys.
           RESOLVED="$(python3 -c 'import sys; sys.path.insert(0, "tools/perf"); import gate; print(",".join(gate.parse_scenarios(sys.argv[1])))' "$SELECTED")"
+          # The ledger scenarios warm their fixture through the product's bridge
+          # package (warm-billing.ts); a tree without that dependency cannot run
+          # them, so they are dropped from the selection for it.
+          if ! grep -q '"@getkimchi/kimchi-bridge"' package.json; then
+            FILTERED="$(python3 -c 'import sys; sys.path.insert(0, "tools/perf"); import gate; print(",".join(s for s in gate.parse_scenarios(sys.argv[1]) if s not in gate.LEDGER_SCENARIOS))' "$RESOLVED")"
+            if [ -z "$FILTERED" ]; then
+              echo "no scenarios runnable on this tree: $RESOLVED need the bridge package" >&2
+              exit 1
+            fi
+            echo "no @getkimchi/kimchi-bridge dependency: dropping ledger scenarios ($RESOLVED -> $FILTERED)"
+            RESOLVED="$FILTERED"
+          fi
           ADVISORY="$(python3 -c 'import sys; sys.path.insert(0, "tools/perf"); import gate; print("true" if "idle" in gate.parse_scenarios(sys.argv[1]) else "false")' "$RESOLVED")"
           echo "scenarios=$RESOLVED" >> "$GITHUB_OUTPUT"
           echo "advisory=$ADVISORY" >> "$GITHUB_OUTPUT"
@@ -146,7 +166,11 @@ jobs:
           KIMCHI_TEST_HARNESS: ${{ matrix.entry.reconcile_mode == 'inline' && '1' || '' }}
         run: |
           VERSION="$(node -p "require('./package.json').version")"
-          python3 tools/perf/gate.py --selfcheck
+          # The selfcheck drives a ledger scenario warm-up (warm-billing.ts); a
+          # tree without the bridge package cannot run it.
+          if grep -q '"@getkimchi/kimchi-bridge"' package.json; then
+            python3 tools/perf/gate.py --selfcheck
+          fi
           python3 tools/perf/gate.py --binary dist/bin/kimchi --out "$RUNNER_TEMP/perf-gate-runs" --expect-version "$VERSION" --reps "${REPS:-2}" --scenarios "$GATE_SCENARIOS" ${{ env.CALIBRATE == 'true' && '--calibrate' || '' }}
 
       - name: Advisory lanes
