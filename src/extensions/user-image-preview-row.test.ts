@@ -339,6 +339,9 @@ describe("user image preview layout", () => {
 
 		const renderer = createUserImagePreviewGalleryRenderer()
 		gallery([entry(1, "small", original)], {}, renderer)
+		const expandedWhilePending = gallery([entry(1, "expanded", original)], {}, renderer)
+		expect(expandedWhilePending.lines.some((line) => line.includes("\x1b_G"))).toBe(true)
+		gallery([entry(1, "small", original)], {}, renderer)
 		await finishNextThumbnail()
 		expectGrid(gallery([entry(1, "small", original)], {}, renderer), 41, 8)
 		expect(thumbnailMock.create).toHaveBeenCalledTimes(1)

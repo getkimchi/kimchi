@@ -87,7 +87,7 @@ interface CachedPreviewEntry {
 	source: ImageContent
 	dimensions: ImageDimensions
 	images: Map<string, Image>
-	thumbnails: Map<string, "pending" | PreviewThumbnail | null>
+	thumbnail?: "pending" | PreviewThumbnail | null
 }
 
 type UserImagePreviewImageCache = Map<number, CachedPreviewEntry>
@@ -146,13 +146,6 @@ function smallInnerColumns(options: UserImagePreviewGalleryOptions, imageCount: 
 	)
 }
 
-function thumbnailForLayout(
-	cached: CachedPreviewEntry,
-	sizeKey: string,
-): "pending" | PreviewThumbnail | null | undefined {
-	return cached.thumbnails.get(sizeKey) ?? cached.thumbnails.values().next().value
-}
-
 function renderEntry(
 	entry: UserImagePreviewEntry,
 	maxInnerColumns: number,
@@ -160,12 +153,13 @@ function renderEntry(
 	options: UserImagePreviewGalleryOptions,
 	imageCache: UserImagePreviewImageCache,
 ): RenderedEntry | undefined {
-	const source = imageCache.get(entry.id)?.source ?? entry.source()
+	const existing = imageCache.get(entry.id)
+	const source = existing?.source ?? entry.source()
 	if (!source) {
 		imageCache.delete(entry.id)
 		return undefined
 	}
-	const dimensions = imageCache.get(entry.id)?.dimensions ??
+	const dimensions = existing?.dimensions ??
 		getImageDimensions(source.data, source.mimeType) ?? {
 			widthPx: 800,
 			heightPx: 600,
@@ -173,11 +167,10 @@ function renderEntry(
 	const cell = getCellDimensions()
 	const size = calculateUserImagePreviewSize(dimensions, cell, maxInnerColumns, maxImageRows)
 	const sizeKey = `${size.columns}:${size.rows}`
-	const cached = imageCache.get(entry.id) ?? {
+	const cached = existing ?? {
 		source,
 		dimensions,
 		images: new Map<string, Image>(),
-		thumbnails: new Map<string, "pending" | PreviewThumbnail | null>(),
 	}
 	const maxWidth = size.columns * cell.widthPx * THUMBNAIL_PIXEL_SCALE
 	const maxHeight = size.rows * cell.heightPx * THUMBNAIL_PIXEL_SCALE
@@ -185,17 +178,13 @@ function renderEntry(
 		getCapabilities().images === "kitty" &&
 		entry.visibility === "small" &&
 		(dimensions.widthPx > maxWidth || dimensions.heightPx > maxHeight)
-	for (const [key, state] of cached.thumbnails) {
-		if (state === "pending" && (!wantsThumbnail || key !== sizeKey)) cached.thumbnails.delete(key)
-	}
-
 	let image = cached.images.get(sizeKey)
 	let pending = false
 	let body: readonly string[]
-	if (!image && wantsThumbnail && thumbnailForLayout(cached, sizeKey) === undefined) {
-		queueThumbnail(imageCache, entry.id, sizeKey, cached, maxWidth, maxHeight, options.onImageReady)
+	if (!image && wantsThumbnail && cached.thumbnail === undefined) {
+		queueThumbnail(imageCache, entry.id, cached, maxWidth, maxHeight, options.onImageReady)
 	}
-	const thumbnail = wantsThumbnail ? thumbnailForLayout(cached, sizeKey) : null
+	const thumbnail = wantsThumbnail ? cached.thumbnail : null
 	const prepared = thumbnail && thumbnail !== "pending" ? thumbnail : undefined
 	if (!image && thumbnail === "pending") {
 		pending = true
@@ -247,19 +236,17 @@ function renderEntry(
 function queueThumbnail(
 	imageCache: UserImagePreviewImageCache,
 	entryId: number,
-	sizeKey: string,
 	cached: CachedPreviewEntry,
 	maxWidth: number,
 	maxHeight: number,
 	onImageReady: (() => void) | undefined,
 ): void {
-	cached.thumbnails.set(sizeKey, "pending")
-	imageCache.set(entryId, cached)
+	cached.thumbnail = "pending"
 	queuePreviewThumbnail(async () => {
-		if (imageCache.get(entryId) !== cached || cached.thumbnails.get(sizeKey) !== "pending") return
+		if (imageCache.get(entryId) !== cached) return
 		const thumbnail = await createPreviewThumbnail(cached.source, maxWidth, maxHeight)
-		if (imageCache.get(entryId) !== cached || cached.thumbnails.get(sizeKey) !== "pending") return
-		cached.thumbnails.set(sizeKey, thumbnail ?? null)
+		if (imageCache.get(entryId) !== cached) return
+		cached.thumbnail = thumbnail ?? null
 		if (thumbnail) cached.dimensions = thumbnail.dimensions
 		onImageReady?.()
 	})
