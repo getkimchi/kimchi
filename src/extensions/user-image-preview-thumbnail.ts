@@ -15,7 +15,8 @@ export interface PreviewThumbnail {
 	dimensions: ImageDimensions
 }
 
-/** Resize off the render path; undefined means the original should be drawn. */
+/** Resize off the render path; undefined means the original should be drawn, and a result without
+ * content means the original is already small enough. */
 export async function createPreviewThumbnail(
 	source: ImageContent,
 	maxWidth: number,
@@ -65,7 +66,7 @@ async function drain(): Promise<void> {
 	try {
 		await job()
 	} catch {
-		// A failed preview falls back inside its job and must not stop the queue.
+		// One failed job must not stop the queue.
 	}
 	schedule(YIELD_DELAY_MS)
 }

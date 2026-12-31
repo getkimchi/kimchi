@@ -87,6 +87,7 @@ interface CachedPreviewEntry {
 	source: ImageContent
 	dimensions: ImageDimensions
 	images: Map<string, Image>
+	/** Not asked for yet = undefined, queued = "pending", prepared = a thumbnail, unusable = null (draw the original). */
 	thumbnail?: "pending" | PreviewThumbnail | null
 }
 
@@ -236,11 +237,8 @@ function renderEntry(
 	return { entry, lines: [top, ...content, bottom], cellWidth: innerWidth + 2, pending }
 }
 
-function registerThumbnailBitmap(
-	image: Image,
-	content: ImageContent,
-	size: { columns: number; rows: number },
-): void {
+/** The layout uses the original dimensions, but Kitty crops in pixels of the uploaded picture. */
+function registerThumbnailBitmap(image: Image, content: ImageContent, size: { columns: number; rows: number }): void {
 	const bitmap = getImageDimensions(content.data, content.mimeType)
 	const imageId = image.getImageId()
 	if (bitmap && imageId !== undefined) {
