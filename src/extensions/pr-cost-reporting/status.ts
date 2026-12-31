@@ -11,6 +11,8 @@ import {
 import type { PrReportingConsent } from "../../config.js"
 import {
 	formatReconciliationDuration,
+	type ReconciliationChannelFailure,
+	type ReconciliationFailureChannel,
 	type ReconciliationInlineReason,
 	type ReconciliationStatus,
 	reconciliationStaleWarning,
@@ -19,6 +21,42 @@ import {
 const name = (repository: ReportingRepository) => repository.name ?? `${repository.host} repository ${repository.id}`
 const formatCount = (count: number) => count.toLocaleString("en-US")
 const plural = (count: number, noun: string) => `${formatCount(count)} ${noun}${count === 1 ? "" : "s"}`
+
+const failureChannelTexts: Record<ReconciliationFailureChannel, string> = {
+	files: "files reconciliation",
+	"pull-requests": "pull-request lookup",
+	costs: "billing cost refresh",
+	continuations: "continuation repair",
+	reporting: "PR cost reporting",
+}
+
+const retryableFailureErrors = new Set([
+	"the pass exceeded its deadline",
+	"the pass ended without reporting the channel",
+])
+
+/** Worker/pass conditions that clear on their own; kept in worker-status.json, not shown as problems. */
+function isRetryableFailure(error: string | undefined): boolean {
+	return (
+		error !== undefined &&
+		(retryableFailureErrors.has(error) || error.startsWith("the parent lease heartbeat was last seen "))
+	)
+}
+
+function failureTexts(failures: ReconciliationChannelFailure[]): string[] {
+	const grouped = new Map<string, ReconciliationFailureChannel[]>()
+	for (const failure of failures) {
+		if (isRetryableFailure(failure.error)) continue
+		const error = failure.error ?? ""
+		const channels = grouped.get(error) ?? []
+		if (!channels.includes(failure.channel)) channels.push(failure.channel)
+		grouped.set(error, channels)
+	}
+	return [...grouped].map(([error, channels]) => {
+		const names = channels.map((channel) => failureChannelTexts[channel]).join(", ")
+		return `Reconciliation failed in ${names}${error ? `: ${error}` : ""}`
+	})
+}
 
 const inlineReasonTexts: Record<ReconciliationInlineReason, string> = {
 	seam: "test setting",
@@ -167,6 +205,15 @@ export function statusText(
 			...(status.lastPassAt === undefined
 				? []
 				: [`Last pass ${formatReconciliationDuration(now - status.lastPassAt)} ago`]),
+			...(status.lastPassOutcome === "failed"
+				? [
+						`Last pass failed${
+							status.failedChannels?.length
+								? `: ${status.failedChannels.map((failure) => failureChannelTexts[failure.channel]).join(", ")}`
+								: ""
+						}`,
+					]
+				: []),
 		]
 	}
 	const problems = [
@@ -198,6 +245,9 @@ export function statusText(
 			].filter((value): value is string => value !== undefined),
 		),
 		...(events.blocked ? [`${plural(events.blocked, "event")} blocked; retained locally.`] : []),
+		...(reconciliation?.status?.lastPassOutcome === "failed"
+			? failureTexts(reconciliation.status.failedChannels ?? [])
+			: []),
 		...(reconciliation?.stale ? [reconciliationStaleWarning(reconciliation.staleForMs)] : []),
 	]
 	const sections = [

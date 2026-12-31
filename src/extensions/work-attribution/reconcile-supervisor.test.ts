@@ -1166,6 +1166,7 @@ describe("reconciliation status", () => {
 		await vi.advanceTimersByTimeAsync(RECONCILIATION_INTERVAL_MS)
 		await vi.waitFor(() => expect(releases()).toBe(2), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
 		expect(savedStatus()).toMatchObject({ mode: "inline", lastPassOutcome: "failed", lastPassAt })
+		expect(savedStatus().failedChannels).toEqual([{ channel: "files", error: "boom" }])
 	})
 
 	it("does not overwrite another lease holder's status", async () => {
@@ -1462,6 +1463,29 @@ describe("worker mode", () => {
 		expect(onError).not.toHaveBeenCalled()
 	})
 
+	it("does not record failedChannels for a heartbeat-stalled pass that is rerun silently", async () => {
+		enableWorker()
+		let calls = 0
+		let observed: ReturnType<typeof readReconciliationStatus>
+		workerBody = async () => {
+			calls++
+			if (calls === 1)
+				return {
+					outcome: "failed",
+					channels: { files: { outcome: "failed", error: "Refused after 2001 ms" } },
+					heartbeatStalled: true,
+				}
+			observed = readReconciliationStatus(directory)
+			return { outcome: "ok", channels: { files: { outcome: "ok" } } }
+		}
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(2), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(workerPassCalls()).toBe(2)
+		expect(observed?.lastPassOutcome).toBe("failed")
+		expect(observed?.failedChannels).toBeUndefined()
+	})
+
 	it("reports the third consecutive heartbeat-stalled worker pass without requeueing it", async () => {
 		enableWorker()
 		workerBody = async () => ({
@@ -1524,6 +1548,73 @@ describe("worker mode", () => {
 		await vi.waitFor(() => expect(onError).toHaveBeenCalledExactlyOnceWith(new Error("PR lookup unavailable")))
 		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
 		expect(workerPassCalls()).toBe(1)
+		expect(readReconciliationStatus(directory)?.failedChannels).toEqual([
+			{ channel: "pull-requests", error: "PR lookup unavailable" },
+		])
+	})
+
+	it("records a pass-level worker failure by channel without reporting it as a pull-request error", async () => {
+		enableWorker()
+		const error = "the pass exceeded its deadline"
+		workerResult = {
+			outcome: "failed",
+			channels: {
+				files: { outcome: "failed", error },
+				pullRequests: { outcome: "failed", error },
+				costs: { outcome: "failed", error },
+				reporting: { outcome: "failed", error },
+			},
+		}
+		const releases = trackPassReleases()
+		const onError = vi.fn()
+		stops.push(subscribePullRequestReconciliation({ onPullRequest: () => {}, onError }))
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(onError).not.toHaveBeenCalled()
+		expect(readReconciliationStatus(directory)?.failedChannels).toEqual([
+			{ channel: "files", error },
+			{ channel: "pull-requests", error },
+			{ channel: "costs", error },
+			{ channel: "reporting", error },
+		])
+	})
+
+	it.each([
+		["files succeeded", { files: { outcome: "ok" as const } }],
+		["files was not requested", {}],
+	])("reports a pull-request failure sharing a network error with reporting when %s", async (_, extra) => {
+		enableWorker()
+		const error = "fetch failed"
+		workerResult = {
+			outcome: "failed",
+			channels: {
+				...extra,
+				pullRequests: { outcome: "failed", error },
+				reporting: { outcome: "failed", error },
+			},
+		}
+		const releases = trackPassReleases()
+		const onError = vi.fn()
+		stops.push(subscribePullRequestReconciliation({ onPullRequest: () => {}, onError }))
+		await vi.waitFor(() => expect(onError).toHaveBeenCalledExactlyOnceWith(new Error(error)))
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+	})
+
+	it("records files and continuation failures from one worker pass under their own channels", async () => {
+		enableWorker()
+		workerResult = {
+			outcome: "failed",
+			channels: {
+				files: { outcome: "failed", error: "Work attribution reconciliation time limit exceeded" },
+				continuations: { outcome: "failed", error: "Work continuation reconciliation time limit exceeded" },
+			},
+		}
+		const releases = trackPassReleases()
+		subscribe()
+		await vi.waitFor(() => expect(releases()).toBe(1), { timeout: RECONCILIATION_WAIT_TIMEOUT_MS })
+		expect(readReconciliationStatus(directory)?.failedChannels).toEqual([
+			{ channel: "files", error: "Work attribution reconciliation time limit exceeded" },
+			{ channel: "continuations", error: "Work continuation reconciliation time limit exceeded" },
+		])
 	})
 
 	it("drains durable pull-request updates after a worker pass", async () => {

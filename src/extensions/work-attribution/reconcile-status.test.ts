@@ -147,7 +147,7 @@ describe("stale warning", () => {
 
 	it("shares one user-facing sentence", () => {
 		expect(reconciliationStaleWarning(180_000)).toBe(
-			"Work and PR data may be out of date: no reconciliation pass has finished for 3 minutes.",
+			"Work and PR data may be out of date: no reconciliation pass has completed successfully for 3 minutes.",
 		)
 	})
 })

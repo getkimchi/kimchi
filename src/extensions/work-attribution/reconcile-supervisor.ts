@@ -4,10 +4,10 @@ import { join, resolve } from "node:path"
 import { getAgentDir } from "@earendil-works/pi-coding-agent"
 import { acquireLedgerWriterEpoch } from "@getkimchi/kimchi-bridge/ledger"
 import {
-	type ContinuationProgress,
 	debugWorkAttribution as debug,
 	hydrateWorkPullRequestUpdates,
 	type PassInput,
+	type PassProgress,
 	readWorkPullRequestChanges,
 	runReconciliationPass,
 	type WorkPullRequestUpdate,
@@ -19,7 +19,12 @@ import { getVersion } from "../../utils.js"
 import { readE2eSeam } from "../e2e-seam.js"
 import { type PRCostMetric, trackPRCostMetric } from "../telemetry/pr-cost.js"
 import { bridgeE2eSeams, kimchiHostPorts } from "./host-ports.js"
-import { type ReconciliationStatus, writeReconciliationStatus } from "./reconcile-status.js"
+import {
+	isReconciliationFailureChannel,
+	type ReconciliationChannelFailure,
+	type ReconciliationStatus,
+	writeReconciliationStatus,
+} from "./reconcile-status.js"
 import { ReconcileWorker, WorkerFailure, type WorkerLaunch } from "./reconcile-worker.js"
 import { resolveWorkerLaunchOrReason, type WorkerUnavailableReason } from "./reconcile-worker-launch.js"
 
@@ -142,7 +147,7 @@ interface Supervisor {
 	requested?: boolean
 	nextRepository?: string
 	/** Continuation repair progress, carried across passes (PassResult.progress). */
-	progress?: ContinuationProgress
+	progress?: PassProgress
 	channels: Map<ChannelKind, Channel>
 	/** True while an in-flight pass has built its PassInput: the subscriber snapshot is frozen. */
 	passFrozen?: boolean
@@ -171,6 +176,37 @@ function trackWorkerMetric(metric: Extract<PRCostMetric, { kind: "workerFailure"
 	} catch {
 		// Metrics are diagnostic only and must never fail reconciliation.
 	}
+}
+
+/** The failed pass channels as status records them, normalizing the worker wire's channel names. */
+function channelFailures(channels: object | undefined): ReconciliationChannelFailure[] | undefined {
+	if (!channels) return undefined
+	const failures: ReconciliationChannelFailure[] = []
+	for (const [wireName, value] of Object.entries(channels)) {
+		const outcome = value as { outcome?: unknown; error?: unknown } | undefined
+		if (outcome?.outcome !== "failed") continue
+		const error = typeof outcome.error === "string" ? outcome.error : undefined
+		const channel = wireName === "pullRequests" ? "pull-requests" : wireName
+		if (!isReconciliationFailureChannel(channel)) continue
+		failures.push({ channel, ...(error === undefined ? {} : { error }) })
+	}
+	return failures.length ? failures : undefined
+}
+
+/**
+ * True when the worker failed the pass as a whole: it stamps one error on every requested channel,
+ * including the local files channel a network outage cannot fail. Network channels sharing one
+ * transport error while files succeeded or was not requested are separate failures.
+ */
+function passLevelFailure(channels: object | undefined): boolean {
+	if (!channels || !("files" in channels)) return false
+	const outcomes = Object.values(channels).map((value) => value as { outcome?: unknown; error?: unknown } | undefined)
+	const error = outcomes[0]?.error
+	return (
+		outcomes.length > 1 &&
+		typeof error === "string" &&
+		outcomes.every((outcome) => outcome?.outcome === "failed" && outcome.error === error)
+	)
 }
 
 /** The grant failed because another process held the ledger writer for the whole bounded wait. */
@@ -210,6 +246,7 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 	let reachedPass = false
 	let mode: ReconciliationStatus["mode"] = "inline"
 	let lastPassOutcome: ReconciliationStatus["lastPassOutcome"] = "failed"
+	let failures: ReconciliationChannelFailure[] | undefined
 	let launch: WorkerLaunch | undefined
 	let launchReason: WorkerUnavailableReason | undefined
 	try {
@@ -336,6 +373,7 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 					: outcomes.includes("canceled")
 						? "canceled"
 						: "completed"
+			failures = channelFailures(result.channels)
 		} else {
 			if (owner.worker?.alive && owner.worker.build !== launch.build) owner.worker.kill()
 			if (!owner.worker?.alive)
@@ -398,11 +436,12 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 						result.heartbeatStalled === true &&
 						Object.values(result.channels).some((channel) => channel?.outcome === "failed")
 					const stalled = stalledPass && (owner.stallReruns ?? 0) < WORKER_STALL_RERUN_LIMIT
+					failures = stalled ? undefined : channelFailures(result.channels)
 					owner.stallReruns = stalled ? (owner.stallReruns ?? 0) + 1 : 0
 					if (stalled) debug("Reconcile worker pass ran with late heartbeats; running it again")
 					else if (stalledPass) debug("Reconcile worker pass ran with late heartbeats; silent rerun limit reached")
 					if (result.nextRepository !== undefined) owner.nextRepository = result.nextRepository
-					if (result.channels.pullRequests?.outcome === "failed" && !stalled)
+					if (result.channels.pullRequests?.outcome === "failed" && !stalled && !passLevelFailure(result.channels))
 						reportError(owner, new Error(result.channels.pullRequests.error ?? "Reconciliation unavailable"))
 					drainDurableUpdates(agentDir, owner)
 					if (
@@ -458,6 +497,7 @@ async function scan(agentDir: string, owner: Supervisor): Promise<void> {
 					: {}),
 				...(owner.lastPassAt === undefined ? {} : { lastPassAt: owner.lastPassAt }),
 				lastPassOutcome,
+				...(failures?.length ? { failedChannels: failures } : {}),
 				recentCrashes: workerHealth.crashes.length,
 				updatedAt: Date.now(),
 			})

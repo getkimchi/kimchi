@@ -8,6 +8,27 @@ export type ReconciliationInlineReason = WorkerUnavailableReason | "no-epoch" | 
 /** Why a packaged build is waiting for its background worker instead of reconciling in the session. */
 export type ReconciliationDeferredReason = Exclude<ReconciliationInlineReason, "seam" | "source-run" | "no-epoch">
 
+/** The pass channels reported by the inline pass and the worker wire protocol. */
+export type ReconciliationFailureChannel = "files" | "pull-requests" | "costs" | "continuations" | "reporting"
+
+/** One channel that ended its last pass as failed, with the error it carried. */
+export interface ReconciliationChannelFailure {
+	channel: ReconciliationFailureChannel
+	error?: string
+}
+
+const failureChannels = new Set<ReconciliationFailureChannel>([
+	"files",
+	"pull-requests",
+	"costs",
+	"continuations",
+	"reporting",
+])
+
+export function isReconciliationFailureChannel(value: unknown): value is ReconciliationFailureChannel {
+	return typeof value === "string" && (failureChannels as ReadonlySet<string>).has(value)
+}
+
 export interface ReconciliationStatus {
 	version: 1
 	/** The Kimchi process that holds the reconciliation lease and wrote this file. */
@@ -19,10 +40,12 @@ export interface ReconciliationStatus {
 	deferredReason?: ReconciliationDeferredReason
 	/** Present only when mode is "worker" and the child was alive when the file was written. */
 	worker?: { pid: number; build: string }
-	/** Epoch milliseconds: when the last pass that ran to its end finished. Absent until one has. */
+	/** Epoch milliseconds: when the last pass that completed without a failed channel finished. Absent until one has. */
 	lastPassAt?: number
 	/** How the most recent pass ended. */
 	lastPassOutcome: "completed" | "canceled" | "failed"
+	/** Channels that failed in the most recent pass, with their errors. */
+	failedChannels?: ReconciliationChannelFailure[]
 	/** Worker crashes inside the current crash window. */
 	recentCrashes: number
 	/** Epoch milliseconds of this write. */
@@ -110,6 +133,13 @@ function parseStatus(value: unknown): ReconciliationStatus | undefined {
 	)
 		return undefined
 	if (value.lastPassAt !== undefined && !isTimestamp(value.lastPassAt)) return undefined
+	if (value.failedChannels !== undefined) {
+		if (!Array.isArray(value.failedChannels)) return undefined
+		for (const failure of value.failedChannels) {
+			if (!isObject(failure) || !isReconciliationFailureChannel(failure.channel)) return undefined
+			if (failure.error !== undefined && typeof failure.error !== "string") return undefined
+		}
+	}
 	if (value.inlineReason !== undefined && (!isInlineReason(value.inlineReason) || value.mode !== "inline"))
 		return undefined
 	if (value.deferredReason !== undefined && (!isDeferredReason(value.deferredReason) || value.mode !== "deferred"))
@@ -119,6 +149,10 @@ function parseStatus(value: unknown): ReconciliationStatus | undefined {
 		if (value.mode !== "worker" || !isObject(worker) || !isPid(worker.pid)) return undefined
 		if (typeof worker.build !== "string") return undefined
 	}
+	const failedChannels = value.failedChannels?.map((failure) => ({
+		channel: (failure as ReconciliationChannelFailure).channel,
+		...(failure.error === undefined ? {} : { error: failure.error as string }),
+	}))
 	const status: ReconciliationStatus = {
 		version: 1,
 		pid: value.pid,
@@ -128,6 +162,7 @@ function parseStatus(value: unknown): ReconciliationStatus | undefined {
 		...(worker === undefined ? {} : { worker: { pid: worker.pid as number, build: worker.build as string } }),
 		...(value.lastPassAt === undefined ? {} : { lastPassAt: value.lastPassAt }),
 		lastPassOutcome: value.lastPassOutcome,
+		...(failedChannels?.length ? { failedChannels } : {}),
 		recentCrashes: value.recentCrashes,
 		updatedAt: value.updatedAt,
 	}
@@ -169,5 +204,5 @@ export function formatReconciliationDuration(ms: number): string {
 }
 
 export function reconciliationStaleWarning(staleForMs = 0): string {
-	return `Work and PR data may be out of date: no reconciliation pass has finished for ${formatReconciliationDuration(staleForMs)}.`
+	return `Work and PR data may be out of date: no reconciliation pass has completed successfully for ${formatReconciliationDuration(staleForMs)}.`
 }
