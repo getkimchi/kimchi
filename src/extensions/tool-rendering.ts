@@ -31,13 +31,13 @@ import {
 import {
 	type Component,
 	Container,
-	deleteAllKittyImages,
 	getCapabilities,
 	getImageDimensions,
 	type ImageDimensions,
 	imageFallback,
 	Markdown,
 	Text,
+	type TuiMouseEvent,
 	truncateToWidth,
 	visibleWidth,
 	wrapTextWithAnsi,
@@ -49,7 +49,9 @@ import { liveTheme } from "../components/live-theme.js"
 import { formatDuration, formatWorkedDuration } from "../extensions/format.js"
 import { isDefaultToolEnabled, onThemeChange } from "../settings-watcher.js"
 import { lookupMcpCallLabel } from "../shared/mcp-call-lookup.js"
+import { getImagesByIds, parseImageReferences, resolveImageContentById } from "../utils/image-registry.js"
 import { sanitizeTerminalDisplayText } from "../utils/terminal-text.js"
+import { safeFgAnsi, themeBgRgb, themeFgRgb } from "../utils/theme-rgb.js"
 import { readCodemodeContextReduction } from "./codemode/outcome.js"
 import {
 	codemodeActionSummary,
@@ -67,6 +69,17 @@ import {
 	vaultForPaint,
 	vaultForSession,
 } from "./pii-redaction/vault.js"
+import { addMouseObserver, getSideChatHost } from "./side-chat/harness.js"
+import { reportUserImagePreviewError } from "./user-image-preview-error.js"
+import {
+	createUserImagePreviewGalleryRenderer,
+	type ImagePreviewHitRegion,
+	imagePreviewRegionAt,
+	type UserImagePreviewEntry,
+	type UserImagePreviewGalleryOptions,
+	userImagePreviewFrameColor,
+} from "./user-image-preview-row.js"
+import { readUserImagePreviewDisplaySettings } from "./user-image-preview-settings.js"
 import { fetchErrorLine, uncheckedAddressLine } from "./web-fetch/fetch-error.js"
 
 /**
@@ -96,7 +109,6 @@ const ANSI_PRESENT_RE = /\x1b\[[0-9;]*m/
 const PATCH_FLAG = Symbol.for("pi-claude-style-tools:patched-container-render")
 const TOOL_RENDER_CACHE = Symbol.for("pi-claude-style-tools:tool-render-cache")
 const TOOL_CACHE_PATCH_FLAG = Symbol.for("pi-claude-style-tools:patched-tool-cache-invalidation")
-const TOOL_IMAGE_EXPAND_PATCH_FLAG = Symbol.for("pi-claude-style-tools:patched-read-image-expansion")
 const USER_MESSAGE_PATCH_FLAG = Symbol.for("pi-claude-style-tools:patched-user-message-render")
 const MESSAGE_RENDER_CACHE = Symbol.for("pi-claude-style-tools:message-render-cache")
 // Bumped whenever a style input shared by all cached renders changes (new
@@ -404,21 +416,70 @@ function patchGlobalToolBorders(): void {
 	const originalRender = proto.render
 	proto.render = function patchedContainerRender(width: number): string[] {
 		if (isToolExecutionLike<{ args?: unknown }>(this) && isHiddenToolBlockName(this.toolName, this.args)) return []
+		const imageState =
+			isToolExecutionLike(this) && this.toolName === "read" ? getUserImagePreviewRenderState() : undefined
+		const imageCacheKey = imageState
+			? JSON.stringify([
+					imageState.fullscreen,
+					imageState.protocol,
+					imageState.showImages,
+					imageState.terminalColumns,
+					imageState.terminalRows,
+				])
+			: ""
 		if (isToolExecutionLike(this)) {
 			const cached = (this as any)[TOOL_RENDER_CACHE]
-			if (cached?.width === width && cached?.mode === toolBackgroundMode) {
+			if (
+				cached?.width === width &&
+				cached?.mode === toolBackgroundMode &&
+				cached?.imageCacheKey === imageCacheKey &&
+				(!imageState || cached.theme === liveTheme())
+			) {
 				return cached.lines
 			}
 		}
 
-		const rendered = originalRender.call(this, width)
+		// Hide the upstream image children exactly when the preview below
+		// replaces them: a completed read whose gallery draws.
+		const hideReadImages =
+			isToolExecutionLike<{
+				children: Component[]
+				imageComponents: Component[]
+				imageSpacers: Component[]
+				expanded?: boolean
+				isPartial?: boolean
+				showImages?: boolean
+			}>(this) &&
+			imageState !== undefined &&
+			this.imageComponents?.length > 0 &&
+			(this.expanded !== true || (!this.isPartial && readPreviewDisplayActive(imageState) && this.showImages !== false))
+		let rendered: string[]
+		if (hideReadImages) {
+			const children = this.children
+			const hidden = new Set([...this.imageComponents, ...this.imageSpacers])
+			this.children = children.filter((child) => !hidden.has(child))
+			try {
+				rendered = originalRender.call(this, width)
+			} finally {
+				this.children = children
+			}
+		} else {
+			rendered = originalRender.call(this, width)
+		}
 		if (!Array.isArray(rendered) || rendered.length === 0) return rendered
 		if (!isToolExecutionLike(this)) return rendered
-		const result = frameToolBlockLines(rendered, width)
+		const result = frameToolBlockLines([...rendered], width)
+		if (imageState) userImagePreviewComponentState(this).regions = appendReadImageGallery(this, width, result, [this])
 		// A framed mode does not keep a blank render: the block may fill in later
 		// without a call that clears the cache.
 		if (toolBackgroundMode === "default" || !rendered.every(isBlankLine)) {
-			;(this as any)[TOOL_RENDER_CACHE] = { width, mode: toolBackgroundMode, lines: result }
+			;(this as any)[TOOL_RENDER_CACHE] = {
+				width,
+				mode: toolBackgroundMode,
+				imageCacheKey,
+				theme: liveTheme(),
+				lines: result,
+			}
 		}
 		return result
 	}
@@ -633,6 +694,216 @@ export function patchAssistantMessageRender(): void {
 // rendered lines are the same physical line.
 const OSC133_MARKER_RE = /^(?:\x1b\]133;[ABC]\x07)+/
 
+/* Only the TUI owns these prototype components; ACP never renders them. */
+let userImagePreviewSessionId: string | undefined
+let userImagePreviewHover: { component: any; id: number; write: (value: string) => void } | undefined
+let userImagePreviewObserverRegistered = false
+let userImagePreviewTargetReached = false
+
+export function clearUserImagePreviewHover(restorePointer = true): void {
+	const hovered = userImagePreviewHover
+	if (!hovered) return
+	userImagePreviewHover = undefined
+	delete hovered.component[MESSAGE_RENDER_CACHE]
+	clearToolRenderCache(hovered.component)
+	if (restorePointer) hovered.write("\x1b]22;default\x07")
+	getSideChatHost()?.requestRender()
+}
+
+function setUserImagePreviewHover(component: any, id: number): void {
+	if (userImagePreviewHover && userImagePreviewHover.component === component && userImagePreviewHover.id === id) return
+	clearUserImagePreviewHover(false)
+	const host = getSideChatHost()
+	if (!host) return
+	userImagePreviewHover = { component, id, write: (value) => host.ui.terminal.write(value) }
+	delete component[MESSAGE_RENDER_CACHE]
+	clearToolRenderCache(component)
+	host.ui.terminal.write("\x1b]22;pointer\x07")
+	host.requestRender()
+}
+
+function installUserImagePreviewHoverObserver(): void {
+	if (userImagePreviewObserverRegistered) return
+	userImagePreviewObserverRegistered = true
+	addMouseObserver((event) => {
+		const host = getSideChatHost()
+		const clear = !event || (event.button & 64) !== 0 || Boolean(host?.modalDialog()) || !userImagePreviewTargetReached
+		userImagePreviewTargetReached = false
+		if (clear) clearUserImagePreviewHover()
+	})
+}
+
+function getUserImagePreviewRenderState() {
+	const settings = readUserImagePreviewDisplaySettings(renderSessionPi)
+	const host = getSideChatHost()
+	return {
+		sessionId: userImagePreviewSessionId,
+		fullscreen: host?.isUserImagePreviewFullscreen() ?? false,
+		protocol: getCapabilities().images,
+		terminalColumns: host?.ui.terminal.columns ?? 0,
+		terminalRows: host?.ui.terminal.rows ?? 0,
+		...settings,
+	}
+}
+
+/** Whether read previews can draw at all: fullscreen, an image protocol and Show images. */
+function readPreviewDisplayActive(state: ReturnType<typeof getUserImagePreviewRenderState>): boolean {
+	return Boolean(state.fullscreen && state.protocol && state.showImages)
+}
+
+interface UserImagePreviewComponentState {
+	expandedId: number | undefined
+	regions: ImagePreviewHitRegion[]
+	gallery: ReturnType<typeof createUserImagePreviewGalleryRenderer>
+}
+
+const USER_IMAGE_PREVIEW_COMPONENT_STATE = Symbol.for("pi-claude-style-tools:user-image-preview-state")
+
+function userImagePreviewComponentState(component: any): UserImagePreviewComponentState {
+	let state = component[USER_IMAGE_PREVIEW_COMPONENT_STATE] as UserImagePreviewComponentState | undefined
+	if (!state) {
+		state = { expandedId: undefined, regions: [], gallery: createUserImagePreviewGalleryRenderer() }
+		component[USER_IMAGE_PREVIEW_COMPONENT_STATE] = state
+	}
+	return state
+}
+
+function appendUserImagePreviews(
+	component: any,
+	width: number,
+	lines: string[],
+	state: ReturnType<typeof getUserImagePreviewRenderState>,
+	rightPaddingCells: number,
+): void {
+	const componentState = userImagePreviewComponentState(component)
+	componentState.regions = []
+	if (!state.fullscreen || !state.sessionId || !state.protocol || !state.showImages) return
+
+	const sessionId = state.sessionId
+	const registered = getImagesByIds(sessionId, parseImageReferences(component.text))
+	const entries: UserImagePreviewEntry[] = registered.map((entry) => ({
+		id: entry.id,
+		source: () => {
+			const resolved = resolveImageContentById(sessionId, entry.id)
+			return resolved.kind === "ok" ? resolved.image : undefined
+		},
+		visibility: componentState.expandedId === entry.id ? "expanded" : "small",
+	}))
+	componentState.regions = appendImagePreviewGallery(
+		component,
+		lines,
+		entries,
+		imagePreviewGalleryOptions(component, width - rightPaddingCells, state, "userMessageText"),
+		sessionId,
+	)
+}
+
+function cycleImagePreview(component: any, id: number): { handled: true } {
+	const state = userImagePreviewComponentState(component)
+	state.expandedId = state.expandedId === id ? undefined : id
+	delete component[MESSAGE_RENDER_CACHE]
+	clearToolRenderCache(component)
+	return { handled: true }
+}
+
+export function handleImagePreviewMouse(
+	component: any,
+	event: TuiMouseEvent,
+	regions: readonly ImagePreviewHitRegion[] = userImagePreviewComponentState(component).regions,
+): { handled: true } | undefined {
+	const region = imagePreviewRegionAt(regions, event.x, event.y)
+	if (region) userImagePreviewTargetReached = true
+	if (event.type === "move" && region) setUserImagePreviewHover(component, region.id)
+	if (event.type === "click" && event.button === "left" && region) {
+		return cycleImagePreview(component, region.id)
+	}
+	return undefined
+}
+
+/** Render `entries` as one gallery under `lines`, returning its hit regions
+ * offset by the blank separator line above the gallery. */
+function appendImagePreviewGallery(
+	component: any,
+	lines: string[],
+	entries: readonly UserImagePreviewEntry[],
+	options: UserImagePreviewGalleryOptions,
+	sessionId?: string,
+): ImagePreviewHitRegion[] {
+	const gallery = userImagePreviewComponentState(component).gallery.render(entries, options, sessionId)
+	if (gallery.lines.length === 0) return []
+	const startY = lines.length
+	lines.push("", ...gallery.lines)
+	return gallery.regions.map((region) => ({
+		...region,
+		startY: startY + 1 + region.startY,
+		endY: startY + 1 + region.endY,
+	}))
+}
+
+/** The images of the completed reads in `tools`. An entry id is its read's
+ * position in the row, so a read that finishes late never shifts the others. */
+function readImageEntries(component: any, tools: readonly any[]): UserImagePreviewEntry[] {
+	const componentState = userImagePreviewComponentState(component)
+	const entries: UserImagePreviewEntry[] = []
+	tools.forEach((tool, position) => {
+		if (tool.toolName !== "read" || tool.isPartial || tool.showImages === false) return
+		for (const block of tool.result?.content ?? []) {
+			if (block?.type !== "image") continue
+			entries.push({
+				id: position + 1,
+				source: () => block,
+				visibility: componentState.expandedId === position + 1 ? "expanded" : "small",
+			})
+		}
+	})
+	return entries
+}
+
+/** Gallery options differ only by the text role and the available width. */
+function imagePreviewGalleryOptions(
+	component: any,
+	availableWidth: number,
+	state: ReturnType<typeof getUserImagePreviewRenderState>,
+	role: "userMessageText" | "toolOutput",
+): UserImagePreviewGalleryOptions {
+	return {
+		terminalColumns: state.terminalColumns,
+		terminalRows: state.terminalRows,
+		availableWidth: Math.max(1, availableWidth),
+		hoveredId:
+			userImagePreviewHover && userImagePreviewHover.component === component ? userImagePreviewHover.id : undefined,
+		color: (text) => liveTheme()?.fg(role, text) ?? text,
+		borderColor: (text, hovered) => userImagePreviewFrameColor(liveTheme(), text, hovered),
+	}
+}
+
+/** Append the read gallery for `tools` under `lines`, restoring `lines` and
+ * reporting when it fails to draw. The caller owns the returned regions: the
+ * opened view keeps them as its own, the folded row in its row layout — a
+ * cached classic render must not leave folded regions behind. */
+export function appendReadImageGallery(
+	component: any,
+	width: number,
+	lines: string[],
+	tools: readonly any[],
+): ImagePreviewHitRegion[] {
+	const state = getUserImagePreviewRenderState()
+	if (!readPreviewDisplayActive(state)) return []
+	const textLineCount = lines.length
+	try {
+		return appendImagePreviewGallery(
+			component,
+			lines,
+			readImageEntries(component, tools),
+			imagePreviewGalleryOptions(component, width, state, "toolOutput"),
+		)
+	} catch (error) {
+		lines.length = textLineCount
+		reportUserImagePreviewError(error)
+		return []
+	}
+}
+
 export function splitLeadingOsc133Markers(line: string): { markers: string; rest: string } {
 	const match = line.match(OSC133_MARKER_RE)
 	if (!match) return { markers: "", rest: line }
@@ -641,23 +912,34 @@ export function splitLeadingOsc133Markers(line: string): { markers: string; rest
 }
 
 export function patchUserMessageRender(): void {
+	installUserImagePreviewHoverObserver()
 	const proto = UserMessageComponent.prototype as any
 	if (proto[USER_MESSAGE_PATCH_FLAG]) return
 	const originalRender = proto.render
 	if (typeof originalRender !== "function") return
+	const originalHandleMouse = proto.handleMouse
+	const originalInvalidate = proto.invalidate
 	// User message text is immutable after construction; rebuild() (the
 	// only mutation, via setOutputPad) replaces the content box's children
-	// array, so a children-identity check covers invalidation without
-	// method patching (same reasoning as the assistant cache above).
+	// array, so children-identity detection covers ordinary content updates.
+	// Upstream's async transcoder registration calls invalidate() without
+	// changing children, so wrap it too: clear my cache and delegate.
 	proto.render = function patchedUserMessageRender(width: number) {
 		const component = this as any
 		const cached = component[MESSAGE_RENDER_CACHE]
+		const imageState = getUserImagePreviewRenderState()
 		if (
 			cached?.width === width &&
 			cached?.style === renderStyleGeneration &&
 			cached?.theme === liveTheme() &&
 			cached?.text === component.text &&
-			cached?.children === component.children
+			cached?.children === component.children &&
+			cached?.imageState?.sessionId === imageState.sessionId &&
+			cached?.imageState?.fullscreen === imageState.fullscreen &&
+			cached?.imageState?.protocol === imageState.protocol &&
+			cached?.imageState?.showImages === imageState.showImages &&
+			cached?.imageState?.terminalColumns === imageState.terminalColumns &&
+			cached?.imageState?.terminalRows === imageState.terminalRows
 		) {
 			return cached.lines
 		}
@@ -699,15 +981,32 @@ export function patchUserMessageRender(): void {
 			const styled = hasBg ? theme.bg("userMessageBg", composed + " ".repeat(pad)) : composed
 			lines[i] = markers + styled
 		}
+		const previewLineCount = lines.length
+		try {
+			appendUserImagePreviews(component, width, lines, imageState, prefixW)
+		} catch (error) {
+			lines.length = previewLineCount
+			userImagePreviewComponentState(component).regions = []
+			reportUserImagePreviewError(error)
+		}
 		component[MESSAGE_RENDER_CACHE] = {
 			width,
 			style: renderStyleGeneration,
 			theme: liveTheme(),
 			text: component.text,
 			children: component.children,
+			imageState,
 			lines,
 		}
 		return lines
+	}
+	proto.invalidate = function patchedUserImagePreviewInvalidate() {
+		delete this[MESSAGE_RENDER_CACHE]
+		userImagePreviewComponentState(this).gallery.invalidate()
+		originalInvalidate.call(this)
+	}
+	proto.handleMouse = function patchedUserImagePreviewMouse(event: TuiMouseEvent) {
+		return handleImagePreviewMouse(this, event) ?? originalHandleMouse.call(this, event)
 	}
 	proto[USER_MESSAGE_PATCH_FLAG] = true
 }
@@ -746,62 +1045,6 @@ export function patchToolRenderCacheInvalidation(): void {
 	}
 
 	proto[TOOL_CACHE_PATCH_FLAG] = true
-}
-
-function deleteRenderedKittyImages(component: any): void {
-	if (
-		!process.stdout.isTTY ||
-		getCapabilities().images !== "kitty" ||
-		!Array.isArray(component.imageComponents) ||
-		component.imageComponents.length === 0
-	)
-		return
-	try {
-		process.stdout.write(deleteAllKittyImages())
-	} catch {
-		/* noop */
-	}
-}
-
-export function removeImageChildren(component: any): void {
-	deleteRenderedKittyImages(component)
-	const children = [
-		...(Array.isArray(component.imageComponents) ? component.imageComponents : []),
-		...(Array.isArray(component.imageSpacers) ? component.imageSpacers : []),
-	]
-	for (const child of children) {
-		try {
-			component.removeChild?.(child)
-		} catch {
-			/* noop */
-		}
-	}
-	component.imageComponents = []
-	component.imageSpacers = []
-	// Upstream keeps imageSources index-aligned with imageComponents (it is the
-	// "inputs" mirror updateDisplay uses to reuse decoded images). Leaving it
-	// stale makes the next updateDisplay match a source against an empty
-	// imageComponents array and reuse `undefined`, which then reaches
-	// addChild(undefined) and crashes on --continue replay of a read image.
-	component.imageSources = []
-}
-
-function patchReadImageExpansion(): void {
-	const proto = ToolExecutionComponent.prototype as any
-	if (proto[TOOL_IMAGE_EXPAND_PATCH_FLAG]) return
-	const originalUpdateDisplay = proto.updateDisplay
-	if (typeof originalUpdateDisplay !== "function") return
-	proto.updateDisplay = function patchedReadImageUpdateDisplay(...args: any[]) {
-		const result = originalUpdateDisplay.apply(this, args)
-		const hasImage =
-			Array.isArray(this.result?.content) && this.result.content.some((block: any) => block?.type === "image")
-		if (this.toolName === "read" && hasImage && this.expanded !== true) {
-			removeImageChildren(this)
-			clearToolRenderCache(this)
-		}
-		return result
-	}
-	proto[TOOL_IMAGE_EXPAND_PATCH_FLAG] = true
 }
 
 let renderSessionPi: ExtensionAPI | undefined
@@ -1627,58 +1870,6 @@ function loadDiffConfig(): DiffUserConfig {
 	return { diffTheme: settings.diffTheme, diffColors: settings.diffColors }
 }
 
-// 6x6x6 color cube channel values used by pi's 256color fallback.
-const CUBE_VALUES = [0, 95, 135, 175, 215, 255]
-
-function xterm256ToRgb(index: number): { r: number; g: number; b: number } | null {
-	if (!Number.isInteger(index) || index < 0 || index > 255) return null
-	if (index < 16) {
-		// Standard 16 ANSI colors — terminal-defined, approximate with VS Code defaults.
-		const basic: Array<[number, number, number]> = [
-			[0, 0, 0],
-			[128, 0, 0],
-			[0, 128, 0],
-			[128, 128, 0],
-			[0, 0, 128],
-			[128, 0, 128],
-			[0, 128, 128],
-			[192, 192, 192],
-			[128, 128, 128],
-			[255, 0, 0],
-			[0, 255, 0],
-			[255, 255, 0],
-			[0, 0, 255],
-			[255, 0, 255],
-			[0, 255, 255],
-			[255, 255, 255],
-		]
-		const [r, g, b] = basic[index]
-		return { r, g, b }
-	}
-	if (index < 232) {
-		const i = index - 16
-		return {
-			r: CUBE_VALUES[Math.floor(i / 36) % 6],
-			g: CUBE_VALUES[Math.floor(i / 6) % 6],
-			b: CUBE_VALUES[i % 6],
-		}
-	}
-	const level = 8 + (index - 232) * 10
-	return { r: level, g: level, b: level }
-}
-
-function parseAnsiRgb(ansi: string): { r: number; g: number; b: number } | null {
-	if (!ansi) return null
-	const esc = "\u001b"
-	// Truecolor: \e[38;2;R;G;Bm or \e[48;2;R;G;Bm
-	const tc = ansi.match(new RegExp(`${esc}\\[(?:38|48);2;(\\d+);(\\d+);(\\d+)m`))
-	if (tc) return { r: +tc[1], g: +tc[2], b: +tc[3] }
-	// 256-color: \e[38;5;Nm or \e[48;5;Nm — happens on Apple Terminal, screen, etc.
-	const idx = ansi.match(new RegExp(`${esc}\\[(?:38|48);5;(\\d+)m`))
-	if (idx) return xterm256ToRgb(+idx[1])
-	return null
-}
-
 function hexToBgAnsi(hex: string): string {
 	if (!hex || !/^#[0-9a-fA-F]{6}$/.test(hex)) return ""
 	const r = Number.parseInt(hex.slice(1, 3), 16)
@@ -1693,45 +1884,6 @@ function hexToFgAnsi(hex: string): string {
 	const g = Number.parseInt(hex.slice(3, 5), 16)
 	const b = Number.parseInt(hex.slice(5, 7), 16)
 	return `\x1b[38;2;${r};${g};${b}m`
-}
-
-// ---------------------------------------------------------------------------
-// Theme palette extraction — pull RGB from the active pi theme so our
-// hardcoded greys and accent colors track the user's selected theme.
-//
-// `theme.getFgAnsi(name)` / `theme.getBgAnsi(name)` return raw ANSI escapes
-// (either truecolor or 256color depending on the terminal). We parse those
-// back into RGB so we can mix tints for diff backgrounds.
-// ---------------------------------------------------------------------------
-
-type Rgb = { r: number; g: number; b: number }
-
-function safeFgAnsi(theme: Theme, key: string): string | null {
-	try {
-		const ansi = theme?.getFgAnsi?.(key as Parameters<Theme["getFgAnsi"]>[0])
-		return typeof ansi === "string" && ansi.length > 0 ? ansi : null
-	} catch {
-		return null
-	}
-}
-
-function safeBgAnsi(theme: Theme, key: string): string | null {
-	try {
-		const ansi = theme?.getBgAnsi?.(key as Parameters<Theme["getBgAnsi"]>[0])
-		return typeof ansi === "string" && ansi.length > 0 ? ansi : null
-	} catch {
-		return null
-	}
-}
-
-function themeFgRgb(theme: Theme, key: string): Rgb | null {
-	const ansi = safeFgAnsi(theme, key)
-	return ansi ? parseAnsiRgb(ansi) : null
-}
-
-function themeBgRgb(theme: Theme, key: string): Rgb | null {
-	const ansi = safeBgAnsi(theme, key)
-	return ansi ? parseAnsiRgb(ansi) : null
 }
 
 // Cache theme identity so we only recompute on theme change. The Theme
@@ -4215,7 +4367,12 @@ function renderReadImageResult(
 	const mimeType = image?.mimeType ?? "image"
 	const summary = `${theme.fg("success", "Image loaded")} ${theme.fg("muted", `[${mimeType}]`)}`
 	if (!expanded) {
-		return makeText(ctx.lastComponent, withBranch(`${summary}${theme.fg("muted", " • ctrl+o to show")}`, theme))
+		// The hint follows the condition that gates the gallery below.
+		const hint =
+			readPreviewDisplayActive(getUserImagePreviewRenderState()) && ctx.showImages
+				? "ctrl+o to expand"
+				: "ctrl+o to show"
+		return makeText(ctx.lastComponent, withBranch(`${summary}${theme.fg("muted", ` • ${hint}`)}`, theme))
 	}
 
 	const noteLines = getTextContent(result)
@@ -4365,7 +4522,6 @@ function renderOpenAiToolResult(
 
 export default function (pi: ExtensionAPI) {
 	patchToolRenderCacheInvalidation()
-	patchReadImageExpansion()
 	patchGlobalToolBorders()
 	patchToolExecutionRenderers()
 	patchUserMessageRender()
@@ -5292,11 +5448,21 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
+		clearUserImagePreviewHover()
 		claimRenderSession(pi, ctx.hasUI)
+		if (ctx.mode === "tui") {
+			userImagePreviewSessionId = ctx.sessionManager.getSessionId()
+		}
 		registerOpenAiToolOverrides()
 		registerMcpToolOverrides()
 	})
-	pi.on("session_shutdown", async () => releaseRenderSession(pi))
+	pi.on("session_shutdown", async (_event, ctx) => {
+		clearUserImagePreviewHover()
+		releaseRenderSession(pi)
+		if (ctx.mode === "tui" && userImagePreviewSessionId === ctx.sessionManager.getSessionId()) {
+			userImagePreviewSessionId = undefined
+		}
+	})
 	pi.on("before_agent_start", async () => {
 		registerOpenAiToolOverrides()
 		registerMcpToolOverrides()

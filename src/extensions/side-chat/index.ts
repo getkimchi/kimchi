@@ -41,6 +41,7 @@ import { applyFocusChrome } from "./focus-chrome.js"
 import {
 	addCompositor,
 	addFocusGuard,
+	addKeyboardInterceptor,
 	addMouseInterceptor,
 	addWheelInterceptor,
 	getSideChatHost,
@@ -48,7 +49,7 @@ import {
 	missingHarnessMembers,
 	type SideChatHost,
 } from "./harness.js"
-import { SideChatPanel } from "./panel.js"
+import { SideChatPanel, type StreamingBehavior } from "./panel.js"
 import {
 	historyLabel,
 	readSideChatHistory,
@@ -88,6 +89,8 @@ interface ActiveSideChat {
 	recorded: boolean
 	/** The in-flight `/wrap` draft, if any. */
 	wrapUp?: WrapUpRun
+	/** The Escape abort a submit must observe before choosing streaming behavior. */
+	pendingAbort?: Promise<void>
 	/** User questions submitted into this side chat so far (incl. ones carried over by a reopen). */
 	userMessageCount: number
 	dispose: () => void
@@ -229,9 +232,11 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 		await closeSideChat("sent")
 	}
 
-	async function prompt(chat: ActiveSideChat, text: string): Promise<void> {
+	async function prompt(chat: ActiveSideChat, text: string, streamingBehavior: StreamingBehavior): Promise<void> {
 		const side = await chat.ready
 		if (!side || active !== chat) return
+		await chat.pendingAbort
+		if (active !== chat) return
 		// Count and publish the fact only now, once the ready guard confirms a
 		// live side session: a submit into a chat whose session never started
 		// (createSideSession rejected) is dropped, and a dropped submit must
@@ -246,7 +251,7 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 			await side.session.prompt(text, {
 				expandPromptTemplates: false,
 				source: "extension",
-				...(side.session.isStreaming ? { streamingBehavior: "followUp" as const } : {}),
+				...(side.session.isStreaming ? { streamingBehavior } : {}),
 			})
 		} catch (error) {
 			// The failure happened after the fact was published, so the record
@@ -299,7 +304,7 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 		panel.focus()
 	}
 
-	function handleSubmit(chat: ActiveSideChat, raw: string): void {
+	function handleSubmit(chat: ActiveSideChat, raw: string, streamingBehavior: StreamingBehavior = "steer"): void {
 		const text = raw.trim()
 		if (!text) return
 		const { panel } = chat
@@ -315,8 +320,8 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 			return
 		}
 		panel.editor.addToHistory(text)
-		panel.editor.setText("")
 		if (command?.name === "wrap") {
+			panel.editor.setText("")
 			void wrapUp(chat, command.args)
 			return
 		}
@@ -324,7 +329,31 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 			chat.record.title = titleFrom(text)
 			panel.setTitle(chat.record.title)
 		}
-		void prompt(chat, text)
+		void prompt(chat, text, streamingBehavior)
+	}
+
+	function restoreQueuedMessagesToEditor(chat: ActiveSideChat, options?: { abort?: boolean }): number {
+		const { panel, side } = chat
+		if (!side) return 0
+		const { steering, followUp } = side.session.clearQueue()
+		const allQueued = [...steering, ...followUp]
+		chat.userMessageCount -= allQueued.length
+		if (allQueued.length > 0) {
+			const currentText = panel.editor.getExpandedText()
+			const combined = [allQueued.join("\n\n"), currentText].filter((text) => text.trim()).join("\n\n")
+			panel.editor.setText(combined)
+		}
+		if (options?.abort) chat.pendingAbort = side.session.abort().catch(() => {})
+		return allQueued.length
+	}
+
+	function handleDequeue(chat: ActiveSideChat): void {
+		const restored = restoreQueuedMessagesToEditor(chat)
+		chat.panel.setNotice(
+			restored === 0
+				? "No queued messages to restore"
+				: `Restored ${restored} queued message${restored > 1 ? "s" : ""} to editor`,
+		)
 	}
 
 	function handleEscape(chat: ActiveSideChat): void {
@@ -336,7 +365,7 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 			return
 		}
 		if (side?.session.isStreaming) {
-			void side.session.abort()
+			restoreQueuedMessagesToEditor(chat, { abort: true })
 			return
 		}
 		if (panel.currentMode === "review") {
@@ -423,7 +452,8 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 			theme,
 			cwd: ctx.cwd,
 			title: record.title,
-			onSubmit: (text) => chat && handleSubmit(chat, text),
+			onSubmit: (text, streamingBehavior) => chat && handleSubmit(chat, text, streamingBehavior),
+			onDequeue: () => chat && handleDequeue(chat),
 			onEscape: () => chat && handleEscape(chat),
 			onShortcut: (data) => host.forwardExtensionShortcut(data),
 			onHeaderAction: (action) => {
@@ -436,6 +466,7 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 		const restoreBorder = applyFocusChrome(host.mainEditor(), theme, { label: "main" })
 		const removePaint = addCompositor((screen, frame, width) => panel.paint(screen, frame, width))
 		const removeWheel = addWheelInterceptor((x, y, delta) => panel.scrollAt(host.frame(), x, y, delta))
+		const removeKeyboard = addKeyboardInterceptor((data) => panel.handleKeyboard(data))
 		const divider: PaneDivider = new PaneDivider({
 			host,
 			theme,
@@ -469,6 +500,7 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 				}
 				unsubscribe = side.session.subscribe((event) => {
 					panel.handleEvent(event)
+					if (event.type === "queue_update") panel.updatePendingMessages(side.session)
 					if (event.type !== "agent_end") return
 					panel.setNotice("")
 					if (chat) saveThread(chat)
@@ -500,6 +532,7 @@ export default function sideChatExtension(pi: ExtensionAPI) {
 				panel.dispose()
 				removePaint()
 				removeWheel()
+				removeKeyboard()
 				removeDividerPaint()
 				removeDividerMouse()
 				removeFocusGuard()

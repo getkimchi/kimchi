@@ -177,8 +177,8 @@ test("auto mode without classifier model shows prompt without risk badge", async
 			// the verdict is "requires-confirmation", but riskScore is undefined.
 			await waitForText(terminal, ALLOW_PROMPT, { timeoutMs: STREAM_TIMEOUT_MS })
 			trace.step("permission prompt visible")
-			await waitForText(terminal, "Permissions classifier unavailable", { timeoutMs: INPUT_TIMEOUT_MS })
-			trace.step("classifier unavailable warning visible")
+			await waitForText(terminal, "Auto mode cannot check tool calls.", { timeoutMs: INPUT_TIMEOUT_MS })
+			trace.step("missing model notice visible")
 
 			// Verify no risk badge text is present (riskScore undefined → no badge).
 			const fullBuffer = terminal
@@ -226,6 +226,7 @@ test("auto mode uses fallback when the primary model is absent without warning t
 				.join("\n")
 			expect(buffer).not.toContain(ALLOW_PROMPT)
 			expect(buffer).not.toContain("Permissions classifier")
+			expect(buffer).not.toContain("Auto mode cannot check")
 			trace.step("fallback approved the write without a prompt or a warning")
 		},
 	)

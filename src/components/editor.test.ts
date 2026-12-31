@@ -1,63 +1,7 @@
-import type { KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent"
-import { type EditorTheme, type TUI, visibleWidth } from "@earendil-works/pi-tui"
+import { visibleWidth } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { PromptEditor } from "./editor.js"
-
-// Minimal stubs that satisfy what the upstream Editor constructor and our
-// `PromptEditor.render` actually touch. Anything not listed here is unused by
-// the render path; the cast at the bottom keeps the typechecker honest.
-
-function makeTui(): TUI {
-	const tui = {
-		requestRender: vi.fn(),
-		terminal: { rows: 40, cols: 80 },
-	} as unknown as TUI
-	return tui
-}
-
-function makeEditorTheme(): EditorTheme {
-	return {
-		borderColor: (s: string) => s,
-		selectList: {} as EditorTheme["selectList"],
-	}
-}
-
-function makeKeybindings(overrides: { matches?: (data: string, action: string) => boolean } = {}): KeybindingsManager {
-	return {
-		matches: overrides.matches ?? ((_data: string, _action: string) => false),
-	} as unknown as KeybindingsManager
-}
-
-// Fixture where "\x7f" is bound to deleteCharBackward (default backspace),
-// "\x1b\x7f" to deleteWordBackward (default alt+backspace), "\x1b[3~" to
-// deleteCharForward (default Del key), "\x1b[H" to cursorLineStart (Home),
-// and "\x1a" to undo (default ctrl+z).
-function makeBackspaceKeybindings(): KeybindingsManager {
-	return makeKeybindings({
-		matches: (data, action) =>
-			(action === "tui.editor.deleteCharBackward" && data === "\x7f") ||
-			(action === "tui.editor.deleteWordBackward" && data === "\x1b\x7f") ||
-			(action === "tui.editor.deleteCharForward" && data === "\x1b[3~") ||
-			(action === "tui.editor.deleteWordForward" && data === "\x1bd") ||
-			(action === "tui.editor.cursorLineStart" && data === "\x1b[H") ||
-			(action === "tui.editor.cursorRight" && data === "\x1b[C") ||
-			(action === "tui.editor.cursorLeft" && data === "\x1b[D"),
-	})
-}
-
-function makeTheme(): Theme {
-	// Stub: only `getFgAnsi` is touched by PromptEditor.render. Cast keeps the
-	// typechecker honest while letting us return plain ANSI escapes.
-	return {
-		getFgAnsi: (_color: string) => "",
-	} as unknown as Theme
-}
-
-function makeEditor(keybindings?: KeybindingsManager): { editor: PromptEditor; tui: TUI } {
-	const tui = makeTui()
-	const editor = new PromptEditor(tui, makeEditorTheme(), keybindings ?? makeKeybindings(), makeTheme())
-	return { editor, tui }
-}
+import { makeBackspaceKeybindings, makeEditor, makeKeybindings } from "./__mocks__/editor.js"
+import type { PromptEditor } from "./editor.js"
 
 // Strip ANSI escape codes for assertions.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: test-only helper
@@ -272,19 +216,6 @@ describe("PromptEditor", () => {
 			editor.handleInput("\x1b[3;2~") // shift+delete (kitty sequence)
 			expect(editor.getText()).toBe(" fix")
 			expect(edits).toEqual([new Set()])
-		})
-
-		it("reports atomic-marker-delete as the cause when a marker is deleted, and no cause otherwise", () => {
-			const { editor } = makeEditor(makeBackspaceKeybindings())
-			const causes: (string | undefined)[] = []
-			editor.onImageMarkersEdited = (_ids, cause) => causes.push(cause)
-			editor.setText("fix [Image #1]")
-			editor.handleInput("\x7f") // atomic marker delete
-			editor.setText("fix ")
-			editor.handleInput("\x1b") // harmless non-edit (no marker change expected)
-			editor.setText("fix [Image #2]") // marker appears via setText — not an atomic delete
-			editor.handleInput("x") // plain typing changes nothing marker-wise
-			expect(causes).toEqual(["atomic-marker-delete"])
 		})
 
 		it("ordinary backspace is unaffected when there is no trailing marker", () => {

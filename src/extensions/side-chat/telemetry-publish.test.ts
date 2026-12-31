@@ -2,6 +2,7 @@
  * Publish tests for the side-chat lifecycle facts (side-chat-events.ts):
  * opening, asking, reopening from history, and wrapping up must each put
  * their fact on the pi.events bus, with booleans/counts only (no text).
+ * The streaming, dequeue, and Escape tests cover the corresponding queued-message behavior.
  */
 
 import type { ExtensionCommandContext, SessionEntry } from "@earendil-works/pi-coding-agent"
@@ -21,10 +22,15 @@ import type * as Store from "./store.js"
 
 /** Latest fake panel; the panel mock pushes every instance here. */
 interface TestPanel {
-	submit(text: string): void
+	submit(text: string, streamingBehavior?: "steer" | "followUp"): void
+	dequeue(): void
+	escape(): void
 	currentMode: string
 	infos: string[]
 	editorText: string
+	editorExpandedText?: string
+	notice: string
+	pendingMessages: string[]
 	disposed: boolean
 }
 const panels = vi.hoisted(() => [] as TestPanel[])
@@ -42,6 +48,14 @@ const sideState = vi.hoisted(() => ({
 	logError: undefined as Error | undefined,
 	/** When set, the mocked side session prompt rejects (message never persists). */
 	promptError: undefined as Error | undefined,
+	/** Override the abort completion signal for Escape/submit ordering tests. */
+	abortImplementation: undefined as (() => Promise<void>) | undefined,
+	streaming: false,
+	steering: [] as string[],
+	followUp: [] as string[],
+	promptCalls: [] as Array<{ text: string; options?: Record<string, unknown> }>,
+	listener: undefined as ((event: { type: string }) => void) | undefined,
+	aborts: 0,
 }))
 
 vi.mock("./harness.js", async (importOriginal) => {
@@ -65,8 +79,13 @@ vi.mock("./panel.js", () => {
 		editorText = ""
 		/** Info lines shown in the transcript. */
 		infos: string[] = []
+		notice = ""
+		pendingMessages: string[] = []
 		disposed = false
+		editorExpandedText: string | undefined
 		editor = {
+			getText: () => this.editorText,
+			getExpandedText: () => this.editorExpandedText ?? this.editorText,
 			setText: (text: string) => {
 				this.editorText = text
 			},
@@ -75,17 +94,32 @@ vi.mock("./panel.js", () => {
 		submitted: string[] = []
 		constructor(
 			private options: {
-				onSubmit: (text: string) => void
+				onSubmit: (text: string, streamingBehavior: "steer" | "followUp") => void
+				onDequeue: () => void
+				onEscape: () => void
 			},
 		) {
 			panels.push(this)
 		}
-		/** Drive the panel the way pressing enter in its editor would. */
-		submit(text: string): void {
+		/** Drive the panel the way its editor actions would. */
+		submit(text: string, streamingBehavior: "steer" | "followUp" = "steer"): void {
+			this.editorText = ""
+			this.editorExpandedText = undefined
 			this.submitted.push(text)
-			this.options.onSubmit(text)
+			this.options.onSubmit(text, streamingBehavior)
 		}
-		setNotice() {}
+		dequeue(): void {
+			this.options.onDequeue()
+		}
+		escape(): void {
+			this.options.onEscape()
+		}
+		setNotice(text: string) {
+			this.notice = text
+		}
+		updatePendingMessages() {
+			this.pendingMessages = [...sideState.steering, ...sideState.followUp]
+		}
 		setMode(mode: string) {
 			this.currentMode = mode
 		}
@@ -122,13 +156,33 @@ vi.mock("./session.js", async (importOriginal) => {
 			if (sideState.startError) throw sideState.startError
 			return {
 				session: {
-					subscribe: () => () => {},
+					subscribe: (listener: (event: { type: string }) => void) => {
+						sideState.listener = listener
+						return () => {
+							sideState.listener = undefined
+						}
+					},
 					dispose: () => {},
-					abort: async () => {},
-					prompt: async () => {
+					abort: () => {
+						sideState.aborts += 1
+						return sideState.abortImplementation?.() ?? Promise.resolve()
+					},
+					prompt: async (text: string, options?: Record<string, unknown>) => {
+						sideState.promptCalls.push({ text, options })
 						if (sideState.promptError) throw sideState.promptError
 					},
-					isStreaming: false,
+					get isStreaming() {
+						return sideState.streaming
+					},
+					getSteeringMessages: () => sideState.steering,
+					getFollowUpMessages: () => sideState.followUp,
+					clearQueue: () => {
+						const queued = { steering: sideState.steering, followUp: sideState.followUp }
+						sideState.steering = []
+						sideState.followUp = []
+						sideState.listener?.({ type: "queue_update" })
+						return queued
+					},
 				},
 				seededLength: 0,
 				branchedMessages: 0,
@@ -187,6 +241,13 @@ describe("side-chat lifecycle fact publishing", () => {
 		sideState.startError = undefined
 		sideState.logError = undefined
 		sideState.promptError = undefined
+		sideState.abortImplementation = undefined
+		sideState.streaming = false
+		sideState.steering = []
+		sideState.followUp = []
+		sideState.promptCalls = []
+		sideState.listener = undefined
+		sideState.aborts = 0
 	})
 
 	function setup() {
@@ -215,6 +276,14 @@ describe("side-chat lifecycle fact publishing", () => {
 				: {}),
 		})
 		return ctx
+	}
+
+	async function openIdleSideChat() {
+		const pi = setup()
+		const ctx = makeContext()
+		await pi.getRegisteredCommand("btw").handler("", ctx)
+		await vi.waitFor(() => expect(sideState.listener).toBeDefined())
+		return { pi, ctx }
 	}
 
 	/** Records emitted on the bus: [channel, payload] tuples. */
@@ -317,6 +386,119 @@ describe("side-chat lifecycle fact publishing", () => {
 		expect(published(pi).some(([channel]) => channel === SIDE_CHAT_EVENTS.MESSAGE_SENT)).toBe(false)
 	})
 
+	describe("queued and streaming submissions", () => {
+		it("steers with Enter, queues Alt+Enter while streaming, and submits Alt+Enter normally when idle", async () => {
+			await openIdleSideChat()
+			sideState.streaming = true
+
+			openPanel().submit("steer this")
+			openPanel().submit("queue this", "followUp")
+			await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(2))
+			sideState.streaming = false
+			openPanel().submit("idle Alt+Enter", "followUp")
+			await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(3))
+
+			expect(
+				sideState.promptCalls.map(({ text, options }) => ({ text, streamingBehavior: options?.streamingBehavior })),
+			).toEqual([
+				{ text: "steer this", streamingBehavior: "steer" },
+				{ text: "queue this", streamingBehavior: "followUp" },
+				{ text: "idle Alt+Enter", streamingBehavior: undefined },
+			])
+		})
+
+		it("keeps an unsent side draft when /btw submits a question while idle and streaming", async () => {
+			const { pi, ctx } = await openIdleSideChat()
+			openPanel().editorText = "unsent draft"
+
+			await pi.getRegisteredCommand("btw").handler("idle question", ctx)
+			await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(1))
+			expect(openPanel().editorText).toBe("unsent draft")
+			sideState.streaming = true
+			await pi.getRegisteredCommand("btw").handler("streaming question", ctx)
+			await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(2))
+			expect(openPanel().editorText).toBe("unsent draft")
+		})
+
+		it("refreshes the panel from the side session on queue_update", async () => {
+			await openIdleSideChat()
+			sideState.steering = ["steer queued"]
+			sideState.followUp = ["follow queued"]
+
+			sideState.listener?.({ type: "queue_update" })
+			expect(openPanel().pendingMessages).toEqual(["steer queued", "follow queued"])
+		})
+
+		it("dequeues every message ahead of the expanded draft and reports an empty queue", async () => {
+			await openIdleSideChat()
+			sideState.steering = ["steer this"]
+			sideState.followUp = ["then follow up"]
+			openPanel().editorText = "collapsed paste"
+			openPanel().editorExpandedText = "expanded pasted draft"
+
+			openPanel().dequeue()
+			expect(openPanel().editorText).toBe("steer this\n\nthen follow up\n\nexpanded pasted draft")
+			expect(sideState.steering).toEqual([])
+			expect(sideState.followUp).toEqual([])
+			expect(openPanel().pendingMessages).toEqual([])
+			expect(openPanel().notice).toBe("Restored 2 queued messages to editor")
+			openPanel().dequeue()
+			expect(openPanel().notice).toBe("No queued messages to restore")
+		})
+
+		it("restores queued messages and the expanded draft before Escape aborts streaming", async () => {
+			await openIdleSideChat()
+			sideState.streaming = true
+			sideState.steering = ["steer once"]
+			sideState.followUp = ["follow once", "follow twice"]
+			openPanel().editorText = "collapsed paste"
+			openPanel().editorExpandedText = "expanded pasted draft"
+
+			openPanel().escape()
+			expect(openPanel().editorText).toBe("steer once\n\nfollow once\n\nfollow twice\n\nexpanded pasted draft")
+			expect(sideState.aborts).toBe(1)
+		})
+
+		it("waits for a delayed Escape abort before submitting normally", async () => {
+			await openIdleSideChat()
+			let finishAbort!: () => void
+			const abortFinished = new Promise<void>((resolve) => {
+				finishAbort = resolve
+			})
+			sideState.abortImplementation = async () => {
+				await abortFinished
+				sideState.streaming = false
+			}
+			sideState.streaming = true
+
+			openPanel().escape()
+			openPanel().submit("right after escape")
+			await flush()
+			expect(sideState.promptCalls).toHaveLength(0)
+
+			finishAbort()
+			await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(1))
+			expect(sideState.promptCalls[0]?.text).toBe("right after escape")
+			expect(sideState.promptCalls[0]?.options).not.toHaveProperty("streamingBehavior")
+		})
+
+		it("submits normally when the Escape abort rejects", async () => {
+			await openIdleSideChat()
+			sideState.abortImplementation = async () => {
+				sideState.streaming = false
+				throw new Error("abort failed")
+			}
+			sideState.streaming = true
+
+			openPanel().escape()
+			openPanel().submit("after failed abort")
+
+			await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(1))
+			expect(sideState.promptCalls[0]?.text).toBe("after failed abort")
+			expect(sideState.promptCalls[0]?.options).not.toHaveProperty("streamingBehavior")
+		})
+	})
+
 	it("rolls the message index back when the prompt rejects before persisting", async () => {
 		const pi = setup()
 		const ctx = makeContext()
@@ -337,6 +519,44 @@ describe("side-chat lifecycle fact publishing", () => {
 			["side-chat:message_sent", { quotedSelection: false, messageIndex: 1 }],
 			["side-chat:message_sent", { quotedSelection: false, messageIndex: 1 }],
 		])
+	})
+
+	it.each([
+		"Escape",
+		"dequeue",
+	] as const)("keeps message_index unique after a restored queue and reopen via %s", async (restore) => {
+		const { pi, ctx } = await openIdleSideChat()
+		openPanel().submit("first question")
+		await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(1))
+
+		sideState.streaming = true
+		openPanel().submit("queued question", "followUp")
+		await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(2))
+		sideState.followUp = ["queued question"]
+		if (restore === "Escape") openPanel().escape()
+		else openPanel().dequeue()
+		sideState.streaming = false
+		expect(openPanel().editorText).toBe("queued question")
+
+		openPanel().submit("fresh question")
+		await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(3))
+		sideState.storedThread = [user("first question"), assistant("answer"), user("fresh question")]
+		sideState.thread = sideState.storedThread
+		await pi.getRegisteredCommand("btw").handler("close", ctx)
+
+		const record = pi.getAppendedEntries<SideChatRecord>("kimchi-side-chat").at(-1)
+		expect(record?.questions).toBe(2)
+		if (!record) throw new Error("side chat record was not persisted")
+		const entries = [{ type: "custom", customType: "kimchi-side-chat", data: record }] as unknown as SessionEntry[]
+		const reopenCtx = makeContext(entries, (labels) => labels[0] ?? "")
+		await pi.getRegisteredCommand("btw").handler("history", reopenCtx)
+		openPanel().submit("after reopen")
+		await vi.waitFor(() => expect(sideState.promptCalls).toHaveLength(4))
+
+		const indices = published(pi)
+			.filter(([channel]) => channel === SIDE_CHAT_EVENTS.MESSAGE_SENT)
+			.map(([, payload]) => (payload as { messageIndex: number }).messageIndex)
+		expect(indices).toEqual([1, 2, 2, 3])
 	})
 
 	it("does not publish message_sent for /wrap and /close commands", async () => {
