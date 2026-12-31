@@ -177,8 +177,7 @@ describe("UserMessageComponent prototype compatibility", () => {
 // ---------------------------------------------------------------------------
 // ToolExecutionComponent — depended on by:
 //   src/extensions/tool-rendering.ts  (patchToolExecutionRenderers,
-//                                       patchToolRenderCacheInvalidation,
-//                                       patchReadImageExpansion)
+//                                       patchToolRenderCacheInvalidation)
 // ---------------------------------------------------------------------------
 
 describe("ToolExecutionComponent prototype compatibility", () => {
