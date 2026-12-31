@@ -1,9 +1,10 @@
-import { readdirSync } from "node:fs"
+import { readdirSync, readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import type { ImageContent } from "@earendil-works/pi-ai"
 import {
 	detectCapabilities,
 	getCapabilities,
+	getImageDimensions,
 	HStack,
 	ScrollView,
 	setCapabilities,
@@ -39,6 +40,7 @@ import {
 	type UserImagePreviewVisibility,
 	userImagePreviewFrameColor,
 } from "./user-image-preview-row.js"
+import { calculateUserImagePreviewSize } from "./user-image-preview-size.js"
 
 const PNG = "iVBORw0KGgoAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC"
 beforeAll(() => {
@@ -65,7 +67,12 @@ function entry(
 beforeEach(() => {
 	thumbnailMock.jobs.length = 0
 	thumbnailMock.create.mockReset()
-	thumbnailMock.create.mockResolvedValue(sourceWithSize(52, 32))
+	thumbnailMock.create.mockImplementation((source: ImageContent) =>
+		Promise.resolve({
+			content: sourceWithSize(52, 32),
+			dimensions: getImageDimensions(source.data, source.mimeType) ?? { widthPx: 800, heightPx: 600 },
+		}),
+	)
 })
 
 async function finishNextThumbnail(): Promise<void> {
@@ -286,7 +293,7 @@ describe("user image preview layout", () => {
 		const onImageReady = vi.fn()
 		const original = sourceWithSize(800, 500)
 		const thumbnail = sourceWithSize(52, 32)
-		thumbnailMock.create.mockResolvedValue(thumbnail)
+		thumbnailMock.create.mockResolvedValue({ content: thumbnail, dimensions: { widthPx: 800, heightPx: 500 } })
 		const pending = gallery([entry(1, "small", original)], { onImageReady }, renderer)
 
 		expect(pending.complete).toBe(false)
@@ -306,6 +313,46 @@ describe("user image preview layout", () => {
 		expect(expanded.lines.join("\n")).not.toContain(thumbnail.data)
 	})
 
+	it("uses EXIF-rotated proportions for small, enlarged, and fallback previews with one job", async () => {
+		const transcode = await import(
+			"../../node_modules/@earendil-works/pi-coding-agent/dist/utils/image-convert.js"
+		).then((module) => module.loadPngTranscoder())
+		if (!transcode) throw new Error("PNG transcoder missing")
+		setImageTranscoder(transcode)
+		const actual = await vi.importActual<typeof import("./user-image-preview-thumbnail.js")>(
+			"./user-image-preview-thumbnail.js",
+		)
+		thumbnailMock.create.mockImplementation(actual.createPreviewThumbnail)
+		const original: ImageContent = {
+			type: "image",
+			mimeType: "image/jpeg",
+			data: readFileSync(fileURLToPath(new URL("./__fixtures__/exif-rotated.jpg", import.meta.url))).toString("base64"),
+		}
+		const oriented = { widthPx: 400, heightPx: 600 }
+		function expectGrid(result: ReturnType<typeof gallery>, columns: number, rows: number): void {
+			const expected = calculateUserImagePreviewSize(oriented, getCellDimensions(), columns, rows)
+			const image = result.lines.find((line) => line.includes("\x1b_G"))
+			expect(image).toContain(`c=${expected.columns}`)
+			expect(image).toContain(`r=${expected.rows}`)
+			expect(result.lines[0]).toBe(`<dim>╭${"─".repeat(expected.columns)}╮</dim>`)
+		}
+
+		const renderer = createUserImagePreviewGalleryRenderer()
+		gallery([entry(1, "small", original)], {}, renderer)
+		await finishNextThumbnail()
+		expectGrid(gallery([entry(1, "small", original)], {}, renderer), 41, 8)
+		expect(thumbnailMock.create).toHaveBeenCalledTimes(1)
+		expectGrid(gallery([entry(1, "expanded", original)], {}, renderer), 128, 30)
+		expect(thumbnailMock.create).toHaveBeenCalledTimes(1)
+		expect(thumbnailMock.jobs).toHaveLength(0)
+
+		thumbnailMock.create.mockResolvedValue(undefined)
+		const fallbackRenderer = createUserImagePreviewGalleryRenderer()
+		gallery([entry(2, "small", original)], {}, fallbackRenderer)
+		await finishNextThumbnail()
+		expectGrid(gallery([entry(2, "small", original)], {}, fallbackRenderer), 41, 8)
+	})
+
 	it("uses the height bound for a very tall picture", async () => {
 		const original = sourceWithSize(20, 1600)
 		const pending = gallery([entry(1, "small", original)])
@@ -317,7 +364,7 @@ describe("user image preview layout", () => {
 	it("falls back to the original when shrinking fails", async () => {
 		const original = sourceWithSize(800, 500)
 		const renderer = createUserImagePreviewGalleryRenderer()
-		thumbnailMock.create.mockRejectedValue(new Error("cannot shrink"))
+		thumbnailMock.create.mockResolvedValue(undefined)
 		gallery([entry(1, "small", original)], {}, renderer)
 		await finishNextThumbnail()
 

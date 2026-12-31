@@ -45,7 +45,10 @@ beforeAll(() => {
 beforeEach(() => {
 	thumbnailMock.jobs.length = 0
 	thumbnailMock.create.mockReset()
-	thumbnailMock.create.mockResolvedValue({ type: "image", data: PNG, mimeType: "image/png" })
+	thumbnailMock.create.mockResolvedValue({
+		content: { type: "image", data: PNG, mimeType: "image/png" },
+		dimensions: { widthPx: 800, heightPx: 500 },
+	})
 	initTheme("default")
 	capabilities = { ...getCapabilities() }
 	setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false })

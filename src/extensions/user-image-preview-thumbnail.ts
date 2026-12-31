@@ -1,4 +1,5 @@
 import type { ImageContent } from "@earendil-works/pi-ai"
+import type { ImageDimensions } from "@earendil-works/pi-tui"
 import { applyExifOrientation } from "../../node_modules/@earendil-works/pi-coding-agent/dist/utils/exif-orientation.js"
 import { loadPhoton } from "../../node_modules/@earendil-works/pi-coding-agent/dist/utils/photon.js"
 
@@ -9,12 +10,17 @@ type ThumbnailJob = () => void | Promise<void>
 const queue: ThumbnailJob[] = []
 let draining = false
 
+export interface PreviewThumbnail {
+	content: ImageContent | undefined
+	dimensions: ImageDimensions
+}
+
 /** Resize off the render path; undefined means the original should be drawn. */
 export async function createPreviewThumbnail(
 	source: ImageContent,
 	maxWidth: number,
 	maxHeight: number,
-): Promise<ImageContent | undefined> {
+): Promise<PreviewThumbnail | undefined> {
 	try {
 		const photon = await loadPhoton()
 		if (!photon) return undefined
@@ -23,13 +29,17 @@ export async function createPreviewThumbnail(
 		const image = applyExifOrientation(photon, raw, bytes)
 		if (image !== raw) raw.free()
 		try {
-			const scale = Math.min(maxWidth / image.get_width(), maxHeight / image.get_height())
-			if (scale >= 1) return undefined
-			const width = Math.max(1, Math.round(image.get_width() * scale))
-			const height = Math.max(1, Math.round(image.get_height() * scale))
+			const dimensions = { widthPx: image.get_width(), heightPx: image.get_height() }
+			const scale = Math.min(maxWidth / dimensions.widthPx, maxHeight / dimensions.heightPx)
+			if (scale >= 1) return { content: undefined, dimensions }
+			const width = Math.max(1, Math.round(dimensions.widthPx * scale))
+			const height = Math.max(1, Math.round(dimensions.heightPx * scale))
 			const small = photon.resize(image, width, height, photon.SamplingFilter.Triangle)
 			try {
-				return { type: "image", data: Buffer.from(small.get_bytes()).toString("base64"), mimeType: "image/png" }
+				return {
+					content: { type: "image", data: Buffer.from(small.get_bytes()).toString("base64"), mimeType: "image/png" },
+					dimensions,
+				}
 			} finally {
 				small.free()
 			}

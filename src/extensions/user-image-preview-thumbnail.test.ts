@@ -36,9 +36,8 @@ afterEach(() => {
 describe("preview thumbnail creation", () => {
 	it("resizes to both pixel bounds, emits PNG, and releases Photon images", async () => {
 		await expect(createPreviewThumbnail(source, 52, 320)).resolves.toEqual({
-			type: "image",
-			data: "c21hbGw=",
-			mimeType: "image/png",
+			content: { type: "image", data: "c21hbGw=", mimeType: "image/png" },
+			dimensions: { widthPx: 800, heightPx: 500 },
 		})
 		expect(mocks.orient).toHaveBeenCalledWith(mocks.photon, mocks.raw, new Uint8Array(Buffer.from("large")))
 		expect(mocks.photon.resize).toHaveBeenCalledWith(mocks.image, 52, 33, "triangle")

@@ -277,7 +277,12 @@ describe("user image previews", () => {
 		thumbnailMock.create.mockReset()
 		thumbnailMock.create.mockImplementation((source: { mimeType: string }) =>
 			Promise.resolve(
-				source.mimeType === "image/png" ? { type: "image", data: sizedPng(52, 32), mimeType: "image/png" } : undefined,
+				source.mimeType === "image/png"
+					? {
+							content: { type: "image", data: sizedPng(52, 32), mimeType: "image/png" },
+							dimensions: { widthPx: 800, heightPx: 500 },
+						}
+					: undefined,
 			),
 		)
 		__resetClipboardImageForTest()

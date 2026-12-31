@@ -10,7 +10,7 @@ import {
 import { getImageLineExtent } from "@earendil-works/pi-tui/dist/terminal-image.js"
 import { themeBgRgb } from "../utils/theme-rgb.js"
 import { calculateUserImagePreviewSize } from "./user-image-preview-size.js"
-import { createPreviewThumbnail, queuePreviewThumbnail } from "./user-image-preview-thumbnail.js"
+import { createPreviewThumbnail, type PreviewThumbnail, queuePreviewThumbnail } from "./user-image-preview-thumbnail.js"
 
 const KITTY_IMAGE_PREFIX = "\x1b_G"
 const ITERM2_IMAGE_PREFIX = "\x1b]1337;File="
@@ -87,7 +87,7 @@ interface CachedPreviewEntry {
 	source: ImageContent
 	dimensions: ImageDimensions
 	images: Map<string, Image>
-	thumbnails: Map<string, "pending" | ImageContent | null>
+	thumbnails: Map<string, "pending" | PreviewThumbnail | null>
 }
 
 type UserImagePreviewImageCache = Map<number, CachedPreviewEntry>
@@ -146,6 +146,13 @@ function smallInnerColumns(options: UserImagePreviewGalleryOptions, imageCount: 
 	)
 }
 
+function thumbnailForLayout(
+	cached: CachedPreviewEntry,
+	sizeKey: string,
+): "pending" | PreviewThumbnail | null | undefined {
+	return cached.thumbnails.get(sizeKey) ?? cached.thumbnails.values().next().value
+}
+
 function renderEntry(
 	entry: UserImagePreviewEntry,
 	maxInnerColumns: number,
@@ -170,7 +177,7 @@ function renderEntry(
 		source,
 		dimensions,
 		images: new Map<string, Image>(),
-		thumbnails: new Map<string, "pending" | ImageContent | null>(),
+		thumbnails: new Map<string, "pending" | PreviewThumbnail | null>(),
 	}
 	const maxWidth = size.columns * cell.widthPx * THUMBNAIL_PIXEL_SCALE
 	const maxHeight = size.rows * cell.heightPx * THUMBNAIL_PIXEL_SCALE
@@ -185,22 +192,22 @@ function renderEntry(
 	let image = cached.images.get(sizeKey)
 	let pending = false
 	let body: readonly string[]
-	if (!image && wantsThumbnail && !cached.thumbnails.has(sizeKey)) {
+	if (!image && wantsThumbnail && thumbnailForLayout(cached, sizeKey) === undefined) {
 		queueThumbnail(imageCache, entry.id, sizeKey, cached, maxWidth, maxHeight, options.onImageReady)
 	}
-	const thumbnail = wantsThumbnail ? cached.thumbnails.get(sizeKey) : null
-	const thumbnailSource = thumbnail && thumbnail !== "pending" ? thumbnail : undefined
+	const thumbnail = wantsThumbnail ? thumbnailForLayout(cached, sizeKey) : null
+	const prepared = thumbnail && thumbnail !== "pending" ? thumbnail : undefined
 	if (!image && thumbnail === "pending") {
 		pending = true
 		body = Array.from({ length: size.rows }, () => "")
 	} else {
-		const previewSource = thumbnailSource ?? source
+		const previewSource = prepared?.content ?? source
 		image ??= new Image(
 			previewSource.data,
 			previewSource.mimeType,
 			{ fallbackColor: options.color },
 			{ maxWidthCells: size.columns, maxHeightCells: size.rows },
-			thumbnailSource ? dimensions : undefined,
+			prepared?.dimensions,
 		)
 		body = image.render(size.columns + 2)
 		if (!body.some((line) => line.includes(KITTY_IMAGE_PREFIX) || line.includes(ITERM2_IMAGE_PREFIX))) {
@@ -208,7 +215,6 @@ function renderEntry(
 			return undefined
 		}
 		cached.images.set(sizeKey, image)
-		if (thumbnailSource) cached.thumbnails.delete(sizeKey)
 	}
 	imageCache.set(entry.id, cached)
 
@@ -251,14 +257,10 @@ function queueThumbnail(
 	imageCache.set(entryId, cached)
 	queuePreviewThumbnail(async () => {
 		if (imageCache.get(entryId) !== cached || cached.thumbnails.get(sizeKey) !== "pending") return
-		let thumbnail: ImageContent | undefined
-		try {
-			thumbnail = await createPreviewThumbnail(cached.source, maxWidth, maxHeight)
-		} catch {
-			// The original remains a valid preview.
-		}
+		const thumbnail = await createPreviewThumbnail(cached.source, maxWidth, maxHeight)
 		if (imageCache.get(entryId) !== cached || cached.thumbnails.get(sizeKey) !== "pending") return
 		cached.thumbnails.set(sizeKey, thumbnail ?? null)
+		if (thumbnail) cached.dimensions = thumbnail.dimensions
 		onImageReady?.()
 	})
 }
