@@ -1,0 +1,34 @@
+Live: true · initial model: fake/basic · run: /var/folders/cx/pkdk8_6n2hv_42mfhpzzq40h0000gn/T/kimchi-harness-live-CNI3mA
+ ❯ Rewrite broken.go five times with codemode, keeping the type error.
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ▍ ● Bash printf 'module example.com/lab\n\ngo 1.22\n' > go.mod && printf 'packag…
+ ▍ └─ Exited 0 · 0s
+ ▍
+ ▍    [Process exited (exit code 0); ran for 0s.]
+ ▍    The process produced no further output.
+ ▍
+ ▍    Took 0.1s
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ▍ ● Write broken.go (7 lines) 2.7s
+ ▍ └─ ✓ no changes
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ▍ ● Codemode rewrite broken.go five times 431ms
+ ▍ └─ ✓ made 5 edits · 430ms • ctrl+o to expand
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ done
+ ✻ Worked for 3s
+ fake response
+ ✻ Worked for 3s
+ fake response
+ ✻ Worked for 3s
+ fake response
+ ✻ Worked for 3s
+Tip: Press shift+tab to change permissions mode.
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯  ask anything or type / for commands
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Warning: In YOLO Kimchi never asks for permissions. Use in /remote-workspaces
+yolo → shift+tab · basic → ctrl+p · master · █░░░░░░░░░░░░░░░ 6% ctx                                                                    / for commands
+Session: /var/folders/cx/pkdk8_6n2hv_42mfhpzzq40h0000gn/T/kimchi-harness-live-CNI3mA/sessions/2026-12-31T10-17-46-163Z_01a2cb9b-0db3-74e1-aa25-12ebb2d84cbe.jsonl

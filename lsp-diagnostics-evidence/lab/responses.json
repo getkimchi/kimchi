@@ -1,0 +1,46 @@
+[
+ {
+  "toolCalls": [
+   {
+    "id": "call_setup",
+    "index": 0,
+    "type": "function",
+    "function": {
+     "name": "bash",
+     "arguments": "{\"command\": \"printf 'module example.com/lab\\\\n\\\\ngo 1.22\\\\n' > go.mod && printf 'package main\\\\n\\\\nfunc main() {\\\\n\\\\tvar x int = \\\"bad-0\\\"\\\\n\\\\t_ = x\\\\n}\\\\n' > broken.go\"}"
+    }
+   }
+  ]
+ },
+ {
+  "toolCalls": [
+   {
+    "id": "call_warmup",
+    "index": 0,
+    "type": "function",
+    "function": {
+     "name": "write",
+     "arguments": "{\"path\": \"broken.go\", \"content\": \"package main\\n\\nfunc main() {\\n\\tvar x int = \\\"bad-0\\\"\\n\\t_ = x\\n}\\n\"}"
+    }
+   }
+  ]
+ },
+ {
+  "toolCalls": [
+   {
+    "id": "call_codemode",
+    "index": 0,
+    "type": "function",
+    "function": {
+     "name": "codemode",
+     "arguments": "{\"code\": \"// @description: rewrite broken.go five times\\nconst x = (n) => \\\"\\\\tvar x int = \\\\\\\"bad-\\\" + n + \\\"\\\\\\\"\\\"\\nfor (let i = 1; i <= 5; i++) {\\n  const lines = [\\\"package main\\\", \\\"\\\", \\\"func main() {\\\", x(i), \\\"\\\\t_ = x\\\", \\\"\\\", \\\"}\\\", \\\"\\\"]\\n  await tools.write({ path: \\\"broken.go\\\", content: lines.join(String.fromCharCode(10)) })\\n}\\nreturn \\\"rewrote broken.go five times\\\"\\n\"}"
+    }
+   }
+  ]
+ },
+ {
+  "stream": [
+   "done"
+  ]
+ }
+]
