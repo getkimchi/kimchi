@@ -204,11 +204,7 @@ function renderEntry(
 			return undefined
 		}
 		if (prepared?.content && !cached.images.has(sizeKey)) {
-			const bitmap = getImageDimensions(prepared.content.data, prepared.content.mimeType)
-			const imageId = image.getImageId()
-			if (bitmap && imageId !== undefined) {
-				registerKittyImageMetadata({ imageId, columns: size.columns, rows: size.rows, ...bitmap })
-			}
+			registerThumbnailBitmap(image, prepared.content, size)
 		}
 		cached.images.set(sizeKey, image)
 	}
@@ -238,6 +234,18 @@ function renderEntry(
 		return `${border("│")}${pixels}${" ".repeat(padding)}${border("│")}`
 	})
 	return { entry, lines: [top, ...content, bottom], cellWidth: innerWidth + 2, pending }
+}
+
+function registerThumbnailBitmap(
+	image: Image,
+	content: ImageContent,
+	size: { columns: number; rows: number },
+): void {
+	const bitmap = getImageDimensions(content.data, content.mimeType)
+	const imageId = image.getImageId()
+	if (bitmap && imageId !== undefined) {
+		registerKittyImageMetadata({ imageId, columns: size.columns, rows: size.rows, ...bitmap })
+	}
 }
 
 function queueThumbnail(
