@@ -1282,6 +1282,64 @@ describe("readExistingProviders strips kimchi-experimental", () => {
 	})
 })
 
+describe("updateModelsConfig keeps a models.json it cannot read", () => {
+	let tempDir: string
+	let modelsJsonPath: string
+
+	beforeEach(() => {
+		tempDir = mkdtempSync(join(tmpdir(), "kimchi-models-malformed-test-"))
+		modelsJsonPath = join(tempDir, "models.json")
+		vi.stubGlobal("fetch", vi.fn())
+	})
+
+	afterEach(() => {
+		rmSync(tempDir, { recursive: true, force: true })
+		vi.restoreAllMocks()
+	})
+
+	it.each([
+		[
+			"a doubled comma",
+			'{\n	"providers": {\n		"my-local": {\n			"baseUrl": "http://localhost:1234/v1",,\n			"models": []\n		}\n	}\n}',
+		],
+		["a comment", '{ "providers": { // my endpoints\n	"my-local": { "models": [] } } }'],
+		["a truncated document", '{"providers": {"my-local": {"models": []'],
+	])("refuses to rewrite %s, naming the file and the parse position", async (_description: string, content: string) => {
+		writeFileSync(modelsJsonPath, content)
+		vi.mocked(fetch).mockResolvedValueOnce({
+			ok: true,
+			json: async () => ({ models: [KIMI] }),
+		} as Response)
+
+		const error = await updateModelsConfig(modelsJsonPath, "test-key").then(
+			() => undefined,
+			(err: unknown) => err,
+		)
+
+		expect(error).toBeInstanceOf(Error)
+		expect((error as Error).message).toContain(MODELS_STORE_MALFORMED_MESSAGE)
+		expect((error as Error).message).toContain(modelsJsonPath)
+		expect((error as Error).message).toMatch(/\(line \d+ column \d+\)/)
+		// The user's providers survive the failed refresh untouched.
+		expect(readFileSync(modelsJsonPath, "utf-8")).toBe(content)
+	})
+
+	it.each([
+		["null document", "null"],
+		["array document", "[]"],
+		["non-object providers", '{ "providers": "my-local" }'],
+	])("refuses to rewrite a store that is not an object (%s)", async (_description: string, content: string) => {
+		writeFileSync(modelsJsonPath, content)
+		vi.mocked(fetch).mockResolvedValueOnce({
+			ok: true,
+			json: async () => ({ models: [KIMI] }),
+		} as Response)
+
+		await expect(updateModelsConfig(modelsJsonPath, "test-key")).rejects.toThrow(MODELS_STORE_MALFORMED_MESSAGE)
+		expect(readFileSync(modelsJsonPath, "utf-8")).toBe(content)
+	})
+})
+
 describe("injectExperimentalProvider", () => {
 	let tempDir: string
 	let modelsJsonPath: string
