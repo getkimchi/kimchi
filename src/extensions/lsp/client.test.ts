@@ -1089,6 +1089,51 @@ describe("LSP client reader — malformed frame resilience", () => {
 		expect(entry?.diagnostics[0].message).toBe("after garbage")
 	})
 
+	it("resolves diagnosticWaiters when publishDiagnostics uses equivalent percent-encoding", async () => {
+		const clientPromise = getOrCreateClient(FAKE_CONFIG, CWD, SCOPE)
+		await answerInitialize(fake)
+		const client = await clientPromise
+
+		const cases = [
+			{ filePath: "/tmp/café.go", serverUri: "file:///tmp/caf%c3%a9.go", message: "lowercase hex" },
+			{ filePath: "/tmp/~tilde.go", serverUri: "file:///tmp/%7Etilde.go", message: "encoded unreserved" },
+		]
+
+		for (const c of cases) {
+			const canonicalUri = fileToUri(c.filePath)
+			let resolved = false
+			const waiterPromise = new Promise<void>((resolve) => {
+				const waiters = client.diagnosticWaiters.get(canonicalUri) ?? new Set()
+				waiters.add({
+					snapshot: 0,
+					resolve: () => {
+						resolved = true
+						resolve()
+					},
+				})
+				client.diagnosticWaiters.set(canonicalUri, waiters)
+			})
+
+			fake.enqueue({
+				jsonrpc: "2.0",
+				method: "textDocument/publishDiagnostics",
+				params: {
+					uri: c.serverUri,
+					diagnostics: [
+						{ message: c.message, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } },
+					],
+				},
+			})
+
+			await Promise.race([
+				waiterPromise,
+				new Promise((_, reject) => setTimeout(() => reject(new Error(`waiter timed out for ${c.serverUri}`)), 1000)),
+			])
+			expect(resolved).toBe(true)
+			expect(client.diagnostics.get(canonicalUri)?.diagnostics[0].message).toBe(c.message)
+		}
+	})
+
 	it("processes multiple valid frames interleaved with malformed ones", async () => {
 		// Raw console writes corrupt the interactive TUI — the skip path must
 		// route through debuglog ("kimchi:lsp"), never console.error.

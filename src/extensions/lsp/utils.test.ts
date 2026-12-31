@@ -1,6 +1,6 @@
 // src/extensions/lsp/utils.test.ts
 import { describe, expect, it } from "vitest"
-import { detectLanguageId, fileToUri, formatDiagnostic, uriToFile } from "./utils.js"
+import { detectLanguageId, fileToUri, formatDiagnostic, normalizeFileUri, uriToFile } from "./utils.js"
 
 describe("fileToUri", () => {
 	it("converts absolute unix path to file URI", () => {
@@ -77,5 +77,48 @@ describe("formatDiagnostic", () => {
 			message: "something wrong",
 		})
 		expect(result).toContain("error")
+	})
+})
+
+describe("fileToUri special characters (#2211)", () => {
+	it("percent-encodes spaces, #, and % in paths", () => {
+		expect(fileToUri("/tmp/my app/a.go")).toBe("file:///tmp/my%20app/a.go")
+		expect(fileToUri("/tmp/c#/a.go")).toBe("file:///tmp/c%23/a.go")
+		expect(fileToUri("/tmp/100%/a.go")).toBe("file:///tmp/100%25/a.go")
+	})
+
+	it("round-trips paths with spaces, #, and % through uriToFile", () => {
+		for (const p of ["/tmp/my app/a.go", "/tmp/c#/a.go", "/tmp/100%/a.go"]) {
+			expect(uriToFile(fileToUri(p))).toBe(p)
+		}
+	})
+})
+
+describe("normalizeFileUri", () => {
+	it("canonicalizes percent-encoding hex case and decodes RFC 3986 unreserved characters", () => {
+		expect(normalizeFileUri("file:///tmp/%c3%a9.go")).toBe("file:///tmp/%C3%A9.go")
+		expect(normalizeFileUri("file:///tmp/%C3%A9.go")).toBe("file:///tmp/%C3%A9.go")
+		expect(normalizeFileUri("file:///tmp/%7Ea.go")).toBe("file:///tmp/~a.go")
+		expect(normalizeFileUri("file:///tmp/~a.go")).toBe("file:///tmp/~a.go")
+		expect(normalizeFileUri("file:///tmp/%41%2d%2e%5f%7e.go")).toBe("file:///tmp/A-._~.go")
+		// Must not decode encoded path separators or reserved characters
+		expect(normalizeFileUri("file:///tmp/a%2fb.go")).toBe("file:///tmp/a%2Fb.go")
+		expect(normalizeFileUri("file:///tmp/c%23/a.go")).toBe("file:///tmp/c%23/a.go")
+	})
+
+	it("normalizes Windows drive-letter casing and encoded colons only on win32", () => {
+		expect(normalizeFileUri("file:///c%3A/Users/my%20app/a.py", "win32")).toBe("file:///C:/Users/my%20app/a.py")
+		expect(normalizeFileUri("file:///C%3a/Users/a.py", "win32")).toBe("file:///C:/Users/a.py")
+		expect(normalizeFileUri("file:///C:/Users/a.py", "win32")).toBe("file:///C:/Users/a.py")
+		// Non-Windows POSIX paths starting with /c:/ must not be rewritten
+		expect(normalizeFileUri("file:///c:/project/a.ts", "linux")).toBe("file:///c:/project/a.ts")
+		expect(normalizeFileUri("file:///c%3a/project/a.ts", "linux")).toBe("file:///c%3A/project/a.ts")
+		if (process.platform !== "win32") {
+			expect(uriToFile(fileToUri("/c:/project/a.ts"))).toBe("/c:/project/a.ts")
+		}
+	})
+
+	it("passes through non-file URIs unchanged", () => {
+		expect(normalizeFileUri("untitled:foo")).toBe("untitled:foo")
 	})
 })
