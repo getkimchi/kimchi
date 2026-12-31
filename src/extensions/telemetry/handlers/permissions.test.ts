@@ -305,6 +305,125 @@ describe("handleToolDecision", () => {
 		expect(blocked?.attrs.classifier_risk_score).toBeUndefined()
 	})
 
+	it("keeps the classifier facts on prompted medium-risk outcomes", async () => {
+		const ctx = new TelemetryContext(makeConfig())
+		const facts = { verdict: "requires-confirmation", riskScore: "medium" }
+		handleToolDecision(ctx, {
+			toolCallId: "tc-allow-once",
+			toolName: "bash",
+			decision: "accept",
+			sourceDetail: "allow_once",
+			permissionMode: "auto",
+			classifier: facts,
+		})
+		handleToolDecision(ctx, {
+			toolCallId: "tc-allow-remember",
+			toolName: "bash",
+			decision: "accept",
+			sourceDetail: "allow_remember",
+			permissionMode: "auto",
+			classifier: facts,
+		})
+		handleToolDecision(ctx, {
+			toolCallId: "tc-allow-wildcard",
+			toolName: "bash",
+			decision: "accept",
+			sourceDetail: "allow_remember_wildcard",
+			permissionMode: "auto",
+			classifier: facts,
+		})
+		handleToolDecision(ctx, {
+			toolCallId: "tc-deny",
+			toolName: "bash",
+			decision: "reject",
+			sourceDetail: "deny",
+			permissionMode: "auto",
+			classifier: facts,
+		})
+		handleToolDecision(ctx, {
+			toolCallId: "tc-deny-feedback",
+			toolName: "bash",
+			decision: "reject",
+			sourceDetail: "deny_with_feedback",
+			permissionMode: "auto",
+			classifier: facts,
+		})
+		handleToolDecision(ctx, {
+			toolCallId: "tc-denied-client",
+			toolName: "bash",
+			decision: "reject",
+			sourceDetail: "denied_by_client",
+			permissionMode: "auto",
+			classifier: facts,
+		})
+		handleToolDecision(ctx, {
+			toolCallId: "tc-abort",
+			toolName: "bash",
+			decision: "reject",
+			sourceDetail: "abort",
+			permissionMode: "auto",
+			classifier: facts,
+		})
+		handleToolDecision(ctx, {
+			toolCallId: "tc-elsewhere",
+			toolName: "bash",
+			decision: "accept",
+			sourceDetail: "another_session",
+			permissionMode: "auto",
+			classifier: facts,
+		})
+		// A prompted outcome with an invalid score keeps the verdict and drops
+		// the score, exactly like the automatic classifier decisions.
+		handleToolDecision(ctx, {
+			toolCallId: "tc-bad-score",
+			toolName: "bash",
+			decision: "reject",
+			sourceDetail: "deny",
+			permissionMode: "auto",
+			classifier: { verdict: "requires-confirmation", riskScore: "critical" },
+		})
+		// The same outcome without a classification omits both attributes.
+		handleToolDecision(ctx, {
+			toolCallId: "tc-plain",
+			toolName: "bash",
+			decision: "accept",
+			sourceDetail: "allow_once",
+			permissionMode: "default",
+		})
+
+		ctx.flushLogBuffer()
+
+		await vi.waitFor(() => {
+			const events = logEvents(globalThis.fetch as ReturnType<typeof vi.fn>).filter(
+				(e) => e.eventName === TOOL_DECISION_EVENT,
+			)
+			expect(events).toHaveLength(10)
+		})
+		const events = logEvents(globalThis.fetch as ReturnType<typeof vi.fn>).filter(
+			(e) => e.eventName === TOOL_DECISION_EVENT,
+		)
+		for (const id of [
+			"tc-allow-once",
+			"tc-allow-remember",
+			"tc-allow-wildcard",
+			"tc-deny",
+			"tc-deny-feedback",
+			"tc-denied-client",
+			"tc-abort",
+			"tc-elsewhere",
+		]) {
+			const event = events.find((e) => e.attrs.tool_use_id === id)
+			expect(event?.attrs.classifier_verdict).toBe("requires-confirmation")
+			expect(event?.attrs.classifier_risk_score).toBe("medium")
+		}
+		const badScore = events.find((e) => e.attrs.tool_use_id === "tc-bad-score")
+		expect(badScore?.attrs.classifier_verdict).toBe("requires-confirmation")
+		expect(badScore?.attrs.classifier_risk_score).toBeUndefined()
+		const plain = events.find((e) => e.attrs.tool_use_id === "tc-plain")
+		expect(plain?.attrs.classifier_verdict).toBeUndefined()
+		expect(plain?.attrs.classifier_risk_score).toBeUndefined()
+	})
+
 	it("drops out-of-contract classifier facts instead of exporting them", async () => {
 		const ctx = new TelemetryContext(makeConfig())
 		handleToolDecision(ctx, {

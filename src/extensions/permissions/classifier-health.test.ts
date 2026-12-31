@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest"
 import { createModel } from "../__mocks__/model-registry.js"
-import { classifierHealth } from "./classifier-health.js"
+import {
+	CLASSIFIER_NOT_CONFIGURED_BLOCK_REASON,
+	CLASSIFIER_SUBAGENT_GUIDANCE,
+	CLASSIFIER_UNAVAILABLE_PROMPT_SUBTITLE,
+	CLASSIFIER_UNAVAILABLE_SUBAGENT_PROMPT_SUBTITLE,
+	classifierBlockedNotice,
+	classifierBlockReason,
+	classifierHealth,
+	classifierPromptSubtitle,
+} from "./classifier-health.js"
 import { DEFAULT_CLASSIFIER_CANDIDATE_REFS } from "./classifier-models.js"
 import { PERMISSION_EVENTS } from "./permissions-events.js"
 import type { ClassifierFailureCode, ClassifierResult } from "./types.js"
@@ -8,6 +17,12 @@ import type { ClassifierFailureCode, ClassifierResult } from "./types.js"
 const primary = createModel("minimax-m3.1-flash")
 const fallback = createModel("glm-5.3-flash")
 const healthy: ClassifierResult = { verdict: "safe", ok: true, reason: "fine", usedModelId: primary.id }
+
+function unavailableHealth(failureCode: ClassifierFailureCode) {
+	const health = classifierHealth({ ...healthy, ok: false, reason: "SENTINEL_SECRET", failureCode }, [], [])
+	if (health?.channel !== PERMISSION_EVENTS.CLASSIFIER_UNAVAILABLE) throw new Error("Expected unavailable health")
+	return health
+}
 
 describe("classifierHealth", () => {
 	it.each(["safe", "requires-confirmation"] as const)("treats primary %s as healthy", (verdict) => {
@@ -53,6 +68,7 @@ describe("classifierHealth", () => {
 	})
 
 	it.each<ClassifierFailureCode>([
+		"no_candidates",
 		"no_api_key",
 		"provider_error",
 		"invalid_output",
@@ -86,5 +102,65 @@ describe("classifierHealth", () => {
 		expect(other.message).toBe(
 			"Permissions classifier unavailable. Calls requiring classification need confirmation or are blocked without a UI.",
 		)
+	})
+
+	it("explains a missing model with all supported names and no outage wording", () => {
+		const { message } = unavailableHealth("no_candidates")
+		expect(message).toBe(
+			"Auto mode cannot check tool calls. None of the models it needs is available to your account: " +
+				"minimax-m3.1-flash, ergo-1.0, glm-5.3-flash. Kimchi will ask you before it runs these calls. " +
+				"To fix this, ask your Kimchi admin to enable one of them. For fewer prompts now, add an allow rule with /permissions.",
+		)
+		expect(message).not.toMatch(/unavailable|temporarily/i)
+	})
+
+	it("uses different notify keys for a missing model, a missing key and an outage", () => {
+		const keys = (["no_candidates", "no_api_key", "timeout"] as const).map((code) => unavailableHealth(code).notifyKey)
+		expect(new Set(keys).size).toBe(3)
+	})
+
+	it("keeps the outage and no_api_key notices unchanged", () => {
+		expect(unavailableHealth("timeout").message).toBe(
+			"Permissions classifier unavailable. Calls requiring classification need confirmation or are blocked without a UI.",
+		)
+		expect(unavailableHealth("no_api_key").message).toBe(
+			"Permissions classifier has no Kimchi API key configured. Set KIMCHI_API_KEY to enable auto-approval; calls requiring classification will keep asking for confirmation (or are blocked without a UI).",
+		)
+		expect(classifierBlockedNotice("bash", "no_api_key")).toBe(
+			"Permission classifier has no Kimchi API key — bash was blocked. To continue now, set KIMCHI_API_KEY or add an allow rule (/permissions).",
+		)
+		expect(classifierBlockedNotice("bash", "timeout")).toBe(
+			"Permission classifier unavailable — bash was blocked. Calls that need classification are blocked until it recovers. To continue now, run the step in the main session or add an allow rule (/permissions).",
+		)
+	})
+})
+
+describe("classifier failure copy", () => {
+	it("words the blocked-call notice and block reason for a missing model", () => {
+		expect(classifierBlockedNotice("bash", "no_candidates")).toBe(
+			"bash was blocked. Auto mode has no model to check it. Ask your Kimchi admin to enable one of: minimax-m3.1-flash, ergo-1.0, glm-5.3-flash. To continue now, add an allow rule to permissions.json.",
+		)
+		const reason =
+			"Blocked: no model is available to check this call. The call did not run. Do not retry it. Tell the user that a Kimchi admin must enable a supported model, or that they can add an allow rule."
+		expect(classifierBlockReason("no_candidates", false)).toBe(reason)
+		expect(classifierBlockReason("no_candidates", true)).toBe(reason + CLASSIFIER_SUBAGENT_GUIDANCE)
+	})
+
+	it("names only the missing key in the no_api_key block reason", () => {
+		const reason = classifierBlockReason("no_api_key", false)
+		expect(reason).toBe(CLASSIFIER_NOT_CONFIGURED_BLOCK_REASON)
+		expect(reason).toContain("no Kimchi API key")
+		expect(reason).not.toMatch(/model/i)
+	})
+
+	it.each([
+		["no_candidates", false, "Auto mode has no model to check this call, so your confirmation is needed."],
+		["no_candidates", true, "Auto mode has no model to check this subagent's call, so it needs your approval."],
+		["no_api_key", false, CLASSIFIER_UNAVAILABLE_PROMPT_SUBTITLE],
+		["timeout", false, CLASSIFIER_UNAVAILABLE_PROMPT_SUBTITLE],
+		["timeout", true, CLASSIFIER_UNAVAILABLE_SUBAGENT_PROMPT_SUBTITLE],
+		[undefined, false, CLASSIFIER_UNAVAILABLE_PROMPT_SUBTITLE],
+	] as const)("picks the prompt line for %s (subagent: %s)", (failureCode, forSubagent, line) => {
+		expect(classifierPromptSubtitle(failureCode, forSubagent)).toBe(line)
 	})
 })

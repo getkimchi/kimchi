@@ -1,4 +1,5 @@
 import type { Api, Model } from "@earendil-works/pi-ai"
+import { CLASSIFIER_MODEL_IDS } from "./classifier-models.js"
 import {
 	type ClassifierDegradedPayload,
 	type ClassifierUnavailablePayload,
@@ -34,6 +35,22 @@ export const CLASSIFIER_UNAVAILABLE_PROMPT_SUBTITLE =
 export const CLASSIFIER_UNAVAILABLE_SUBAGENT_PROMPT_SUBTITLE =
 	"The permission classifier is unavailable, so this subagent's call needs your approval."
 
+/** Prompt subtitle when no supported classifier model is available. */
+export const CLASSIFIER_NO_MODEL_PROMPT_SUBTITLE =
+	"Auto mode has no model to check this call, so your confirmation is needed."
+
+/** Subagent variant, shown in the parent session. */
+export const CLASSIFIER_NO_MODEL_SUBAGENT_PROMPT_SUBTITLE =
+	"Auto mode has no model to check this subagent's call, so it needs your approval."
+
+/** Pick the prompt subtitle for a failed classification. */
+export function classifierPromptSubtitle(failureCode: ClassifierFailureCode | undefined, forSubagent: boolean): string {
+	if (failureCode === "no_candidates") {
+		return forSubagent ? CLASSIFIER_NO_MODEL_SUBAGENT_PROMPT_SUBTITLE : CLASSIFIER_NO_MODEL_PROMPT_SUBTITLE
+	}
+	return forSubagent ? CLASSIFIER_UNAVAILABLE_SUBAGENT_PROMPT_SUBTITLE : CLASSIFIER_UNAVAILABLE_PROMPT_SUBTITLE
+}
+
 /** Block reason handed to the model when the classifier failed and nobody can confirm the call. */
 export const CLASSIFIER_UNAVAILABLE_BLOCK_REASON =
 	"Blocked: the permission classifier is temporarily unavailable and nobody can confirm this call here. " +
@@ -48,12 +65,17 @@ export const CLASSIFIER_SUBAGENT_GUIDANCE =
 export const CLASSIFIER_UNAVAILABLE_BLOCK_REASON_SUBAGENT =
 	CLASSIFIER_UNAVAILABLE_BLOCK_REASON + CLASSIFIER_SUBAGENT_GUIDANCE
 
-/** Not-configured class (no_api_key / no_candidates): a setup problem, not an outage. */
+/** No API key (no_api_key): a setup problem, not an outage. */
 export const CLASSIFIER_NOT_CONFIGURED_BLOCK_REASON =
-	"Blocked: the permission classifier is not configured in this environment (no Kimchi API key or no " +
-	"classifier models are available). The call did not run. Do not retry it in a loop — fix the classifier " +
+	"Blocked: the permission classifier is not configured in this environment (no Kimchi API key " +
+	"is available). The call did not run. Do not retry it in a loop — fix the classifier " +
 	"configuration, add an allow rule (/permissions), or stop and report to the user that permission " +
 	"checking cannot run."
+
+/** No supported model in the catalog (no_candidates): only an admin or an allow rule can help. */
+export const CLASSIFIER_NO_MODEL_BLOCK_REASON =
+	"Blocked: no model is available to check this call. The call did not run. Do not retry it. Tell the user " +
+	"that a Kimchi admin must enable a supported model, or that they can add an allow rule."
 
 /** Per-input class (invalid_output): the backend answered, so one retry is acceptable. */
 export const CLASSIFIER_INVALID_OUTPUT_BLOCK_REASON =
@@ -69,11 +91,13 @@ export const CLASSIFIER_INVALID_OUTPUT_BLOCK_REASON =
  */
 export function classifierBlockReason(failureCode: ClassifierFailureCode | undefined, isWorker: boolean): string {
 	const base =
-		failureCode === "no_api_key" || failureCode === "no_candidates"
+		failureCode === "no_api_key"
 			? CLASSIFIER_NOT_CONFIGURED_BLOCK_REASON
-			: failureCode === "invalid_output"
-				? CLASSIFIER_INVALID_OUTPUT_BLOCK_REASON
-				: CLASSIFIER_UNAVAILABLE_BLOCK_REASON
+			: failureCode === "no_candidates"
+				? CLASSIFIER_NO_MODEL_BLOCK_REASON
+				: failureCode === "invalid_output"
+					? CLASSIFIER_INVALID_OUTPUT_BLOCK_REASON
+					: CLASSIFIER_UNAVAILABLE_BLOCK_REASON
 	return isWorker ? base + CLASSIFIER_SUBAGENT_GUIDANCE : base
 }
 
@@ -101,8 +125,8 @@ export function classifierBlockedNotice(toolName: string, failureCode: Classifie
 	}
 	if (failureCode === "no_candidates") {
 		return (
-			`Permission classifier has no models available — ${toolName} was blocked. To continue now, ` +
-			`${CLASSIFIER_BLOCKED_WAYS_OUT}.`
+			`${toolName} was blocked. Auto mode has no model to check it. Ask your Kimchi admin to enable one of: ` +
+			`${CLASSIFIER_MODEL_IDS.join(", ")}. To continue now, add an allow rule to permissions.json.`
 		)
 	}
 	if (failureCode === "invalid_output") {
@@ -115,6 +139,19 @@ export function classifierBlockedNotice(toolName: string, failureCode: Classifie
 		`Permission classifier unavailable — ${toolName} was blocked. Calls that need classification are blocked ` +
 		`until it recovers. To continue now, ${CLASSIFIER_BLOCKED_WAYS_OUT}.`
 	)
+}
+
+const CLASSIFIER_UNAVAILABLE_NOTICE =
+	"Permissions classifier unavailable. Calls requiring classification need confirmation or are blocked without a UI."
+
+/** Codes with their own notice. All other codes share the outage notice. */
+const CLASSIFIER_SETUP_NOTICES: Partial<Record<ClassifierFailureCode, string>> = {
+	no_api_key:
+		"Permissions classifier has no Kimchi API key configured. Set KIMCHI_API_KEY to enable auto-approval; calls requiring classification will keep asking for confirmation (or are blocked without a UI).",
+	no_candidates:
+		"Auto mode cannot check tool calls. None of the models it needs is available to your account: " +
+		`${CLASSIFIER_MODEL_IDS.join(", ")}. Kimchi will ask you before it runs these calls. To fix this, ask your ` +
+		"Kimchi admin to enable one of them. For fewer prompts now, add an allow rule with /permissions.",
 }
 
 /** Info notice shown once when a breaker probe succeeds and the classifier recovers. */
@@ -130,19 +167,16 @@ export function classifierHealth(
 	if (signal?.aborted || result.failureCode === "aborted") return undefined
 	if (!result.ok) {
 		const failureCode = result.failureCode ?? (candidates.length ? "provider_error" : "no_candidates")
+		// Fixed copy per failure code; never interpolate free-form diagnostics.
+		const setupNotice = CLASSIFIER_SETUP_NOTICES[failureCode]
 		return {
 			channel: PERMISSION_EVENTS.CLASSIFIER_UNAVAILABLE,
 			payload: { failureCode, missingRefs },
-			// Only no_api_key has distinct copy; other codes share one generic warning.
-			notifyKey:
-				failureCode === "no_api_key"
-					? `${PERMISSION_EVENTS.CLASSIFIER_UNAVAILABLE}:no_api_key`
-					: PERMISSION_EVENTS.CLASSIFIER_UNAVAILABLE,
-			// Fixed copy per failure code; never interpolate free-form diagnostics.
-			message:
-				failureCode === "no_api_key"
-					? "Permissions classifier has no Kimchi API key configured. Set KIMCHI_API_KEY to enable auto-approval; calls requiring classification will keep asking for confirmation (or are blocked without a UI)."
-					: "Permissions classifier unavailable. Calls requiring classification need confirmation or are blocked without a UI.",
+			// A code with its own notice needs its own key, or an earlier outage would hide it.
+			notifyKey: setupNotice
+				? `${PERMISSION_EVENTS.CLASSIFIER_UNAVAILABLE}:${failureCode}`
+				: PERMISSION_EVENTS.CLASSIFIER_UNAVAILABLE,
+			message: setupNotice ?? CLASSIFIER_UNAVAILABLE_NOTICE,
 		}
 	}
 	if (result.usedModelId && (missingRefs.length > 0 || result.usedModelId !== candidates[0]?.id)) {

@@ -31,9 +31,19 @@ export function createSideChatHost(): {
 	let focused: Component | undefined
 	const host = {
 		isFullscreen: vi.fn(() => true),
-		ui: { setFocus: vi.fn(), requestRender: vi.fn(), stop: vi.fn(), start: vi.fn(), renderNow: vi.fn() },
+		isUserImagePreviewFullscreen: vi.fn(() => true),
+		ui: {
+			terminal: { columns: 130, rows: 42 },
+			setFocus: vi.fn(),
+			requestRender: vi.fn(),
+			stop: vi.fn(),
+			start: vi.fn(),
+			renderNow: vi.fn(),
+		},
 		editorTheme: {},
 		keybindings: { matches: vi.fn(() => false) },
+		mainEditor: vi.fn(),
+		mainEditorContainer: vi.fn(),
 		modalDialog: vi.fn(() => modal),
 		focusComponent: vi.fn((component: Component) => {
 			focused = modal ?? component

@@ -69,10 +69,24 @@ const DECISION_SOURCE: Record<PermissionDecisionSourceDetail, DecisionSource> = 
 }
 
 const MODE_CHANGE_REASON_SET = new Set<string>(MODE_CHANGE_REASON_VALUES)
-const CLASSIFIER_SOURCE_DETAILS = new Set<PermissionDecisionSourceDetail>([
+/** Source details that may carry classifier facts: the unprompted
+ * classifier-driven decisions (classifier, user_approval, classifier_no_ui)
+ * and the interactive prompt outcomes a requires-confirmation verdict opened
+ * — a user allowing, denying or aborting a medium/high prompt keeps the
+ * facts, as does a prompt settled by another session. Unrelated decisions
+ * omit the attributes. */
+const CLASSIFIER_FACT_SOURCE_DETAILS = new Set<PermissionDecisionSourceDetail>([
 	"classifier",
 	"user_approval",
 	"classifier_no_ui",
+	"another_session",
+	"allow_once",
+	"allow_remember",
+	"allow_remember_wildcard",
+	"deny",
+	"deny_with_feedback",
+	"denied_by_client",
+	"abort",
 ])
 const RISK_SCORE_SET = new Set<string>(["low", "medium", "high"])
 
@@ -153,14 +167,16 @@ export function handleToolDecision(tm: TelemetryContext, raw: unknown): void {
 		}
 	}
 
-	// Classifier answer behind a classifier-driven decision. Each value is
-	// exported only when it is a known enum value; an accept whose verdict is
-	// "requires-confirmation" ran on a low risk score.
+	// Classifier answer behind a decision that followed a successful
+	// classification — an unprompted approval/block or a prompt outcome the
+	// verdict opened. Each value is exported only when it is a known enum
+	// value; only an unprompted accept with verdict "requires-confirmation"
+	// implies a low risk score — a user may accept a medium/high prompt.
 	let classifierAttrs: Record<string, string> = {}
 	const classifier = payload.classifier
 	if (
 		classifier &&
-		CLASSIFIER_SOURCE_DETAILS.has(payload.sourceDetail) &&
+		CLASSIFIER_FACT_SOURCE_DETAILS.has(payload.sourceDetail) &&
 		typeof classifier.verdict === "string" &&
 		VERDICTS.has(classifier.verdict)
 	) {

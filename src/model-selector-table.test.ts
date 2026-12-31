@@ -65,7 +65,7 @@ function makeSelector(options: {
 	scopedModels?: Model<Api>[]
 	cols?: number
 	defaultModel?: { provider: string; id: string }
-	sessionId?: string
+	availableRows?: (width: number) => number
 }): Harness {
 	const models = options.models ?? [KIMI, GLM, CLAUDE]
 	const current = options.current ?? KIMI
@@ -83,8 +83,8 @@ function makeSelector(options: {
 		terminal: { columns: options.cols ?? 120, rows: 40 },
 	}
 	const scopedModels = (options.scopedModels ?? []).map((model) => ({ model }))
-	// The sessionId parameter is a kimchi-patch addition the package's .d.ts
-	// does not declare, so the patched constructor is invoked untyped.
+	// The host-allocation parameter is a kimchi-patch addition the package's
+	// .d.ts does not declare, so the patched constructor is invoked untyped.
 	const SelectorCtor = ModelSelectorComponent as unknown as new (...args: unknown[]) => ModelSelectorComponent
 	const component = new SelectorCtor(
 		tui,
@@ -96,12 +96,16 @@ function makeSelector(options: {
 		undefined,
 		() => {},
 		options.defaultModel,
-		options.sessionId ?? "test-session",
+		options.availableRows,
 	)
 	return {
 		component,
 		renderPlain: (width = 100) => component.render(width).map(stripAnsi),
 	}
+}
+
+function makeNumberedModels(): Model<Api>[] {
+	return Array.from({ length: 12 }, (_, index) => makeModel({ id: `model-${index}`, name: `Model ${index}` }))
 }
 
 function modelRows(lines: string[]): string[] {
@@ -465,6 +469,102 @@ describe("/model selector capability table (installed patch)", () => {
 		})
 	})
 
+	it("shows the selected model's full description below Model Name and omits missing descriptions", () => {
+		const kimiDescription = "Flagship vision model with detailed capabilities that cannot fit in the table."
+		const glmDescription = "Balanced everyday model with a longer explanation for the selected footer."
+		withDescriptions(
+			{
+				"kimchi-dev/kimi-k2.6": kimiDescription,
+				"kimchi-dev/glm-5.3": glmDescription,
+			},
+			() => {
+				const { component, renderPlain } = makeSelector({})
+				const expectFooter = (lines: string[], modelName: string, description: string) => {
+					const modelNameIndex = lines.findIndex((line) => line.trimEnd() === `  Model Name:  ${modelName}`)
+					expect(modelNameIndex).toBeGreaterThanOrEqual(0)
+					expect(lines[modelNameIndex + 1]?.trimEnd()).toBe(`  Description: ${description}`)
+					expect(lines.filter((line) => line.startsWith("  Description: "))).toHaveLength(1)
+				}
+
+				let lines = renderPlain(120)
+				expectFooter(lines, "Model", kimiDescription)
+
+				component.handleInput("\x1b[B")
+				lines = renderPlain(120)
+				expect(lines.some((line) => line.trimEnd() === "  Model Name:  Claude")).toBe(true)
+				expect(lines.some((line) => line.startsWith("  Description:"))).toBe(false)
+
+				for (const key of "glm") component.handleInput(key)
+				lines = renderPlain(120)
+				expectFooter(lines, "Model", glmDescription)
+			},
+		)
+	})
+
+	it("preserves ten-row pagination and page navigation with the description footer", () => {
+		const models = makeNumberedModels()
+		const descriptions = Object.fromEntries(
+			models.map((model, index) => [`${model.provider}/${model.id}`, `Description for model ${index}.`]),
+		)
+		withDescriptions(descriptions, () => {
+			const { component, renderPlain } = makeSelector({ models })
+			let lines = renderPlain(120)
+			let rows = modelRows(lines)
+			expect(rows).toHaveLength(10)
+			expect(rows[0]).toContain("model-0")
+			expect(rows[9]).toContain("model-9")
+			expect(lines.some((line) => line.trimEnd() === "  (1/12)")).toBe(true)
+			expect(lines.some((line) => line.trimEnd() === "  Description: Description for model 0.")).toBe(true)
+
+			component.handleInput("\x1b[6~")
+			lines = renderPlain(120)
+			rows = modelRows(lines)
+			expect(rows).toHaveLength(10)
+			expect(rows[0]).toContain("model-2")
+			expect(rows[9]).toContain("model-11")
+			expect(lines.some((line) => line.trimEnd() === "  (11/12)")).toBe(true)
+			expect(lines.some((line) => line.trimEnd() === "  Description: Description for model 10.")).toBe(true)
+
+			component.handleInput("\x1b[5~")
+			lines = renderPlain(120)
+			rows = modelRows(lines)
+			expect(rows).toHaveLength(10)
+			expect(rows[0]).toContain("model-0")
+			expect(lines.some((line) => line.trimEnd() === "  (1/12)")).toBe(true)
+			expect(lines.some((line) => line.trimEnd() === "  Description: Description for model 0.")).toBe(true)
+		})
+	})
+
+	it.each([
+		{ availableRows: 22, description: "A concise description for the first model." },
+		{
+			availableRows: 24,
+			description: "A wrapping selected-model description that exercises the real rendered height. "
+				.repeat(8)
+				.slice(0, 520),
+		},
+	])("keeps the description and selection hint visible at 80x$availableRows", ({ availableRows, description }) => {
+		const models = makeNumberedModels()
+		withDescriptions({ "kimchi-dev/model-0": description }, () => {
+			const { renderPlain } = makeSelector({ models, cols: 80, availableRows: () => availableRows })
+			const lines = renderPlain(80)
+			expect(lines.length).toBeLessThanOrEqual(availableRows)
+			expect(lines.find((line) => line.startsWith("  Description: "))).toContain(description.slice(0, 40))
+			expect(lines.some((line) => line.includes("Enter to select"))).toBe(true)
+		})
+	})
+
+	it("restores ten model rows on a roomy render without an intervening key", () => {
+		const models = makeNumberedModels()
+		let rows = 24
+		const { renderPlain } = makeSelector({ models, cols: 80, availableRows: () => rows })
+		const shortRows = modelRows(renderPlain(80))
+		expect(shortRows.length).toBeGreaterThan(0)
+		expect(shortRows.length).toBeLessThan(10)
+		rows = 40
+		expect(modelRows(renderPlain(80))).toHaveLength(10)
+	})
+
 	it("still renders the footer-only empty state when nothing matches", () => {
 		const { component, renderPlain } = makeSelector({})
 		component.handleInput("z")
@@ -481,7 +581,10 @@ describe("/model selector capability table (installed patch)", () => {
 			"node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/components/model-selector.js",
 		)
 		const source = readFileSync(distFile, "utf-8")
-		const updateList = source.slice(source.indexOf("updateList() {"), source.indexOf("handleSelect(model) {"))
+		const updateList = source.slice(
+			source.indexOf("updateList(maxVisible = MAX_VISIBLE) {"),
+			source.indexOf("handleSelect(model) {"),
+		)
 		expect(updateList).toContain("__kimchiRenderModelTable")
 		expect(updateList).toContain("__kimchiModelDescriptions")
 		expect(updateList).toContain('"Default for new sessions."')

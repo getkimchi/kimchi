@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { getCapabilities, setCapabilities, TuiAltScreen } from "@earendil-works/pi-tui"
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 // All mock functions must be vi.hoisted — vi.mock is hoisted and its factory
@@ -19,8 +20,12 @@ const {
 	mockExecFile,
 	mockReadClipboardImage,
 	mockResolveImageContentById,
+	mockGetImagesByIds,
 	mockRemoveSessionScope,
 	mockRestoreSessionImages,
+	mockGetSideChatHost,
+	mockPreviewTuiMode,
+	mockPreviewAltScreenActive,
 } = vi.hoisted(() => ({
 	mockSetPendingImageIndicator: vi.fn(),
 	mockSetPasteImageHandler: vi.fn(),
@@ -34,8 +39,12 @@ const {
 	mockExecFile: vi.fn(),
 	mockReadClipboardImage: vi.fn(),
 	mockResolveImageContentById: vi.fn(),
+	mockGetImagesByIds: vi.fn(() => []),
 	mockRemoveSessionScope: vi.fn(),
 	mockRestoreSessionImages: vi.fn(() => 0),
+	mockGetSideChatHost: vi.fn(),
+	mockPreviewTuiMode: { value: "fullscreen" },
+	mockPreviewAltScreenActive: { value: true },
 }))
 
 vi.mock("node:child_process", () => ({
@@ -50,6 +59,14 @@ vi.mock("./ui.js", () => ({
 	setPendingImageIndicator: mockSetPendingImageIndicator,
 }))
 
+vi.mock("./side-chat/harness.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./side-chat/harness.js")>()
+	return {
+		...actual,
+		getSideChatHost: mockGetSideChatHost,
+	}
+})
+
 vi.mock("../utils/clipboard-native-harness.js", () => ({
 	getNativeClipboard: mockGetNativeClipboard,
 }))
@@ -58,12 +75,20 @@ vi.mock("../utils/clipboard-read.js", () => ({
 	readClipboardImage: mockReadClipboardImage,
 }))
 
+vi.mock("./user-image-preview-settings.js", () => ({
+	readUserImagePreviewDisplaySettings: (pi: ExtensionAPI | undefined) => {
+		const terminal = pi?.getSettings().terminal
+		return { showImages: terminal?.showImages ?? true }
+	},
+}))
+
 vi.mock("../utils/image-registry.js", () => ({
 	// The real registry is session-scoped (sessionId first); the mocks adapt
 	// so existing assertions stay about ids, not session plumbing. Session
 	// scoping itself is covered by the registry's own unit tests.
 	addImage: (_sessionId: string, id: number, image: ImageContent) => mockAddImage(id, image),
 	clearSessionImages: mockClearSessionImages,
+	getImagesByIds: mockGetImagesByIds,
 	setImageCacheDir: (_sessionId: string, dir: string | null) => mockSetImageCacheDir(dir),
 	resolveImageContentById: mockResolveImageContentById,
 	removeSessionScope: mockRemoveSessionScope,
@@ -81,9 +106,11 @@ import type {
 	SessionShutdownEvent,
 	SessionStartEvent,
 } from "@earendil-works/pi-coding-agent"
+import { makeBackspaceKeybindings, makeEditor } from "../components/__mocks__/editor.js"
 import { PNG_SIGNATURE, RIFF_SIGNATURE, WEBP_SIGNATURE } from "../utils/image-utils.js"
 import { createContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
+import { createSideChatHost, frameBox, frameOf } from "./__mocks__/side-chat-host.js"
 import clipboardImageExtension, { __resetClipboardImageForTest } from "./clipboard-image.js"
 import { __resetVisionGateForTest } from "./vision-gate.js"
 
@@ -202,16 +229,44 @@ describe("clipboard-image extension", () => {
 	// beforeAll and assert it in a dedicated test so failures are attributed.
 	let pasteHandler: (() => void) | undefined
 	let dropHandler: ((text: string, cwd: string) => boolean) | undefined
-	let markersEditedHandler: ((present: Set<number>, cause?: "atomic-marker-delete") => void) | undefined
-	function markersEdited(present: Set<number>, cause?: "atomic-marker-delete"): void {
+	let markersEditedHandler: ((present: Set<number>) => void) | undefined
+	function markersEdited(present: Set<number>): void {
 		if (!markersEditedHandler) throw new Error("markers-edited handler not registered")
-		markersEditedHandler(present, cause)
+		markersEditedHandler(present)
+	}
+
+	async function pasteDraftPreview() {
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false })
+		const { editor } = makeEditor(makeBackspaceKeybindings())
+		const altScreen = new TuiAltScreen(
+			{ columns: 80, rows: 24, write: () => {}, hideCursor: () => {}, showCursor: () => {} } as never,
+			false,
+		)
+		const host = mockGetSideChatHost()
+		if (!host) throw new Error("side-chat host missing")
+		const frame = frameOf(80, 24, [frameBox(editor, { x: 0, y: 18, width: 80, height: 6 })])
+		Object.assign(host, {
+			mainEditor: () => editor,
+			mainEditorContainer: () => editor,
+			ui: altScreen,
+			frame: () => frame,
+		})
+		mockInsertTextAtPromptCursor.mockImplementation((text) => editor.handleInput(`\x1b[200~${text}\x1b[201~`))
+		mockReadClipboardImage.mockResolvedValue({ bytes: Buffer.from([1, 2, 3, 4]), mimeType: "image/png" })
+		pasteHandler?.()
+		await settle()
+		const base = Array.from({ length: 24 }, (_, row) => `chat row ${row}`)
+		return {
+			editor,
+			altScreen,
+			draw: () => Reflect.get(altScreen, "compositeOverlays").call(altScreen, base, 80, 24) as string[],
+		}
 	}
 	beforeAll(() => {
 		pasteHandler = mockSetPasteImageHandler.mock.calls[0]?.[0] as (() => void) | undefined
 		dropHandler = mockSetImageDropHandler.mock.calls[0]?.[0] as ((text: string, cwd: string) => boolean) | undefined
 		markersEditedHandler = mockSetImageMarkersEditedHandler.mock.calls[0]?.[0] as
-			| ((present: Set<number>, cause?: "atomic-marker-delete") => void)
+			| ((present: Set<number>) => void)
 			| undefined
 	})
 
@@ -220,6 +275,14 @@ describe("clipboard-image extension", () => {
 	})
 
 	beforeEach(() => {
+		mockPreviewTuiMode.value = "fullscreen"
+		mockPreviewAltScreenActive.value = true
+		const { host } = createSideChatHost()
+		vi.mocked(host.isFullscreen).mockImplementation(() => mockPreviewTuiMode.value === "fullscreen")
+		vi.mocked(host.isUserImagePreviewFullscreen).mockImplementation(
+			() => mockPreviewTuiMode.value === "fullscreen" && mockPreviewAltScreenActive.value,
+		)
+		mockGetSideChatHost.mockReturnValue(host)
 		// session_start clears clipboardHasImage before the indicator paint. A Darwin
 		// start/shutdown drops a stale proactive hint without reading the clipboard.
 		Object.defineProperty(process, "platform", { value: "darwin" })
@@ -546,6 +609,15 @@ describe("clipboard-image extension", () => {
 			return { pi, ctx }
 		}
 
+		function dropTwoImages(): [string, string] {
+			const p1 = join(tmpDir, "a.png")
+			const p2 = join(tmpDir, "b.png")
+			writeFileSync(p1, PNG_BYTES)
+			writeFileSync(p2, PNG_BYTES)
+			expect(drop(`${p1} ${p2}`)).toBe(true)
+			return [p1, p2]
+		}
+
 		it("registers its drop handler at module scope", () => {
 			expect(dropHandler).toBeTypeOf("function")
 		})
@@ -560,12 +632,63 @@ describe("clipboard-image extension", () => {
 			expect(mockSetPendingImageIndicator.mock.calls.at(-1)?.[0]).toMatch(/^📎 1 image /)
 		})
 
-		it("rejects non-image and multi-token drops without touching the editor", () => {
+		it("consumes a multi-image drop and inserts one ordered marker per image", () => {
+			startVisionSession()
+			const p1 = join(tmpDir, "a.png")
+			const p2 = join(tmpDir, "my cat.png")
+			writeFileSync(p1, PNG_BYTES)
+			writeFileSync(p2, PNG_BYTES)
+
+			expect(drop(`${p1} ${p2.replace(" ", "\\ ")} `)).toBe(true)
+			expect(mockInsertTextAtPromptCursor).toHaveBeenCalledOnce()
+			expect(mockInsertTextAtPromptCursor).toHaveBeenCalledWith("[Image #1] [Image #2]")
+			expect(mockSetPendingImageIndicator.mock.calls.at(-1)?.[0]).toMatch(/^📎 2 images /)
+		})
+
+		it("detaches only the removed marker from a multi-image drop and undo re-arms it", async () => {
+			const { pi, ctx } = startVisionSession()
+			const [p1, p2] = dropTwoImages()
+
+			markersEdited(new Set([2]))
+			expect(mockSetPendingImageIndicator.mock.calls.at(-1)?.[0]).toMatch(/^📎 1 image /)
+			markersEdited(new Set([1, 2]))
+			expect(mockSetPendingImageIndicator.mock.calls.at(-1)?.[0]).toMatch(/^📎 2 images /)
+
+			const result = (await callInput(pi, ctx, {
+				text: "[Image #1] [Image #2]",
+				images: [],
+				source: "interactive",
+			})) as { action?: string; images: ImageContent[] }
+			expect(result.action).toBe("transform")
+			expect(result.images).toHaveLength(2)
+			expect(Buffer.from(result.images[0].data, "base64")).toEqual(readFileSync(p1))
+			expect(Buffer.from(result.images[1].data, "base64")).toEqual(readFileSync(p2))
+		})
+
+		it("submits only the surviving marker after one image is removed from a multi-image drop", async () => {
+			const { pi, ctx } = startVisionSession()
+			const [, p2] = dropTwoImages()
+			markersEdited(new Set([2]))
+
+			const result = (await callInput(pi, ctx, {
+				text: "[Image #2]",
+				images: [],
+				source: "interactive",
+			})) as { action?: string; images: ImageContent[] }
+			expect(result.action).toBe("transform")
+			expect(result.images).toHaveLength(1)
+			expect(Buffer.from(result.images[0].data, "base64")).toEqual(readFileSync(p2))
+			expect(mockAddImage).toHaveBeenCalledTimes(1)
+			expect(mockAddImage).toHaveBeenCalledWith(2, expect.anything())
+		})
+
+		it("rejects drops containing a non-image or missing file without touching the editor", () => {
 			startVisionSession()
 			const p = join(tmpDir, "notes.txt")
 			writeFileSync(p, "hello")
 			expect(drop(p)).toBe(false)
-			expect(drop("/tmp/a.png /tmp/b.png")).toBe(false)
+			expect(drop(`${join(tmpDir, "missing-a.png")} ${join(tmpDir, "missing-b.png")}`)).toBe(false)
+			expect(drop(`${p} ${join(tmpDir, "missing.png")}`)).toBe(false)
 			expect(mockInsertTextAtPromptCursor).not.toHaveBeenCalled()
 		})
 
@@ -716,6 +839,27 @@ describe("clipboard-image extension", () => {
 			expect(mockSetPendingImageIndicator.mock.calls.at(-1)?.[0]).toMatch(/^📎 1 image /)
 			drop(p) // numbering continues, not restarted at #1
 			expect(mockInsertTextAtPromptCursor).toHaveBeenCalledWith("[Image #2]")
+		})
+
+		it("disposes and recreates the draft preview overlay after extension reload", () => {
+			const firstHandle = { hide: vi.fn() }
+			const secondHandle = { hide: vi.fn() }
+			const showOverlay = vi.fn().mockReturnValueOnce(firstHandle).mockReturnValueOnce(secondHandle)
+			const host = mockGetSideChatHost()
+			if (!host) throw new Error("side-chat host missing")
+			Object.assign(host, {
+				ui: { ...host.ui, showOverlay },
+				mainEditor: () => ({ getCursor: () => ({ line: 0, col: 0 }), getLines: () => [] }),
+			})
+			const { pi, ctx } = startVisionSession()
+			const p = join(tmpDir, "cat.png")
+			writeFileSync(p, PNG_BYTES)
+			drop(p)
+
+			startSession(pi, ctx, "reload")
+
+			expect(firstHandle.hide).toHaveBeenCalledOnce()
+			expect(showOverlay).toHaveBeenCalledTimes(2)
 		})
 
 		it("marker removal detaches the pending drop and clears the indicator", async () => {
@@ -1023,6 +1167,53 @@ describe("clipboard-image extension", () => {
 	})
 
 	describe("paste", () => {
+		it("follows paste, alternate-screen and cursor changes, then disposes on submit", async () => {
+			const capabilities = { ...getCapabilities() }
+			try {
+				setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false })
+				const { editor } = makeEditor(makeBackspaceKeybindings())
+				const altScreen = new TuiAltScreen(
+					{ columns: 80, rows: 24, write: () => {}, hideCursor: () => {} } as never,
+					false,
+				)
+				const host = mockGetSideChatHost()
+				if (!host) throw new Error("side-chat host missing")
+				const frame = frameOf(80, 24, [frameBox(editor, { x: 0, y: 18, width: 80, height: 6 })])
+				Object.assign(host, {
+					mainEditor: () => editor,
+					mainEditorContainer: () => editor,
+					ui: altScreen,
+					frame: () => frame,
+				})
+				mockInsertTextAtPromptCursor.mockImplementation((text) => editor.handleInput(`\x1b[200~${text}\x1b[201~`))
+				const pi = makeMockPi()
+				clipboardImageExtension(pi)
+				const ctx = makeMockCtx()
+				startSession(pi, ctx)
+				mockReadClipboardImage.mockResolvedValue({ bytes: Buffer.from([1, 2, 3, 4]), mimeType: "image/png" })
+				pasteHandler?.()
+				await settle()
+				const base = Array.from({ length: 24 }, (_, row) => `chat row ${row}`)
+				const draw = () => Reflect.get(altScreen, "compositeOverlays").call(altScreen, base, 80, 24) as string[]
+
+				expect(draw().join("\n")).toContain("╭")
+				mockPreviewAltScreenActive.value = false
+				expect(draw()).toEqual(base)
+				mockPreviewAltScreenActive.value = true
+				expect(draw().join("\n")).toContain("╭")
+				editor.handleInput(" ")
+				expect(draw()).toEqual(base)
+				editor.handleInput("\x7f")
+				expect(draw().join("\n")).toContain("╭")
+
+				await callInput(pi, ctx, { text: "[Image #1]", images: [img("first-turn")], source: "interactive" })
+				expect(Reflect.get(altScreen, "overlayStack")).toHaveLength(0)
+				expect(draw()).toEqual(base)
+			} finally {
+				setCapabilities(capabilities)
+			}
+		})
+
 		it("inserts an inline [Image #N] marker at the cursor, continuing the session sequence", async () => {
 			const pi = makeMockPi()
 			clipboardImageExtension(pi)
@@ -1285,6 +1476,23 @@ describe("clipboard-image extension", () => {
 			expect(mockReadClipboardImage).toHaveBeenCalledTimes(1)
 			expect(mockGetNativeClipboard).toHaveBeenCalledTimes(1)
 			expect(mockExecFile).not.toHaveBeenCalled()
+		})
+
+		it("keeps the draft preview after a gate cancellation", async () => {
+			const capabilities = { ...getCapabilities() }
+			try {
+				const { pi, ctx, resolveDialog } = startGateSession()
+				const { draw } = await pasteDraftPreview()
+				expect(draw().join("\n")).toContain("╭")
+
+				const attempt = callInput(pi, ctx, { text: "[Image #1] hello", images: [], source: "interactive" })
+				resolveDialog(0, { kind: "cancel" })
+				await expect(attempt).resolves.toEqual({ action: "handled" })
+
+				expect(draw().join("\n")).toContain("╭")
+			} finally {
+				setCapabilities(capabilities)
+			}
 		})
 
 		it("pasted images flow through the gate and survive cancel exactly once", async () => {
@@ -1597,6 +1805,29 @@ describe("clipboard-image extension", () => {
 	})
 
 	describe("vision gate — streaming submissions", () => {
+		it("keeps the draft preview when a submission is deferred during streaming", async () => {
+			const capabilities = { ...getCapabilities() }
+			try {
+				const { pi, ctx } = startGateSession()
+				const { draw } = await pasteDraftPreview()
+				expect(draw().join("\n")).toContain("╭")
+
+				await expect(
+					callInput(pi, ctx, {
+						text: "[Image #1] during stream",
+						images: [],
+						source: "interactive",
+						streamingBehavior: "steer",
+					}),
+				).resolves.toEqual({ action: "handled" })
+
+				expect(ctx.ui.setEditorText).toHaveBeenCalledWith("[Image #1] during stream")
+				expect(draw().join("\n")).toContain("╭")
+			} finally {
+				setCapabilities(capabilities)
+			}
+		})
+
 		it("restores the draft, notifies, and defers the dialog until the run finishes", async () => {
 			const harness = startGateSession()
 			const { pi, ctx, custom, resolveDialog } = harness
@@ -2054,7 +2285,7 @@ describe("clipboard-image extension", () => {
 			expect(mockRemoveSessionScope).toHaveBeenCalledWith("test-session")
 		})
 
-		it("an atomic marker deletion restores the dropped path and suppresses its re-attach", async () => {
+		it("a real editor backspace detaches without restoring the dropped path", async () => {
 			const pi = makeMockPi()
 			clipboardImageExtension(pi)
 			const ctx = makeMockCtx()
@@ -2062,21 +2293,27 @@ describe("clipboard-image extension", () => {
 			const p = join(tmpDir, "cat.png")
 			writeFileSync(p, PNG_BYTES)
 			expect(drop(p)).toBe(true) // [Image #1]
+
+			const { editor } = makeEditor(makeBackspaceKeybindings())
+			editor.onImageMarkersEdited = markersEdited
+			editor.setText("fix [Image #1]")
 			mockInsertTextAtPromptCursor.mockClear()
+			mockInsertTextAtPromptCursor.mockImplementation((text: string) => editor.insertTextAtCursor(text))
 
-			// Deleting the marker gives the consumed path text back (undo still
-			// restores the marker itself via the editor's undo stack).
-			markersEdited(new Set(), "atomic-marker-delete")
-			expect(mockInsertTextAtPromptCursor).toHaveBeenCalledWith(p)
+			try {
+				editor.handleInput("\x7f")
+				expect(editor.getText()).toBe("fix ")
+				expect(mockInsertTextAtPromptCursor).not.toHaveBeenCalled()
+			} finally {
+				mockInsertTextAtPromptCursor.mockReset()
+			}
 
-			// The restored path must not re-attach via the typed-path extractor —
-			// the user deleted the image; the text is all they asked for.
 			await expect(
-				callInput(pi, ctx, { text: `why won't ${p} load?`, images: [], source: "interactive" }),
+				callInput(pi, ctx, { text: "no image now", images: [], source: "interactive" }),
 			).resolves.toBeUndefined()
 			expect(mockAddImage).not.toHaveBeenCalled()
 
-			// One-shot: referencing the same path in a later draft attaches normally.
+			// A path typed in a later draft is an explicit new attachment request.
 			const second = (await callInput(pi, ctx, {
 				text: `show ${p}`,
 				images: [],
@@ -2086,7 +2323,7 @@ describe("clipboard-image extension", () => {
 			expect(second.images).toHaveLength(1)
 		})
 
-		it("a non-atomic detach (bulk delete) does not restore path text", () => {
+		it("bulk marker detaches share the no-insertion reconcile path", () => {
 			const pi = makeMockPi()
 			clipboardImageExtension(pi)
 			startSession(pi, makeMockCtx())
@@ -2095,6 +2332,9 @@ describe("clipboard-image extension", () => {
 			expect(drop(p)).toBe(true)
 			mockInsertTextAtPromptCursor.mockClear()
 
+			// This guards against an unconditional restore. The real-editor
+			// backspace test above is the regression test for the removed
+			// atomic-only path insertion.
 			markersEdited(new Set())
 			expect(mockInsertTextAtPromptCursor).not.toHaveBeenCalled()
 		})
@@ -2168,23 +2408,23 @@ describe("clipboard-image extension", () => {
 			expect(result.text).toBe("[Image #3] hi")
 		})
 
-		it("a cancelled vision gate keeps the detach suppression armed for the retry", async () => {
+		it("a cancelled vision gate retries only the surviving marker", async () => {
 			const harness = startGateSession() // text-only model
 			const p1 = join(tmpDir, "a.png")
 			const p2 = join(tmpDir, "b.png")
 			writeFileSync(p1, PNG_BYTES)
 			writeFileSync(p2, PNG_BYTES)
 			drop(p1) // [Image #1]
-			markersEdited(new Set(), "atomic-marker-delete") // detach → path restored + suppressed
+			markersEdited(new Set()) // detach without restoring its path
 			drop(p2) // [Image #2], still pending
 
-			const text = `why won't ${p1} load? [Image #2]`
+			const text = "[Image #2]"
 			const first = callInput(harness.pi, harness.ctx, { text, images: [], source: "interactive" })
 			harness.resolveDialog(0, { kind: "cancel" })
 			await expect(first).resolves.toEqual({ action: "handled" })
 
-			// Retry the same draft: the suppression survived the cancel, so p1
-			// is still filtered out and only the live marker attaches.
+			// The detached drop stays parked across cancellation; only the live
+			// marker's image attaches when the unchanged draft is retried.
 			const retry = callInput(harness.pi, harness.ctx, { text, images: [], source: "interactive" })
 			harness.resolveDialog(1, { kind: "switch", model: SWITCH_TARGET })
 			const result = (await retry) as { action: string; images: ImageContent[] }

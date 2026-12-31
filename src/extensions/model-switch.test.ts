@@ -241,6 +241,7 @@ describe("modelSwitchExtension", () => {
 				expect(textOf(result)).toContain("kimchi-dev/minimax-m2.7")
 				expect(h.setModel).not.toHaveBeenCalled()
 				expect(h.find).not.toHaveBeenCalled()
+				expect(result).toMatchObject({ isError: true })
 				expect(result.details).toBeNull()
 			})
 		}
@@ -275,6 +276,7 @@ describe("modelSwitchExtension", () => {
 			expect(textOf(result)).toContain("Available models:")
 			expect(textOf(result)).toContain("kimchi-dev/kimi-k2.6")
 			expect(h.setModel).not.toHaveBeenCalled()
+			expect(result).toMatchObject({ isError: true })
 			expect(result.details).toBeNull()
 		})
 
@@ -304,7 +306,7 @@ describe("modelSwitchExtension", () => {
 	})
 
 	describe("successful switch", () => {
-		it("calls pi.setModel with the resolved descriptor and reports success", async () => {
+		it("calls pi.setModel with the resolved descriptor without changing the default", async () => {
 			const h = createHarness()
 			const result = await h.exec("kimchi-dev/kimi-k2.6")
 
@@ -317,9 +319,10 @@ describe("modelSwitchExtension", () => {
 					input: ["text", "image"],
 					contextWindow: 200_000,
 				},
-				{ persist: true },
+				{ persist: false },
 			)
 			expect(textOf(result)).toBe("Switched to model kimchi-dev/kimi-k2.6 (Kimi K2.6)")
+			expect(result).not.toHaveProperty("isError")
 			expect(result.details).toBeNull()
 		})
 
@@ -335,7 +338,7 @@ describe("modelSwitchExtension", () => {
 					input: ["text", "image"],
 					contextWindow: 200_000,
 				},
-				{ persist: true },
+				{ persist: false },
 			)
 			expect(textOf(result)).toBe("Switched to model anthropic/claude-sonnet-4-20250514 (Claude Sonnet 4)")
 		})
@@ -352,7 +355,7 @@ describe("modelSwitchExtension", () => {
 					input: ["text", "image"],
 					contextWindow: 1_050_000,
 				},
-				{ persist: true },
+				{ persist: false },
 			)
 			expect(textOf(result)).toBe("Switched to model kimchi-dev/openai/gpt-5.6-sol (GPT 5.6 Sol)")
 		})
@@ -394,6 +397,7 @@ describe("modelSwitchExtension", () => {
 			expect(h.setModel).not.toHaveBeenCalled()
 			expect(textOf(result)).toContain("Current conversation contains images")
 			expect(textOf(result)).toContain('target model "kimchi-dev/minimax-m2.7" does not support vision input')
+			expect(result).toMatchObject({ isError: true })
 			expect(result.details).toBeNull()
 		})
 
@@ -840,7 +844,33 @@ describe("modelSwitchExtension", () => {
 			expect(h.setModel).toHaveBeenCalledTimes(1)
 			expect(textOf(result)).toContain("Failed to switch to kimchi-dev/kimi-k2.6")
 			expect(textOf(result)).toContain("no API key available")
+			expect(result).toMatchObject({ isError: true })
 			expect(result.details).toBeNull()
+		})
+	})
+
+	describe("session context guard", () => {
+		it("returns an error when the latest session context cannot be loaded", async () => {
+			const { tool } = createHarness()
+			const ctx = createContext({
+				modelRegistry: {
+					find: (_p: string, id: string) => MODELS.find((m) => m.id === id),
+					getAvailable: () => MODELS,
+				} as ModelRegistry,
+			})
+			Object.assign(ctx.sessionManager, {
+				getBranch: () => {
+					throw new Error("session unavailable")
+				},
+			})
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+			try {
+				const result = await tool.execute("id", { model: "kimchi-dev/kimi-k2.6" }, undefined, undefined, ctx)
+				expect(textOf(result)).toContain("Could not load the latest session context")
+				expect(result).toMatchObject({ isError: true })
+			} finally {
+				warn.mockRestore()
+			}
 		})
 	})
 
@@ -871,6 +901,7 @@ describe("modelSwitchExtension", () => {
 				expect(text).toContain("15000 tokens")
 				expect(text).toContain("Switch rejected")
 				expect(text).toContain("Use /compact")
+				expect(result).toMatchObject({ isError: true })
 			})
 
 			it("allows switch when local estimate is small even if getContextUsage returns null", async () => {
