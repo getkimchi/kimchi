@@ -907,11 +907,8 @@ describe("lazy activation — one-time activation steer (branch B)", () => {
 	})
 
 	it("the activation steer lands during the tool result and the diagnostics go out at turn_end", async () => {
-		// The materializing write also file-syncs and finds diagnostics. The
-		// activation steer is the only message sent during the tool result
-		// (maybeActivateForPath runs first in the handler); diagnostics are
-		// snapshotted and sent once at the turn boundary, so a burst of edits
-		// cannot queue steered turns.
+		// The activation steer is the only message sent during the tool result;
+		// diagnostics wait for the turn boundary.
 		const dir = makeTempDir("kimchi-lsp-steer-order-")
 		const project = path.join(dir, "proj")
 		binaries.available = ["pyright-langserver"]
