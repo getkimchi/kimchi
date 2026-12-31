@@ -215,7 +215,8 @@ describe("LogoHeader christmas rendering", () => {
 	})
 
 	it("renders snow into blank cells without breaking borders or widths", () => {
-		const header = new LogoHeader(createMockTheme())
+		// Pin the frame so snow placement does not depend on the wall clock.
+		const header = new LogoHeader(createMockTheme(), { now: () => 0 })
 		const lines = header.render(80)
 		expect(lines.length).toBeGreaterThan(3)
 
@@ -304,11 +305,14 @@ describe("christmas + promo interop", () => {
 	})
 
 	it("renders snow and the promo together without either corrupting the other", () => {
+		// Pin the frame: the snow overlay may replace interior spaces in the promo
+		// sentence, so an unpinned frame makes this test time-of-day dependent.
 		const header = new LogoHeader(createMockTheme(), {
 			getPromo: () => ({
 				label: "Remote workspaces:",
 				lines: ["Run Kimchi in an isolated and secure virtual machine."],
 			}),
+			now: () => 0,
 		})
 		const lines = header.render(120)
 
