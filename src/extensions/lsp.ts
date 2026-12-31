@@ -150,6 +150,16 @@ export default function (pi: ExtensionAPI) {
 	// controller is combined with ctx.signal so user/session aborts also unwind
 	// the wait, but we never abort ctx.signal ourselves.
 	let pendingRefresh: { abort: AbortController } | undefined
+	// Files edited since the last model call, keyed by URI. The `context` hook
+	// below turns them into one diagnostics message per request. They are not
+	// steered as they arrive: the agent drains steered messages one per model
+	// call, so a burst of edits (codemode runs its inner edits serially) queued
+	// a reminder per edit that landed as its own turn minutes later, quoting a
+	// document version that no longer existed.
+	const pendingDiagnostics = new Map<string, { client: LspClient; relativePath: string }>()
+	// Last report the model was shown per URI, so an unchanged report is not
+	// repeated and a clean file resets the memory.
+	const deliveredDiagnostics = new Map<string, string>()
 
 	// Servers that failed (e.g. typescript-language-server with no resolvable
 	// tsserver.js — common in fresh worktrees without node_modules) are
@@ -381,6 +391,8 @@ export default function (pi: ExtensionAPI) {
 		revokedStatusShown = false
 		failedClients = new Map()
 		reportedFailures = new Set()
+		pendingDiagnostics.clear()
+		deliveredDiagnostics.clear()
 		activeServers = detectServers(cwd, executionScope)
 		activationRoot = undefined
 
@@ -539,16 +551,14 @@ export default function (pi: ExtensionAPI) {
 				// steers stale diagnostics nor overwrites the blocked status.
 				if (client.revoked) throw new TypeScriptRevocationError()
 				if (gotDiagnostics) {
-					const entry = client.diagnostics.get(uri)
-					const diags = entry?.diagnostics ?? []
+					// Stash for the next model call instead of steering now: the
+					// `context` hook delivers the client's current diagnostics once.
+					const diags = client.diagnostics.get(uri)?.diagnostics ?? []
 					if (diags.length > 0) {
-						const lines = diags.map((d) => formatDiagnostic(d))
-						const relativePath = path.relative(cwd, resolved)
-						// Inject diagnostics as a hidden custom message so the model
-						// sees them as context (not as a visible user turn). Plain
-						// text — no terminal coloring, since this is model-facing.
-						const content = markHarnessSteer(`[LSP diagnostics for ${relativePath}]\n${lines.join("\n")}`)
-						pi.sendMessage({ customType: LSP_DIAGNOSTICS_CUSTOM_TYPE, content, display: false }, { deliverAs: "steer" })
+						pendingDiagnostics.set(uri, { client, relativePath: path.relative(cwd, resolved) })
+					} else {
+						pendingDiagnostics.delete(uri)
+						deliveredDiagnostics.delete(uri)
 					}
 				}
 
@@ -571,6 +581,36 @@ export default function (pi: ExtensionAPI) {
 				pendingRefresh = undefined
 			}
 		}
+	})
+
+	// ── Diagnostics delivery: one current report per file, at the next model call ──
+
+	pi.on("context", (event) => {
+		if (pendingDiagnostics.size === 0) return undefined
+		const blocks: string[] = []
+		for (const [uri, pending] of pendingDiagnostics) {
+			pendingDiagnostics.delete(uri)
+			const lines = (pending.client.diagnostics.get(uri)?.diagnostics ?? []).map((d) => formatDiagnostic(d))
+			if (lines.length === 0) {
+				deliveredDiagnostics.delete(uri)
+				continue
+			}
+			const payload = `[LSP diagnostics for ${pending.relativePath}]\n${lines.join("\n")}`
+			if (deliveredDiagnostics.get(uri) === payload) continue
+			deliveredDiagnostics.set(uri, payload)
+			blocks.push(payload)
+		}
+		if (blocks.length === 0) return undefined
+		// Hidden custom message so the model sees it as context, not a visible
+		// turn. Plain text — no terminal coloring, since this is model-facing.
+		const message = {
+			role: "custom",
+			customType: LSP_DIAGNOSTICS_CUSTOM_TYPE,
+			content: [{ type: "text", text: markHarnessSteer(blocks.join("\n\n")) }],
+			display: false,
+			timestamp: Date.now(),
+		} as unknown as (typeof event.messages)[number]
+		return { messages: [...event.messages, message] }
 	})
 
 	// ── Tool: lsp_diagnostics ─────────────────────────────────────────────────

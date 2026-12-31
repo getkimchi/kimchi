@@ -906,11 +906,11 @@ describe("lazy activation — one-time activation steer (branch B)", () => {
 		expect(activationSteers(ext)).toHaveLength(0)
 	})
 
-	it("the steer precedes the diagnostics of the same tool_result — both reach the model", async () => {
-		// The materializing write also file-syncs and may steer diagnostics;
-		// the activation steer is sent before that async sync work begins
-		// (maybeActivateForPath runs first in the handler), so ordering within
-		// the same turn is activation → diagnostics.
+	it("the activation steer lands now and the diagnostics of the same tool_result arrive at the next model call", async () => {
+		// The materializing write also file-syncs and finds diagnostics. The
+		// activation steer is the only message sent during the tool result
+		// (maybeActivateForPath runs first in the handler); diagnostics ride the
+		// `context` hook so a burst of edits cannot queue steered turns.
 		const dir = makeTempDir("kimchi-lsp-steer-order-")
 		const project = path.join(dir, "proj")
 		binaries.available = ["pyright-langserver"]
@@ -929,11 +929,13 @@ describe("lazy activation — one-time activation steer (branch B)", () => {
 
 		await fireToolResult(ext, writeToolResult(path.join(project, "main.py")), ctx)
 
-		const calls = ext.sendMessage.mock.calls
-		const activationIndex = calls.findIndex((call) => call[0].customType === "lsp_activation")
-		const diagIndex = calls.findIndex((call) => call[0].customType === "lsp_diagnostics")
-		expect(activationIndex).toBeGreaterThanOrEqual(0)
-		expect(diagIndex).toBeGreaterThanOrEqual(0)
-		expect(activationIndex).toBeLessThan(diagIndex)
+		const steered = ext.sendMessage.mock.calls.map((call) => call[0].customType)
+		expect(steered).toContain("lsp_activation")
+		expect(steered).not.toContain("lsp_diagnostics")
+
+		const contextHandler = ext.getHandler<unknown, { messages?: unknown[] }>("context")
+		const injected = await contextHandler({ type: "context", messages: [] }, ctx)
+		const message = injected?.messages?.[0] as { customType?: string } | undefined
+		expect(message?.customType).toBe("lsp_diagnostics")
 	})
 })
