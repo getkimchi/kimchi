@@ -21,8 +21,13 @@
 
 import { type BulkheadConfig, createEngine, DEFAULT_CONFIG, type GuardrailsEngine } from "@bulkhead-ai/core"
 import { stringDigest } from "./attestation.js"
-import { getManagedRedactionPolicy, getRedactionConfig, type RedactionRenderMode } from "./config.js"
-import { type RedactionPattern, resolveRedactionPolicy } from "./policy.js"
+import {
+	getManagedRedactionPolicy,
+	getMostPrivateRedaction,
+	getRedactionConfig,
+	type RedactionRenderMode,
+} from "./config.js"
+import { type RedactionPattern, type ResolvedRedaction, resolveRedactionPolicy } from "./policy.js"
 import { TOKENIZED_ENTITIES, type TokenVault, tokenFor, tokensToMarkers } from "./vault.js"
 
 /**
@@ -52,6 +57,7 @@ interface EngineSnapshot {
 }
 
 let current: EngineSnapshot | undefined
+let mostPrivate: EngineSnapshot | undefined
 let configError: Error | undefined
 
 /**
@@ -83,6 +89,32 @@ export function createRedactionEngine(excludedEntities: readonly string[]): Guar
 	// entity-tiers.ts.
 	fresh.setExcludeEntities([...excludedEntities])
 	return fresh
+}
+
+/** Build one atomic engine view; normal and report redaction share only this constructor. */
+function buildSnapshot(
+	resolved: ResolvedRedaction,
+	renderMode: RedactionRenderMode,
+	signature = [resolved.signature, renderMode].join("\u0002"),
+): EngineSnapshot {
+	return {
+		engine: createRedactionEngine(resolved.engineExclusions),
+		exclusions: new Set(resolved.engineExclusions),
+		renderMode,
+		disabled: resolved.disabledEntities,
+		patterns: [...CUSTOM_PATTERNS, ...resolved.customPatterns],
+		categories: resolved.categories,
+		signature,
+	}
+}
+
+/** The report-only view; it never reads, replaces, or degrades the normal snapshot. */
+function resolveMostPrivateSnapshot(): EngineSnapshot {
+	const resolved = getMostPrivateRedaction()
+	const signature = ["most-private", resolved.signature].join("\u0002")
+	if (mostPrivate?.signature === signature) return mostPrivate
+	mostPrivate = buildSnapshot(resolved, "markers", signature)
+	return mostPrivate
 }
 
 /**
@@ -118,16 +150,7 @@ function resolveSnapshot(): EngineSnapshot {
 	}
 	const signature = [config.resolved.signature, config.renderMode].join("\u0002")
 	if (current && signature === current.signature) return current
-	current = {
-		engine: createRedactionEngine(config.resolved.engineExclusions),
-		exclusions: new Set(config.resolved.engineExclusions),
-		renderMode: config.renderMode,
-		disabled: config.resolved.disabledEntities,
-		// Joined once here — the per-scan loop must not re-allocate on every string.
-		patterns: [...CUSTOM_PATTERNS, ...config.resolved.customPatterns],
-		categories: config.resolved.categories,
-		signature,
-	}
+	current = buildSnapshot(config.resolved, config.renderMode, signature)
 	return current
 }
 
@@ -143,6 +166,7 @@ export function getRedactionConfigError(): Error | undefined {
 /** Reset the cached engine — for test isolation. */
 export function resetRedactorEngine(): void {
 	current = undefined
+	mostPrivate = undefined
 	configError = undefined
 }
 
@@ -1441,6 +1465,21 @@ export async function redactObjectStringsStrict<T>(obj: T): Promise<T> {
 	if (settingsError) {
 		throw new Error(`redaction settings invalid: ${settingsError.message}`)
 	}
+	return redactObjectStringsWith(
+		obj,
+		async (text, labelHint) => tokensToMarkers(await redactTextWithSnapshot(text, snapshot, undefined, labelHint)),
+		snapshot,
+	)
+}
+
+/**
+ * Fail-closed report redaction under the union of every available detector.
+ * Unlike strict export redaction, local and managed OFF states are ignored.
+ * The report cache is independent from normal session redaction, and output is
+ * always irreversible markers.
+ */
+export async function redactObjectStringsMostPrivate<T>(obj: T): Promise<T> {
+	const snapshot = resolveMostPrivateSnapshot()
 	return redactObjectStringsWith(
 		obj,
 		async (text, labelHint) => tokensToMarkers(await redactTextWithSnapshot(text, snapshot, undefined, labelHint)),

@@ -155,6 +155,31 @@ describe("prepareNote", () => {
 		}
 	})
 
+	it("removes home, short user names, and host names after redaction", async () => {
+		const { message } = await prepareNote(
+			"joe joey /users/joe/acme \\/Users\\/joe %2fusers%2fjoe buildserver",
+			async (text) => text,
+			{ homeDir: "/Users/joe", userName: "joe", hostName: "buildserver" },
+		)
+		expect(message).not.toMatch(/\bjoe\b/i)
+		expect(message).toContain("joey")
+		expect(message).not.toContain("buildserver")
+		expect(message).toContain("<host>")
+	})
+
+	it("redacts a git author full name and words, case-insensitively and on whole words", async () => {
+		const { message } = await prepareNote(
+			"Commit Author; commit; AUTHOR; Committer; Authoritative; admin",
+			async (text) => text,
+			{ homeDir: "", userName: "", hostName: "", gitUserName: "Commit Author" },
+		)
+		expect(message).not.toMatch(/\b(?:Commit Author|commit|author)\b/i)
+		expect(message).toContain("Committer")
+		expect(message).toContain("Authoritative")
+		expect(message).toContain("admin")
+		expect(message).toContain("<user>")
+	})
+
 	it("rejects when the strict redactor fails", async () => {
 		await expect(
 			prepareNote("private note", async () => {
@@ -250,6 +275,9 @@ describe("user reports", () => {
 			"00:00:05 compaction (threshold), will retry",
 			"00:00:06 compaction failed",
 			"00:00:07 report model_request: bad_request",
+			"",
+			"Conversation: not included",
+			"Log: not included",
 		])
 	})
 
@@ -266,7 +294,12 @@ describe("user reports", () => {
 			...report(),
 			trail: [{ at: "2026-01-08T00:00:00.000Z", kind: "tool", values: { ok: false } }],
 		})
-		expect(formatUserReport(subject).at(-1)).toBe("00:00:00 tool failed")
+		expect(formatUserReport(subject).slice(-4)).toEqual([
+			"00:00:00 tool failed",
+			"",
+			"Conversation: not included",
+			"Log: not included",
+		])
 	})
 
 	it("formats every field for both the review screen and saved file", () => {
@@ -286,7 +319,109 @@ describe("user reports", () => {
 			"Kimchi version: 1.2.3",
 			"Context used: 42",
 			"Extended keyboard: false",
+			"",
+			"Conversation: not included",
+			"Log: not included",
 		])
+	})
+
+	it("formats and freezes an included conversation with singular, plural, and size details", () => {
+		const text = "{}\n"
+		const subject = buildUserReport({
+			source: "command",
+			message: "note",
+			diagnostics: [],
+			conversation: {
+				text,
+				bytes: 1024 * 1024,
+				entries: 1,
+				leftOut: 1,
+				tooOld: 2,
+				redactions: 1,
+				hasSystemPrompt: true,
+				subagentTranscripts: 4,
+			},
+		})
+		expect(Object.isFrozen(subject.conversation)).toBe(true)
+		expect(formatUserReport(subject).slice(-5)).toEqual([
+			"",
+			"Conversation: included, 1 entry, 1.0 MB, 1 value redacted",
+			"Also included: the system prompt, 4 subagent transcripts",
+			"Left out: 1 internal record, 2 oldest entries over the size limit",
+			"Log: not included",
+		])
+	})
+
+	it.each([
+		{ hasSystemPrompt: true, subagentTranscripts: 0, expected: "Also included: the system prompt" },
+		{ hasSystemPrompt: false, subagentTranscripts: 1, expected: "Also included: 1 subagent transcript" },
+		{
+			hasSystemPrompt: true,
+			subagentTranscripts: 3,
+			expected: "Also included: the system prompt, 3 subagent transcripts",
+		},
+	])("shows the additional included content as $expected", ({ hasSystemPrompt, subagentTranscripts, expected }) => {
+		const subject = buildUserReport({
+			...report(),
+			conversation: {
+				text: "{}\n",
+				bytes: 3,
+				entries: 0,
+				leftOut: 0,
+				tooOld: 0,
+				redactions: 0,
+				hasSystemPrompt,
+				subagentTranscripts,
+			},
+		})
+		expect(formatUserReport(subject)).toContain(expected)
+	})
+
+	it("omits the additional-content line when neither a system prompt nor a transcript is attached", () => {
+		const subject = buildUserReport({
+			...report(),
+			conversation: {
+				text: "{}\n",
+				bytes: 3,
+				entries: 0,
+				leftOut: 0,
+				tooOld: 0,
+				redactions: 0,
+				hasSystemPrompt: false,
+				subagentTranscripts: 0,
+			},
+		})
+		expect(formatUserReport(subject).some((line) => line.startsWith("Also included:"))).toBe(false)
+	})
+
+	it("formats and freezes an included log with singular, plural, and left-out details", () => {
+		const singular = buildUserReport({
+			source: "command",
+			message: "note",
+			diagnostics: [],
+			log: { text: "one\n", bytes: 4, lines: 1, leftOut: 0, redactions: 1 },
+		})
+		expect(Object.isFrozen(singular.log)).toBe(true)
+		expect(formatUserReport(singular).slice(-2)).toEqual([
+			"Conversation: not included",
+			"Log: included, 1 line, 0 KB, 1 value redacted",
+		])
+		const plural = buildUserReport({
+			source: "command",
+			message: "note",
+			diagnostics: [],
+			log: { text: "one\ntwo\n", bytes: 1024 * 1024, lines: 2, leftOut: 2, redactions: 2 },
+		})
+		expect(formatUserReport(plural).slice(-3)).toEqual([
+			"Conversation: not included",
+			"Log: included, 2 lines, 1.0 MB, 2 values redacted",
+			"Left out: 2 earlier lines over the size limit",
+		])
+		const oneLeftOut = buildUserReport({
+			...report(),
+			log: { text: "one\ntwo\n", bytes: 8, lines: 2, leftOut: 1, redactions: 0 },
+		})
+		expect(formatUserReport(oneLeftOut).at(-1)).toBe("Left out: 1 earlier line over the size limit")
 	})
 
 	it("saves the formatted report with private file and directory permissions", () => {

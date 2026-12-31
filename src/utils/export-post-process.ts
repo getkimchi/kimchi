@@ -124,6 +124,44 @@ function appendConfigChangeEntries(
 // ---------------------------------------------------------------------------
 
 /**
+ * Assemble the entries a JSONL export carries before its redaction step.
+ * The input is enriched in place and returned for callers that share this
+ * exact assembly but apply their own cleaning afterwards.
+ */
+export function assembleJsonlExportEntries(
+	entries: Array<Record<string, unknown>>,
+	options?: ExportPipelineOptions,
+): Array<Record<string, unknown>> {
+	// Trace-id injection operates on the parsed objects directly.
+	injectTraceIdsIntoEntries(entries as unknown as ExportEntry[])
+
+	// Enrichment is best-effort: a failure must not skip redaction of what we have.
+	try {
+		enrichSubAgentEntries(entries)
+	} catch (err) {
+		console.warn("[export] sub-agent enrichment failed — continuing without transcripts:", err)
+	}
+
+	// Assemble: header metadata + system prompt, buffered config-change entries.
+	const { metadata, configChanges } = resolvePipelineOptions(options)
+	const first = entries[0]
+	if (first !== undefined && first.type === "session") {
+		first.appVersion = getVersion()
+		const systemPrompt = options?.systemPrompt?.trim()
+		if (systemPrompt) {
+			first.systemPrompt = systemPrompt
+		}
+		// Spread the flat telemetry.* / config.* key-value pairs onto the
+		// header. Naturally idempotent: reassigning the same primitives.
+		if (metadata) {
+			Object.assign(first, metadata.os, metadata.config)
+		}
+	}
+	appendConfigChangeEntries(entries, configChanges)
+	return entries
+}
+
+/**
  * Post-process a raw JSONL export in place: parse lines once, inject trace
  * IDs, enrich sub-agent records (warn-only), assemble the header (appVersion,
  * system prompt, OS/config metadata) and buffered config-change entries, then
@@ -148,35 +186,10 @@ export async function postProcessJsonlExportOnce(filePath: string, options?: Exp
 		}
 	}
 
-	// Trace-id injection operates on the parsed objects directly.
-	injectTraceIdsIntoEntries(parsedEntries as unknown as ExportEntry[])
-
-	// Enrichment is best-effort: a failure must not skip redaction of what we have.
-	try {
-		enrichSubAgentEntries(parsedEntries)
-	} catch (err) {
-		console.warn("[export] sub-agent enrichment failed — continuing without transcripts:", err)
-	}
-
-	// Assemble: header metadata + system prompt, buffered config-change entries.
-	const { metadata, configChanges } = resolvePipelineOptions(options)
-	const first = parsedEntries[0]
-	if (first !== undefined && first.type === "session") {
-		first.appVersion = getVersion()
-		const systemPrompt = options?.systemPrompt?.trim()
-		if (systemPrompt) {
-			first.systemPrompt = systemPrompt
-		}
-		// Spread the flat telemetry.* / config.* key-value pairs onto the
-		// header. Naturally idempotent: reassigning the same primitives.
-		if (metadata) {
-			Object.assign(first, metadata.os, metadata.config)
-		}
-	}
-	appendConfigChangeEntries(parsedEntries, configChanges)
+	const assembledEntries = assembleJsonlExportEntries(parsedEntries, options)
 
 	// Redact the complete assembled graph — fail closed.
-	const redactedEntries = await redactObjectStringsStrict(parsedEntries)
+	const redactedEntries = await redactObjectStringsStrict(assembledEntries)
 
 	// Single write.
 	writeFileSync(filePath, `${redactedEntries.map((e) => JSON.stringify(e)).join("\n")}\n`, "utf-8")

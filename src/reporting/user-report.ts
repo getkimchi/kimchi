@@ -1,3 +1,4 @@
+import { type PersonalIdentity, replacePersonalData } from "./personal.js"
 import { cleanOrganizationId, cleanSessionId, cleanSystemFacts, type SystemFacts } from "./record.js"
 import { scrubSecrets } from "./scrub.js"
 import { cleanSessionFacts, cleanTrail, type SessionFacts, type TrailStep } from "./session-trail.js"
@@ -14,6 +15,26 @@ export interface DiagnosticLine {
 	value: DiagnosticValue
 }
 
+export interface ReportConversation {
+	readonly text: string
+	readonly bytes: number
+	readonly entries: number
+	readonly leftOut: number
+	readonly tooOld: number
+	readonly redactions: number
+	readonly hasSystemPrompt: boolean
+	readonly subagentTranscripts: number
+}
+
+export interface ReportLog {
+	readonly text: string
+	readonly bytes: number
+	readonly lines: number
+	/** Earlier lines of this run that were cut to stay under the size limit. */
+	readonly leftOut: number
+	readonly redactions: number
+}
+
 export interface UserReport {
 	readonly at: string
 	readonly sessionId?: string
@@ -22,13 +43,15 @@ export interface UserReport {
 	readonly trigger?: OfferKind
 	readonly message: string
 	readonly diagnostics: readonly DiagnosticLine[]
+	readonly conversation?: ReportConversation
+	readonly log?: ReportLog
 	readonly organizationId?: string
 	readonly system?: SystemFacts
 	readonly session?: SessionFacts
 	readonly trail?: readonly TrailStep[]
 }
 
-export type SendResult = "sent" | "failed" | "denied" | "policy_unknown" | "unavailable"
+export type SendResult = "sent" | "sent_conversation_unsure" | "failed" | "denied" | "policy_unknown" | "unavailable"
 
 export interface PreparedNote {
 	message: string
@@ -63,13 +86,17 @@ async function checkWithTimeout(check: Promise<string>): Promise<string> {
 	}
 }
 
-export async function prepareNote(text: string, redact?: (text: string) => Promise<string>): Promise<PreparedNote> {
+export async function prepareNote(
+	text: string,
+	redact?: (text: string) => Promise<string>,
+	personal: PersonalIdentity = { homeDir: "", userName: "", hostName: "", gitUserName: "" },
+): Promise<PreparedNote> {
 	const redactor =
 		redact ??
 		(async (value: string) => {
 			// Keep the reporting core independent of the Pi-facing redaction extension.
-			const { redactObjectStringsStrict } = await import("../extensions/pii-redaction/redactor.js")
-			return redactObjectStringsStrict(value)
+			const { redactObjectStringsMostPrivate } = await import("../extensions/pii-redaction/redactor.js")
+			return redactObjectStringsMostPrivate(value)
 		})
 	let truncated = false
 	const cap = (value: string): string => {
@@ -81,9 +108,10 @@ export async function prepareNote(text: string, redact?: (text: string) => Promi
 	// replacements that expose another secret or cross the length cap.
 	let note = scrubSecrets(cap(text.trim()))
 	note = await checkWithTimeout(Promise.resolve().then(() => redactor(note)))
+	note = replacePersonalData(note, personal)
 	for (let attempt = 0; attempt < 5; attempt++) {
 		const scrubbed = scrubSecrets(cap(note))
-		let next = cap(scrubbed)
+		let next = cap(replacePersonalData(scrubbed, personal))
 		if (scrubbed !== next && scrubbed.startsWith(next)) {
 			// A cap can split a redaction marker, which the next scrub completes
 			// and expands again. Leave the final partial word out instead.
@@ -104,6 +132,8 @@ export function buildUserReport(input: {
 	trigger?: OfferKind
 	message: string
 	diagnostics: readonly DiagnosticLine[]
+	conversation?: ReportConversation
+	log?: ReportLog
 	organizationId?: string
 	system?: SystemFacts
 	session?: SessionFacts
@@ -124,6 +154,8 @@ export function buildUserReport(input: {
 		...(input.trigger !== undefined ? { trigger: input.trigger } : {}),
 		message: input.message,
 		diagnostics: Object.freeze(diagnostics),
+		...(input.conversation !== undefined ? { conversation: Object.freeze({ ...input.conversation }) } : {}),
+		...(input.log !== undefined ? { log: Object.freeze({ ...input.log }) } : {}),
 		...(organizationId !== undefined ? { organizationId } : {}),
 		...(system !== undefined ? { system: Object.freeze(system) } : {}),
 		...(session !== undefined ? { session: Object.freeze(session) } : {}),
@@ -214,6 +246,49 @@ function formatTrailStep(step: TrailStep): string {
 	return `${time} ${text}`
 }
 
+function conversationSize(bytes: number): string {
+	return bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function logLines(report: UserReport): string[] {
+	const log = report.log
+	if (log === undefined) return ["Log: not included"]
+	const lines = [
+		`Log: included, ${log.lines} ${log.lines === 1 ? "line" : "lines"}, ${conversationSize(log.bytes)}, ${log.redactions} ${log.redactions === 1 ? "value" : "values"} redacted`,
+	]
+	if (log.leftOut > 0) {
+		lines.push(`Left out: ${log.leftOut} earlier ${log.leftOut === 1 ? "line" : "lines"} over the size limit`)
+	}
+	return lines
+}
+
+function conversationLines(report: UserReport): string[] {
+	const conversation = report.conversation
+	if (conversation === undefined) return ["Conversation: not included"]
+	const lines = [
+		`Conversation: included, ${conversation.entries} ${conversation.entries === 1 ? "entry" : "entries"}, ${conversationSize(conversation.bytes)}, ${conversation.redactions} ${conversation.redactions === 1 ? "value" : "values"} redacted`,
+	]
+	const leftOut = [
+		...(conversation.leftOut > 0
+			? [`${conversation.leftOut} internal ${conversation.leftOut === 1 ? "record" : "records"}`]
+			: []),
+		...(conversation.tooOld > 0
+			? [`${conversation.tooOld} oldest ${conversation.tooOld === 1 ? "entry" : "entries"} over the size limit`]
+			: []),
+	]
+	const alsoIncluded = [
+		...(conversation.hasSystemPrompt ? ["the system prompt"] : []),
+		...(conversation.subagentTranscripts > 0
+			? [
+					`${conversation.subagentTranscripts} subagent ${conversation.subagentTranscripts === 1 ? "transcript" : "transcripts"}`,
+				]
+			: []),
+	]
+	if (alsoIncluded.length > 0) lines.push(`Also included: ${alsoIncluded.join(", ")}`)
+	if (leftOut.length > 0) lines.push(`Left out: ${leftOut.join(", ")}`)
+	return lines
+}
+
 export function formatUserReport(report: UserReport): string[] {
 	const system = systemLines(report.system)
 	const session = sessionLines(report.session)
@@ -234,5 +309,8 @@ export function formatUserReport(report: UserReport): string[] {
 		...(system.length > 0 ? ["", "System:", ...system] : []),
 		...(session.length > 0 ? ["", "Session so far:", ...session] : []),
 		...(trail.length > 0 ? ["", "Recent steps (oldest first):", ...trail.map(formatTrailStep)] : []),
+		"",
+		...conversationLines(report),
+		...logLines(report),
 	]
 }
