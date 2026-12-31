@@ -732,7 +732,10 @@ function mergeCapabilities(
 	// modern client (Studio), which DOES handle background_run_start/background_run_end. Tests for
 	// the pre-#1616 completion-guard fallback must say so explicitly.
 	const meta = clientMeta ?? override?._meta
-	const kimchiDev = { backgroundRuns: true, ...((meta?.["kimchi.dev"] as Record<string, unknown> | undefined) ?? {}) }
+	const kimchiDev = {
+		backgroundRuns: true,
+		...((meta?.["kimchi.dev"] as Record<string, unknown> | undefined) ?? {}),
+	}
 	return {
 		...override,
 		fs: {

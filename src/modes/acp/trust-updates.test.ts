@@ -2,12 +2,12 @@
 // coarse blocked-category computation, push payload shape, and the
 // set_project_trust decision parsing contract.
 
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { RequestError } from "@agentclientprotocol/sdk/unstable"
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
 	getProjectScopeTrustDecision,
 	isProjectWorkspaceCodeAllowed,
@@ -19,12 +19,15 @@ import {
 import {
 	buildPathTrustInfo,
 	buildProjectTrustUpdate,
+	buildProjectTrustUpdateForNotification,
 	CATEGORY_PATHS,
 	computeBlockedTrustCategories,
 	isPathWithin,
+	notifyProjectTrustUpdate,
 	parentTrustPath,
 	parsePathTrustDecision,
 	parseProjectTrustDecision,
+	projectTrustResponse,
 	repinTrustAffectedSessions,
 	UNCLASSIFIED_TRUST_PATHS,
 } from "./trust-updates.js"
@@ -78,31 +81,136 @@ describe("computeBlockedTrustCategories", () => {
 
 describe("buildProjectTrustUpdate", () => {
 	let dir: string
+	let agentDir: string
+	let store: ProjectTrustStore
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "trust-updates-"))
+		agentDir = mkdtempSync(join(tmpdir(), "trust-updates-agent-"))
+		store = new ProjectTrustStore(agentDir)
 	})
 
 	afterEach(() => {
 		rmSync(dir, { recursive: true, force: true })
+		rmSync(agentDir, { recursive: true, force: true })
 		resetProjectScopeTrustForTests()
 	})
 
-	it("reports untrusted with blocked categories when no decision is recorded", () => {
+	it("reports no persisted or session decision when neither exists", () => {
 		mkdirSync(join(dir, ".kimchi", "skills"), { recursive: true })
-		expect(buildProjectTrustUpdate("s1", dir)).toEqual({
+		expect(buildProjectTrustUpdate("s1", { cwd: dir, hasSessionDecision: false }, store)).toEqual({
 			sessionId: "s1",
 			trusted: false,
+			hasPersistedDecision: false,
+			hasSessionDecision: false,
 			blocked: ["skills"],
 		})
 	})
 
-	it("reports trusted with no blocked categories once the gate opens", () => {
+	it("reports a persisted grant independently of the live session-decision state", () => {
 		mkdirSync(join(dir, ".kimchi", "skills"), { recursive: true })
+		store.set(dir, true)
 		setProjectScopeTrusted(dir, true)
-		expect(buildProjectTrustUpdate("s2", dir)).toEqual({
+		expect(buildProjectTrustUpdate("s2", { cwd: dir, hasSessionDecision: false }, store)).toEqual({
 			sessionId: "s2",
 			trusted: true,
+			hasPersistedDecision: true,
+			hasSessionDecision: false,
+			blocked: [],
+		})
+	})
+
+	it("reports a persisted denial without losing the live session-decision state", () => {
+		mkdirSync(join(dir, ".kimchi", "skills"), { recursive: true })
+		store.set(dir, false)
+		setProjectScopeTrusted(dir, false)
+		expect(buildProjectTrustUpdate("s3", { cwd: dir, hasSessionDecision: true }, store)).toEqual({
+			sessionId: "s3",
+			trusted: false,
+			hasPersistedDecision: true,
+			hasSessionDecision: true,
+			blocked: ["skills"],
+		})
+	})
+
+	it("inherits hasPersistedDecision from the nearest persisted ancestor entry", () => {
+		store.set(dir, false)
+		const nested = join(dir, "packages", "app")
+		mkdirSync(nested, { recursive: true })
+		setProjectScopeTrusted(nested, false)
+		expect(buildProjectTrustUpdate("s4", { cwd: nested, hasSessionDecision: false }, store)).toEqual({
+			sessionId: "s4",
+			trusted: false,
+			hasPersistedDecision: true,
+			hasSessionDecision: false,
+			blocked: [],
+		})
+	})
+
+	it.each([
+		{ decision: "trust_session", trusted: true },
+		{ decision: "deny", trusted: false },
+	])("$decision sets hasSessionDecision without fabricating hasPersistedDecision", ({ trusted }) => {
+		setProjectScopeTrusted(dir, trusted)
+		expect(buildProjectTrustUpdate("s5", { cwd: dir, hasSessionDecision: true }, store)).toEqual({
+			sessionId: "s5",
+			trusted,
+			hasPersistedDecision: false,
+			hasSessionDecision: true,
+			blocked: [],
+		})
+	})
+})
+
+describe("buildProjectTrustUpdateForNotification", () => {
+	it("skips a malformed store with an actionable diagnostic that omits file contents", () => {
+		const agentDir = mkdtempSync(join(tmpdir(), "trust-updates-malformed-"))
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		try {
+			writeFileSync(join(agentDir, "trust.json"), '{"secret-store-content":')
+			const update = buildProjectTrustUpdateForNotification(
+				"s1",
+				{ cwd: agentDir, hasSessionDecision: false },
+				new ProjectTrustStore(agentDir),
+				agentDir,
+			)
+
+			expect(update).toBeUndefined()
+			const diagnostic = error.mock.calls.flat().join("\n")
+			expect(diagnostic).toContain(join(agentDir, "trust.json"))
+			expect(diagnostic).toContain("Repair or remove")
+			expect(diagnostic).not.toContain("secret-store-content")
+		} finally {
+			error.mockRestore()
+			rmSync(agentDir, { recursive: true, force: true })
+		}
+	})
+})
+
+describe("project trust payload", () => {
+	const update = {
+		sessionId: "s1",
+		trusted: true,
+		hasPersistedDecision: true,
+		hasSessionDecision: true,
+		blocked: [],
+	} as const
+
+	it("shares the full state between responses and notifications", () => {
+		expect(projectTrustResponse(update)).toEqual({
+			trusted: true,
+			hasPersistedDecision: true,
+			hasSessionDecision: true,
+			blocked: [],
+		})
+
+		const notify = vi.fn(async () => {})
+		notifyProjectTrustUpdate({ notify } as never, update)
+		expect(notify).toHaveBeenCalledWith("_kimchi.dev/project_trust_update", {
+			sessionId: "s1",
+			trusted: true,
+			hasPersistedDecision: true,
+			hasSessionDecision: true,
 			blocked: [],
 		})
 	})
@@ -131,6 +239,22 @@ describe("parentTrustPath", () => {
 
 	it("returns undefined at the filesystem root", () => {
 		expect(parentTrustPath("/")).toBeUndefined()
+	})
+
+	it("returns the parent of the canonical cwd for a symlink", () => {
+		const root = mkdtempSync(join(tmpdir(), "trust-parent-symlink-"))
+		try {
+			const realParent = join(root, "real")
+			mkdirSync(realParent)
+			mkdirSync(join(realParent, "project"))
+			mkdirSync(join(root, "links"))
+			const link = join(root, "links", "alias")
+			symlinkSync(join(realParent, "project"), link, "dir")
+
+			expect(parentTrustPath(link)).toBe(realpathSync(realParent))
+		} finally {
+			rmSync(root, { recursive: true, force: true })
+		}
 	})
 })
 
@@ -179,7 +303,7 @@ describe("buildPathTrustInfo", () => {
 			mkdirSync(join(dir, ".kimchi", "skills"), { recursive: true })
 			const store = new ProjectTrustStore(agentDir)
 			expect(buildPathTrustInfo(store, dir)).toEqual({
-				decided: false,
+				hasPersistedDecision: false,
 				trusted: false,
 				blocked: ["skills"],
 				decisionSource: null,
@@ -195,7 +319,7 @@ describe("buildPathTrustInfo", () => {
 			const store = new ProjectTrustStore(agentDir)
 			store.set(dir, true)
 			expect(buildPathTrustInfo(store, dir)).toEqual({
-				decided: true,
+				hasPersistedDecision: true,
 				trusted: true,
 				blocked: [],
 				decisionSource: realpathSync(dir),
@@ -213,7 +337,7 @@ describe("buildPathTrustInfo", () => {
 			const nested = join(dir, "a", "b")
 			mkdirSync(nested, { recursive: true })
 			expect(buildPathTrustInfo(store, nested)).toEqual({
-				decided: true,
+				hasPersistedDecision: true,
 				trusted: false,
 				blocked: [],
 				decisionSource: realpathSync(dir),

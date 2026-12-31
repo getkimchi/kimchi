@@ -15,6 +15,18 @@ next rebaser must avoid. Keep patch headers to the three durable fields.
 
 ---
 
+## pi-tui 1.6.0 (mid-version, refactor) — retain only shared-line Kitty support
+
+The crop-safe iTerm2 fullscreen lifecycle and non-capturing overlay input behavior moved out of the patch into `src/extensions/user-image-preview-harness.ts`. The clipboard-image extension installs that harness before interactive-mode initialization, whether or not side chat is enabled. It checks every required `TuiAltScreen` member and falls back to upstream when the per-instance state is absent. Kitty is selected before upstream invalidates mounted tool components, preserving their first frame and converted data; upstream's stop path restores the saved capabilities. Numeric 3.7.7+ versions, including beta suffixes, opt in only for `TERM_PROGRAM=iterm.app`; older, unknown, or leaked-version contexts keep images disabled. Regular mode, ACP, capturing overlays, and overlay release/motion dispatch retain upstream behavior. Explicit Kitty and none overrides remain effective; an explicit native-image override also selects Kitty on supported iTerm2 while fullscreen. Keyboard scrolling clears image hover through the same adapter. The adapter restores the real overlay stack after each synchronous input gate, leaving scrollbar targeting, screen selection, and drag auto-scroll available beside non-capturing previews.
+
+The `compositeTuiLine` preservation hunk deliberately stays in pi-tui. Complete Kitty transmissions—including continuation chunks—use one zero-column OSC placeholder during text slicing and are restored in one pass. Native iTerm2 base rows pass through unchanged. Wrapping only `compositeLineAt` would cover overlay rendering but miss direct calls from layout, `HStack`, and the jump-to-latest label. Behavior coverage composites a chat image and side panel through a real `HStack`; existing jump-label cases remain in `src/extensions/user-image-preview-row.test.ts`.
+
+The remaining image helpers now share one complete-transmission walker for per-image rows, columns, and metadata. One cropping function handles top and current-source bottom crops with optional horizontal clipping, and the unused first-image placement wrapper and per-line replacement property are gone. The compositor checks each remaining transmission instead of the union of all remaining images: covering only the middle of three images now preserves both neighbours and every overlay cell. Overlay clipping reuses the walker's geometry rather than parsing rows and columns again.
+
+`dist/terminal-image.d.ts` declares the same transmission, placement, and five-argument crop exports as the implementation. Regression coverage retains the lifecycle, mounted-tool restart, input, crop, cache, direct-layout, and jump-label behavior suites, plus the middle-image case. Remove the remaining image hunks when upstream handles every logical image on a shared line and preserves complete transmissions in direct layout and overlay composition. Remove the adapters when upstream provides equivalent extension seams or native lifecycle/input behavior.
+
+---
+
 ## pi-coding-agent 1.6.0 — non-interactive package update check
 
 The startup package-update check runs `git ls-remote origin` for every unpinned

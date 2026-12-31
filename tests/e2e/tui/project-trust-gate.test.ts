@@ -204,7 +204,7 @@ test("a trusted project's config applies on the next launch (persisted decision)
 				exitMarker: "KIMCHI_TRUST_TEST_EXIT_1",
 			},
 			async (fixture, trace) => {
-				// In the session that answered the prompt, the pre-main model refresh
+				// In the session where the trust decision was made, the pre-main model refresh
 				// ran before the trust decision (legit endpoint), but the config-driven
 				// flows that re-read config at request time (credits/budget refresh,
 				// session-title generation) adopt the project endpoint and key as soon

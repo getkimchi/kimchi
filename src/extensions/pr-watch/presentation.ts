@@ -6,6 +6,7 @@ const CHECK_LABELS: Record<PRCheck["state"], string> = {
 	pending: "running",
 	passed: "passed",
 	skipped: "skipped",
+	cancelled: "cancelled",
 }
 
 /** Splits on whitespace runs, as `trim()` defines whitespace, dropping empty words. */

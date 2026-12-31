@@ -7,7 +7,7 @@
  * `/christmas [on|off|auto]` — toggle the season (persisted to settings.json;
  *   bare invocation opens a picker in the TUI).
  *
- * Everything here is gated on `isChristmasActive()` (Dec 1–26 by default,
+ * Everything here is gated on `isChristmasActive()` (Dec 1–31 by default,
  * forced via settings `christmas: on/off` or the `KIMCHI_XMAS` env var) and
  * is TUI-only: toasts are additionally gated on `ctx.mode === "tui"`, so ACP
  * clients that opted into nothing see no change on the wire
@@ -62,7 +62,7 @@ export function chimneyMessageForCommand(command: string): string | undefined {
 const MODE_EFFECT: Record<ChristmasMode, string> = {
 	on: "on — every day is Christmas",
 	off: "off — packed away until you switch it back",
-	auto: "auto — on during December 1–26",
+	auto: "auto — on during December 1–31",
 }
 
 export default function christmasExtension(pi: ExtensionAPI): void {

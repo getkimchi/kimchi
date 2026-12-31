@@ -7,7 +7,10 @@
 // This module gives clients two things:
 //
 // 1. `project_trust_update` extNotifications (push after session creation and
-//    after any decision change): `{ sessionId, trusted, blocked }` where
+//    after any decision change): `{ sessionId, trusted, hasPersistedDecision,
+//    hasSessionDecision, blocked }` where `hasPersistedDecision` comes from the
+//    persisted store's nearest-wins resolution (any governing grant/denial,
+//    direct or inherited), `hasSessionDecision` is live session state, and
 //    `blocked` is a coarse category list, never per-file paths of the
 //    untrusted repo (info-leak footgun).
 // 2. The `_kimchi.dev/set_project_trust` ext method payload contract:
@@ -16,7 +19,7 @@
 // Only the pure payload logic lives here; the KimchiAcpAgent server owns the
 // session lookup, persistence, and the palette/prompt refresh sweep.
 
-import { existsSync } from "node:fs"
+import { existsSync, realpathSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { type AgentContext, RequestError } from "@agentclientprotocol/sdk/unstable"
 import type { ProjectTrustStore } from "@earendil-works/pi-coding-agent"
@@ -40,6 +43,14 @@ export type ProjectTrustDecision = "trust" | "trust_session" | "trust_parent" | 
 export interface ProjectTrustUpdate {
 	readonly sessionId: string
 	readonly trusted: boolean
+	/**
+	 * Whether `ProjectTrustStore` has any governing entry for this cwd — a grant
+	 * or denial, direct or inherited. This does NOT mean the current `trusted`
+	 * value is the one persisted.
+	 */
+	readonly hasPersistedDecision: boolean
+	/** Whether this live session has accepted a `set_project_trust` decision. */
+	readonly hasSessionDecision: boolean
 	readonly blocked: readonly BlockedTrustCategory[]
 }
 
@@ -111,13 +122,52 @@ export function computeBlockedTrustCategories(
 	return blocked
 }
 
-/** The push payload for a session cwd under the *current* gate state. */
-export function buildProjectTrustUpdate(sessionId: string, cwd: string): ProjectTrustUpdate {
-	const trusted = isProjectScopeAllowed(cwd)
+/** The push payload for a session cwd under the *current* gate and live-record state. */
+export function buildProjectTrustUpdate(
+	sessionId: string,
+	session: { readonly cwd: string; readonly hasSessionDecision: boolean },
+	store: Pick<ProjectTrustStore, "getEntry">,
+): ProjectTrustUpdate {
+	const trusted = isProjectScopeAllowed(session.cwd)
 	return {
 		sessionId,
 		trusted,
-		blocked: trusted ? [] : computeBlockedTrustCategories(cwd),
+		hasPersistedDecision: store.getEntry(session.cwd) !== null,
+		hasSessionDecision: session.hasSessionDecision,
+		blocked: trusted ? [] : computeBlockedTrustCategories(session.cwd),
+	}
+}
+
+/**
+ * Read the optional notification payload without letting an unreadable or
+ * malformed store escape into a fire-and-forget callback. The trust gates
+ * remain fail-closed; only the cosmetic update is skipped. Never log the
+ * underlying error message: JSON parse errors can contain raw file bytes.
+ */
+export function buildProjectTrustUpdateForNotification(
+	sessionId: string,
+	session: { readonly cwd: string; readonly hasSessionDecision: boolean },
+	store: Pick<ProjectTrustStore, "getEntry">,
+	agentDir: string,
+): ProjectTrustUpdate | undefined {
+	try {
+		return buildProjectTrustUpdate(sessionId, session, store)
+	} catch (error) {
+		const errorType = error instanceof Error ? error.name : typeof error
+		console.error(
+			`[acp-project-trust] could not read ${join(agentDir, "trust.json")} for session ${JSON.stringify(sessionId)}; skipping project trust notification (${errorType}). Repair or remove the file and retry.`,
+		)
+		return undefined
+	}
+}
+
+/** The session-independent trust fields shared by the push and RPC response. */
+export function projectTrustResponse(update: ProjectTrustUpdate): Record<string, unknown> {
+	return {
+		trusted: update.trusted,
+		hasPersistedDecision: update.hasPersistedDecision,
+		hasSessionDecision: update.hasSessionDecision,
+		blocked: [...update.blocked],
 	}
 }
 
@@ -130,8 +180,7 @@ export function buildProjectTrustUpdate(sessionId: string, cwd: string): Project
 export function notifyProjectTrustUpdate(conn: AgentContext, update: ProjectTrustUpdate): void {
 	emitExtNotification(conn, AVAILABLE_EXT_NOTIFICATIONS.project_trust_update, {
 		sessionId: update.sessionId,
-		trusted: update.trusted,
-		blocked: [...update.blocked],
+		...projectTrustResponse(update),
 	})
 }
 
@@ -172,8 +221,12 @@ export function parsePathTrustDecision(raw: unknown): "trust" | "deny" {
 
 /** Resolved trust state of a path — the response of get/set_path_trust. */
 export interface PathTrustInfo {
-	/** Whether any store entry (this path or an ancestor) decides the state. */
-	readonly decided: boolean
+	/**
+	 * Whether `ProjectTrustStore` has any governing entry for this path — a
+	 * grant or denial, direct or inherited. This does NOT mean the current
+	 * `trusted` value is the one persisted.
+	 */
+	readonly hasPersistedDecision: boolean
 	/** The resolved decision; undecided paths are fail-closed (false). */
 	readonly trusted: boolean
 	/** Coarse categories gated while untrusted (empty when trusted). */
@@ -192,7 +245,7 @@ export function buildPathTrustInfo(store: ProjectTrustStore, path: string): Path
 	const entry = store.getEntry(path)
 	const trusted = entry?.decision === true
 	return {
-		decided: entry !== null,
+		hasPersistedDecision: entry !== null,
 		trusted,
 		blocked: trusted ? [] : computeBlockedTrustCategories(path),
 		decisionSource: entry?.path ?? null,
@@ -228,13 +281,24 @@ export function pathTrustResponse(info: PathTrustInfo): Record<string, unknown> 
  * root, where no parent exists.
  */
 export function parentTrustPath(cwd: string): string | undefined {
-	const parent = dirname(resolve(cwd))
-	return parent === resolve(cwd) ? undefined : parent
+	const canonicalCwd = canonicalTrustPath(cwd)
+	const parent = dirname(canonicalCwd)
+	return parent === canonicalCwd ? undefined : parent
+}
+
+/** Match ProjectTrustStore's realpath-with-fallback path normalization. */
+function canonicalTrustPath(path: string): string {
+	const resolved = resolve(path)
+	try {
+		return realpathSync(resolved)
+	} catch {
+		return resolved
+	}
 }
 
 /** True when `child` is `ancestor` itself or lives somewhere beneath it. */
 export function isPathWithin(child: string, ancestor: string): boolean {
-	const rel = relative(resolve(ancestor), resolve(child))
+	const rel = relative(canonicalTrustPath(ancestor), canonicalTrustPath(child))
 	if (rel === "") return true
 	// Windows cross-drive relatives come back absolute (e.g. `D:\x`) — a
 	// different drive is by definition outside the ancestor.

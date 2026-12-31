@@ -206,6 +206,13 @@ export function getClientOptedIntoModelThinking(capabilities: ClientCapabilities
 }
 
 /**
+ * Agent capability for the full project-trust surface: the
+ * `_kimchi.dev/*project_trust*` methods and their complete payload schema.
+ * Clients that recognize it use the full schema.
+ */
+export const PROJECT_TRUST_CAPABILITY = "projectTrust"
+
+/**
  * Client opt-in for messages between Kimchi sessions on one machine (docs/session-messages.md): the session
  * opens an inbox, gets list_agents and message_agent, and reads @tags in prompts. A received message starts a run
  * no prompt owns, so it also needs backgroundRuns. No RFD covers messages between unrelated live sessions;

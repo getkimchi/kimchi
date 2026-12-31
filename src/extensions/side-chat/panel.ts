@@ -13,6 +13,8 @@ import {
 	type AgentSessionEvent,
 	AssistantMessageComponent,
 	CustomEditor,
+	keyText,
+	type PromptOptions,
 	type Theme,
 	ToolExecutionComponent,
 	UserMessageComponent,
@@ -20,10 +22,12 @@ import {
 import {
 	type Component,
 	Container,
+	isKeyRelease,
 	ScrollView,
 	Spacer,
 	sliceByColumn,
 	Text,
+	TruncatedText,
 	truncateToWidth,
 	VStack,
 	visibleWidth,
@@ -40,7 +44,12 @@ import { sideChatFocusHint } from "./shortcuts.js"
 
 export type SidePanelMode = "chat" | "wrapping" | "review"
 
+export type StreamingBehavior = NonNullable<PromptOptions["streamingBehavior"]>
+
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+// Mirror PAGE_SCROLL_OVERLAP in pi-tui/dist/tui-alt-screen.js so both panes move by the same amount.
+// The co-located upstream-canary test fails when this value drifts on a pi-tui upgrade.
+const PAGE_SCROLL_OVERLAP = 4
 
 /** One themed line recomputed on every render. */
 class DynamicLine implements Component {
@@ -56,7 +65,8 @@ export interface SidePanelOptions {
 	theme: Theme
 	cwd: string
 	title: string
-	onSubmit(text: string): void
+	onSubmit(text: string, streamingBehavior: StreamingBehavior): void
+	onDequeue(): void
 	onEscape(): void
 	onShortcut(data: string): boolean
 	onHeaderAction(action: HeaderAction): void
@@ -68,6 +78,7 @@ export class SideChatPanel {
 	readonly root: VStack
 	readonly editor: CustomEditor
 	private readonly transcript = new Container()
+	private readonly pendingMessages = new Container()
 	private readonly scroll: ScrollView
 	private readonly history: HistoryList
 	private historyOpen = false
@@ -105,10 +116,17 @@ export class SideChatPanel {
 			label: "side chat",
 			focusedColor: () => (this.mode === "review" ? "success" : undefined),
 		})
-		this.editor.onSubmit = (text) => options.onSubmit(text)
+		this.editor.onSubmit = (text) => options.onSubmit(text, "steer")
 		this.editor.onEscape = () => options.onEscape()
 		this.editor.onExtensionShortcut = (data) => options.onShortcut(data)
 		this.editor.onAction("app.clear", () => this.editor.setText(""))
+		this.editor.onAction("app.message.followUp", () => {
+			const text = this.editor.getExpandedText().trim()
+			if (!text) return
+			this.editor.setText("")
+			options.onSubmit(text, "followUp")
+		})
+		this.editor.onAction("app.message.dequeue", () => options.onDequeue())
 		this.history = new HistoryList({
 			theme,
 			onPick: (id) => options.onPickHistory(id),
@@ -127,6 +145,7 @@ export class SideChatPanel {
 			{ component: header, basis: "auto", grow: 0, shrink: 0 },
 			{ component: this.scroll, basis: 0, grow: 1, shrink: 1, minSize: 1, visible: () => !this.historyOpen },
 			{ component: this.history, basis: 0, grow: 1, shrink: 1, minSize: 1, visible: () => this.historyOpen },
+			{ component: this.pendingMessages, basis: "auto", grow: 0, shrink: 0 },
 			{ component: new DynamicLine(() => this.renderStatus()), basis: "auto", grow: 0, shrink: 0 },
 			{ component: this.editor, basis: "auto", grow: 0, shrink: 1, minSize: 3 },
 			{ component: new DynamicLine(() => this.renderHints()), basis: "auto", grow: 0, shrink: 0 },
@@ -153,6 +172,26 @@ export class SideChatPanel {
 		if (!this.historyOpen) return
 		this.historyOpen = false
 		this.focus()
+	}
+
+	updatePendingMessages(session: Pick<AgentSession, "getSteeringMessages" | "getFollowUpMessages">): void {
+		this.pendingMessages.clear()
+		const steering = session.getSteeringMessages()
+		const followUp = session.getFollowUpMessages()
+		if (steering.length > 0 || followUp.length > 0) {
+			this.pendingMessages.addChild(new Spacer(1))
+			for (const message of steering) {
+				this.pendingMessages.addChild(new TruncatedText(this.theme.fg("dim", `Steering: ${message}`), 1, 0))
+			}
+			for (const message of followUp) {
+				this.pendingMessages.addChild(new TruncatedText(this.theme.fg("dim", `Follow-up: ${message}`), 1, 0))
+			}
+			// Pi does not export keyDisplayText, so capitalise keyText the way main does.
+			const dequeueKey = keyText("app.message.dequeue").replace(/(^|[+/])[a-z]/g, (part) => part.toUpperCase())
+			const hint = `↳ ${dequeueKey} to edit all queued messages`
+			this.pendingMessages.addChild(new TruncatedText(this.theme.fg("dim", hint), 1, 0))
+		}
+		this.host.requestRender()
 	}
 
 	get currentMode(): SidePanelMode {
@@ -313,6 +352,22 @@ export class SideChatPanel {
 		this.host.requestRender()
 	}
 
+	/** Scroll this pane for Page Up/Down only while it owns keyboard focus. */
+	handleKeyboard(data: string): boolean {
+		const pageUp = this.host.keybindings.matches(data, "tui.altScreen.pageUp")
+		const pageDown = this.host.keybindings.matches(data, "tui.altScreen.pageDown")
+		if ((!pageUp && !pageDown) || !this.isFocused || (this.editor.focused && this.editor.isShowingAutocomplete()))
+			return false
+		if (!isKeyRelease(data)) {
+			const direction = pageUp ? -1 : 1
+			const page = direction * Math.max(1, this.scroll.viewportHeight - PAGE_SCROLL_OVERLAP)
+			if (this.historyOpen) this.history.scrollBy(page)
+			else this.scroll.scrollBy(page)
+			this.host.requestRender()
+		}
+		return true
+	}
+
 	/** Scroll the transcript when the wheel is over this pane; never chain into the main transcript. */
 	scrollAt(frame: Frame | undefined, x: number, y: number, delta: number): boolean {
 		const rect = rectOf(frame, this.root)
@@ -362,7 +417,8 @@ export class SideChatPanel {
 	private renderStatus(): string {
 		if (this.busy) {
 			const what = this.mode === "wrapping" ? "Drafting steering prompt…" : "Working…"
-			return ` ${this.theme.fg("accent", SPINNER[this.spinnerFrame] ?? "")} ${this.theme.fg("muted", what)}`
+			const notice = this.notice ? ` ${this.theme.fg("dim", this.notice)}` : ""
+			return ` ${this.theme.fg("accent", SPINNER[this.spinnerFrame] ?? "")} ${this.theme.fg("muted", what)}${notice}`
 		}
 		if (this.mode === "review") {
 			return ` ${this.theme.fg("success", "⤴ Steering prompt for main session")} ${this.theme.fg("dim", "— edit below")}`

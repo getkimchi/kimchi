@@ -47,6 +47,11 @@ export const ENV_VARS: EnvVarDef[] = [
 			"Override telemetry (1/true to enable, 0/false to disable). On by default; an organization policy can enforce the effective state",
 	},
 	{
+		name: "KIMCHI_ERROR_REPORTING",
+		description:
+			"Set to 0/false to disable automatic error reports only. They also follow the telemetry setting; an organization policy can enforce the effective state",
+	},
+	{
 		name: "KIMCHI_PERF_TELEMETRY",
 		description: "Set to 0/false to disable runtime performance telemetry only",
 	},
@@ -61,7 +66,7 @@ export const ENV_VARS: EnvVarDef[] = [
 	{
 		name: "KIMCHI_XMAS",
 		description:
-			"Override Christmas mode: on | off | auto (auto activates December 1-26; also settable via settings.json `christmas`)",
+			"Override Christmas mode: on | off | auto (auto activates December 1-31; also settable via settings.json `christmas`)",
 	},
 	{
 		name: "KIMCHI_CODING_AGENT_DIR",
@@ -292,6 +297,7 @@ export const IGNORED_ENV_VARS: string[] = [
 	"KIMCHI_E2E_STATIC_TODO_SPINNER",
 	"KIMCHI_E2E_RECONCILIATION_INTERVAL_MS",
 	"KIMCHI_E2E_FIRST_TICK_DELAY_MS",
+	"KIMCHI_E2E_REPORT_SINK",
 	"KIMCHI_E2E_RECONCILE_INLINE",
 	// Read by the kimchi-bridge library through the HostPorts e2eSeam port
 	// (see BRIDGE_E2E_SEAMS in src/extensions/work-attribution/host-ports.ts).
@@ -326,6 +332,8 @@ export const IGNORED_ENV_VARS: string[] = [
  * only non-test code does.
  */
 export const TEST_SUITE_ENV_VARS: string[] = [
+	// stubbed to verify that the build-time DSN cannot be overridden at run time
+	"KIMCHI_SENTRY_DSN",
 	"KIMCHI_SHOW_OAUTH_PAGE",
 	"PI_MCP_CONFIG_MODE",
 	// stubbed only by the login test suite; nothing in non-test src reads it
@@ -338,6 +346,7 @@ export const TEST_SUITE_ENV_VARS: string[] = [
 	"KIMCHI_E2E_TEST_SEAM",
 	// consumed by dependencies, referenced only from our tests
 	"PI_CODEMODE_MAX_WORKERS",
+	"PI_IMAGE_PROTOCOL",
 	"PI_MCP_ADAPTER_TEST_AUTH_STORE",
 	"PI_OFFLINE",
 	// oauth-rotation e2e unit-suite debug toggles (tests keep the events log /

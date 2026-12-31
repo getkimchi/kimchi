@@ -25,6 +25,7 @@ Gated scenarios, one per shipped regression class plus the two nightly ledger la
 |---|---|---|---|
 | `cold` | 35,040 populated-ledger records awaiting first translation | maximum keystroke echo latency | isolated first-pass event-loop freezes on cold data |
 | `session` | clean HOME, 2-turn TUI session with tools | work units, MB written, peak MB | per-turn blowups, write churn (v1.22) |
+| `skills` | clean HOME with 160 real user skills, one fake-LLM prompt, then quit | session and first-prompt work units | superlinear first-prompt skill-registry construction; submit echo is advisory |
 | `resume` | 31 MB session, 12+ compactions, `--continue` | load (spawn to READY) and post-READY work units, peak MB | pre-compaction render cost (v1.11) |
 | `idle` | aged synthetic install (ledger + stuck reporting queue), 90 s idle | steady-state work units, MB read, peak helper concurrency, keystroke p95 | background work scaling with data (v1.10) |
 | `ledger` | 1M work records in ~1,000 journals, 600k retained outbox events across three accounts, live appends to the largest journal, 180 s | additive-index census, MB written, peak MB, keystroke p95 | missing additive indexes, write amplification, journal-prefix event-loop holds at production scale |
@@ -143,7 +144,7 @@ Source and harness SHAs record calibration provenance; ordinary comparisons
 do not require the measured commit to equal that historical calibration commit.
 
 Pull request and local gate runs cover the `standard` scenario group
-(`cold`, `session`, `resume`, `idle`). Nightly perf-gate runs and calibration
+(`cold`, `session`, `skills`, `resume`, `idle`). Nightly perf-gate runs and calibration
 dispatches run `all`, adding the heavy `ledger` lane and the fixed-work
 `ledger_work` lane, so their budgets gate `master` nightly. `--scenarios`
 accepts `standard`, `all`, or any comma-separated scenario list. The ledger
@@ -180,7 +181,7 @@ guards are always preserved.
 ```sh
 pnpm run build:binary
 pnpm run perf:gate          # standard group, compare medians to budgets
-pnpm run perf:gate --scenarios all  # all six scenarios, including both ledger lanes
+pnpm run perf:gate --scenarios all  # every scenario, including both ledger lanes
 pnpm run perf:budgets       # recalibrate measured scenarios from two green reps
 pnpm run perf:budgets --scenarios all  # recalibrate every scenario
 pnpm run perf:selfcheck     # harness self-test: fixtures, validators, scenarios
@@ -239,7 +240,7 @@ backend is for local runs only.
 
 Budgets only go down, and a weekly workflow proposes the change.
 
-The perf gate runs every night on master at 02:43 UTC with all six
+The perf gate runs every night on master at 02:43 UTC with all
 scenarios. Each run uploads a `perf-gate-runs` artifact with one JSONL per
 scenario, and the ratchet compares every gated scenario.
 
@@ -376,6 +377,22 @@ translation pass, rather than a large set of already-settled rows. Its
 selfcheck asserts both counts before launch. Idle homes retain the default
 zero markers.
 
+The skills fixture reuses the ordinary clean HOME and adds exactly 160 user
+skill directories under `.config/kimchi/user-skills`, also named explicitly
+in `skillPaths`. This deliberately uses the discovered tier, not the managed
+harness/bundled roots excluded from the first-prompt command-derived registry
+seed whose construction this lane measures. Every directory contains a real
+`SKILL.md` whose `name` matches its directory and whose YAML frontmatter has
+a nonempty `description`. The selfcheck asserts the exact names and contents,
+the 160-skill count, discovery configuration, and byte-identical regeneration,
+then smoke-runs the session lifecycle with one prompt and no tools or
+thinking turns. The fake LLM retains the measured prompt's request body; the
+rep fails unless that request advertises all 160 unique fixture skill names,
+and selfcheck covers 160, 159, and a missing request body. Submit echo remains
+advisory. Two work metrics are gated: `skills.instr` covers the whole session,
+and `skills.prompt_instr` covers only the prompt, because startup dominates
+the session total and would dilute a registry regression.
+
 `SCHEMA_VERSION` in `fixtures.py` must track the store's: a mismatch makes
 kimchi refuse to open the ledger, which fails the gate loudly — update the
 transcription in the same PR that bumps the schema.
@@ -392,6 +409,7 @@ post-regression one (or, for the idle detector, a code-level fault):
 | session writes | v1.21.6 | v1.22.5 | FAIL: disk_w 1.08x over budget (1.53x over median) |
 | idle | master | master + reconcile tick 30s→10s | FAIL: instr 1.82x, reads 1.20x over budget |
 | ledger_work | master | master + incremental-read index hint forced off (the `2eeebf69c` class) | FAIL: per-batch instr 2.76x over the healthy median (2.2x over budget) |
+| skills | linear skill registry | quadratic skill registry | FAIL: prompt_instr 1.67x over budget (2.09x over median); instr 1.03x over budget |
 
 The resume figures are historical: they were measured before the READY
 boundary and have not been re-run against it.

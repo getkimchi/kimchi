@@ -45,9 +45,9 @@ def _base_record(scenario: str, ok: bool, counter: str, arch: str, cpu: str) -> 
     produces nonzero output without needing a real binary run.
     """
     host = {"arch": arch, "cpu_model": cpu}
-    if scenario == "session":
+    if scenario in ("session", "skills"):
         return {
-            "scenario": "session",
+            "scenario": scenario,
             "ok": ok,
             "counter": counter,
             "host": host,
@@ -61,6 +61,7 @@ def _base_record(scenario: str, ok: bool, counter: str, arch: str, cpu: str) -> 
                 "peak_mem": 100_000_000,
             },
             "think_instr": 6_000_000_000,
+            "prompt": {"instr": 1_000_000, "cycles": 0, "cpu_ms": 0},
         }
     if scenario == "resume":
         return {
@@ -250,6 +251,7 @@ class StepTableChecks(unittest.TestCase):
         """Test that RATCHET_STEP has the exact required values."""
         self.assertEqual(gate.RATCHET_STEP, {
             "session": {"instr": 0.03, "disk_w_mb": 0.02, "peak_mem_mb": 0.05},
+            "skills": {"instr": 0.03, "prompt_instr": 0.03},
             "resume": {"load_instr": 0.05, "turn_instr": 0.03, "peak_mem_mb": 0.05},
             "idle": {"instr": 0.05, "read_mb": 0.05, "stuck_instr": 0.03, "stuck_read_mb": 0.02},
             "ledger_work": {"instr": 0.05, "read_mb": 0.05},
@@ -813,6 +815,10 @@ class DecideChecks(unittest.TestCase):
             "peak_mem_mb": {"limit": 200.0},
             "think_instr": {"limit": 40e9},
             "submit_echo_max_ms": {"limit": 1000.0},
+        },
+        "skills": {
+            "instr": {"limit": 2_000_000},
+            "prompt_instr": {"limit": 2_000_000},
         },
         "resume": {
             "load_instr": {"limit": 2_000_000},
@@ -1716,7 +1722,7 @@ class WorkflowChecks(unittest.TestCase):
         with open(_PERF_GATE_PATH, encoding="utf-8") as f:
             text = f.read()
         expected = ("timeout-minutes: ${{ (github.event_name == 'schedule' || "
-                    "github.event.inputs.calibrate == 'true') && 120 || 15 }}")
+                    "github.event.inputs.calibrate == 'true') && 120 || 20 }}")
         self.assertIn(expected, text)
 
     def test_step_helper_on_fixture(self):
@@ -1885,9 +1891,19 @@ class ReconcileModeChecks(unittest.TestCase):
                 f.write(json.dumps(self._ledger(reconcile_mode_requested="worker",
                                                reconcile_mode="inline",
                                                reconcile_mode_observation="current-process-status")) + "\n")
+            # Hermetic budgets: the committed file legitimately lags the harness
+            # between a generation bump and its recalibration, and this test
+            # gates on the mode check, not on generation staleness.
+            budgets = os.path.join(tmp, "budgets.json")
+            with open(_COMMITTED_BUDGETS, encoding="utf-8") as f:
+                committed = json.load(f)
+            committed["_meta"]["ledger_generation"] = fixtures.LEDGER_GENERATION
+            committed["_meta"]["ledger_work_generation"] = fixtures.LEDGER_WORK_GENERATION
+            with open(budgets, "w") as f:
+                json.dump(committed, f)
             proc = subprocess.run(
                 [sys.executable, os.path.join(os.path.dirname(__file__), "gate.py"),
-                 "--dry-run", "--scenarios", "ledger", "--runs", runs],
+                 "--dry-run", "--scenarios", "ledger", "--runs", runs, "--budgets", budgets],
                 capture_output=True, text=True, check=False)
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("reconcile-mode", proc.stdout)

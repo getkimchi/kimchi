@@ -1,5 +1,5 @@
 import type * as ProviderAPI from "@getkimchi/kimchi-bridge/reconcile"
-import { credential, LookupError, pages, requestJSON } from "@getkimchi/kimchi-bridge/reconcile"
+import { command, credential, LookupError, pages, requestJSON } from "@getkimchi/kimchi-bridge/reconcile"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
 	discoverMyOpenPRs,
@@ -8,10 +8,14 @@ import {
 	parsePRUrl,
 	readPRSnapshot,
 	readPRSource,
+	replyOnReviewThread,
+	resolveReviewThread,
+	reviewThreadId,
 } from "./providers.js"
 
 vi.mock("@getkimchi/kimchi-bridge/reconcile", async (original) => ({
 	...(await original<typeof ProviderAPI>()),
+	command: vi.fn(),
 	credential: vi.fn(),
 	pages: vi.fn(),
 	requestJSON: vi.fn(),
@@ -92,6 +96,17 @@ describe("GitHub snapshots", () => {
 		const stale = githubChecks([{ id: 5, status: "completed", conclusion: "stale" }], [])
 		expect(stale.map((check) => check.state)).toEqual(["skipped"])
 		expect(() => githubChecks([{ id: 1, status: "unknown" }], [])).toThrow('unknown CI state: "unknown"')
+	})
+
+	it("treats cancelled runs as terminal, never as skipped or green", () => {
+		const checks = githubChecks(
+			[
+				{ id: 1, name: "tests", status: "completed", conclusion: "cancelled" },
+				{ id: 2, name: "build", status: "canceling", conclusion: null },
+			],
+			[],
+		)
+		expect(checks.map((check) => check.state)).toEqual(["cancelled", "pending"])
 	})
 
 	it("drops resolved and outdated threads and trusts members and verified apps only", () => {
@@ -289,6 +304,115 @@ describe("GitLab snapshots", () => {
 			checks: [{ name: "Tests", state: "failed" }, { name: "Pipeline" }],
 			feedback: [{ author: "member", trusted: false }],
 		})
+	})
+})
+
+describe("review thread writes", () => {
+	const here = "/work/repo"
+	const remote = parsePRUrl(url).repository
+	const glab = parsePRUrl("https://gitlab.fixture.test/group/subgroup/repo/-/merge_requests/7").repository
+
+	it("replies through the provider CLIs with the right host and project", async () => {
+		vi.mocked(command).mockResolvedValue("{}")
+		expect(await replyOnReviewThread(remote, 7, "review:thread-1:comment-1:1", "Fixed in abc.", here, signal)).toBe(
+			true,
+		)
+		expect(vi.mocked(command)).toHaveBeenLastCalledWith(
+			"gh",
+			[
+				"api",
+				"graphql",
+				"-f",
+				"query=mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{id}}}",
+				"-f",
+				"id=thread-1",
+				"-f",
+				"body=Fixed in abc.",
+			],
+			here,
+			signal,
+			expect.any(Number),
+			{ GH_HOST: "github.com", GH_TOKEN: "fixture-token" },
+		)
+		expect(await replyOnReviewThread(glab, 7, "review:d1:n1:now", "Fixed in abc.", here, signal)).toBe(true)
+		expect(vi.mocked(command)).toHaveBeenLastCalledWith(
+			"glab",
+			[
+				"api",
+				"projects/group%2Fsubgroup%2Frepo/merge_requests/7/discussions/d1/notes",
+				"-X",
+				"POST",
+				"-f",
+				"body=Fixed in abc.",
+				"-R",
+				"group/subgroup/repo",
+			],
+			here,
+			signal,
+			expect.any(Number),
+			{ GITLAB_HOST: "gitlab.fixture.test", GITLAB_TOKEN: "fixture-token" },
+		)
+	})
+
+	it("resolves threads through the provider CLIs", async () => {
+		vi.mocked(command).mockResolvedValue("{}")
+		expect(await resolveReviewThread(remote, 7, "review:thread-1:comment-1:1", here, signal)).toBe(true)
+		expect(vi.mocked(command)).toHaveBeenLastCalledWith(
+			"gh",
+			[
+				"api",
+				"graphql",
+				"-f",
+				"query=mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}",
+				"-f",
+				"id=thread-1",
+			],
+			here,
+			signal,
+			expect.any(Number),
+			{ GH_HOST: "github.com", GH_TOKEN: "fixture-token" },
+		)
+		expect(await resolveReviewThread(glab, 7, "review:d1:n1:now", here, signal)).toBe(true)
+		expect(vi.mocked(command)).toHaveBeenLastCalledWith(
+			"glab",
+			[
+				"api",
+				"projects/group%2Fsubgroup%2Frepo/merge_requests/7/discussions/d1?resolved=true",
+				"-X",
+				"PUT",
+				"-R",
+				"group/subgroup/repo",
+			],
+			here,
+			signal,
+			expect.any(Number),
+			{ GITLAB_HOST: "gitlab.fixture.test", GITLAB_TOKEN: "fixture-token" },
+		)
+	})
+
+	it("writes without a token override when no credential is held", async () => {
+		vi.mocked(credential).mockResolvedValue(undefined)
+		vi.mocked(command).mockResolvedValue("{}")
+		expect(await replyOnReviewThread(remote, 7, "review:thread-1:comment-1:1", "Fixed in abc.", here, signal)).toBe(
+			true,
+		)
+		expect(vi.mocked(command)).toHaveBeenLastCalledWith("gh", expect.any(Array), here, signal, expect.any(Number), {
+			GH_HOST: "github.com",
+		})
+	})
+
+	it("refuses feedback ids that do not name a thread and reports CLI failures as false", async () => {
+		vi.mocked(command).mockResolvedValue("{}")
+		expect(reviewThreadId("review:thread-1:comment-1:1")).toBe("thread-1")
+		expect(reviewThreadId("review::comment-1:1")).toBeUndefined()
+		for (const malformed of ["review:1", "check:1", "review:thread-1:comment-1"])
+			expect(await replyOnReviewThread(remote, 7, malformed, "x", here, signal)).toBe(false)
+		expect(await resolveReviewThread(remote, 7, "check:1", here, signal)).toBe(false)
+		expect(command).not.toHaveBeenCalled()
+		// The bridge command runner swallows CLI errors into undefined; that is a failed write.
+		vi.mocked(command).mockResolvedValue(undefined)
+		expect(await replyOnReviewThread(remote, 7, "review:thread-1:comment-1:1", "x", here, signal)).toBe(false)
+		expect(await resolveReviewThread(glab, 7, "review:d1:n1:now", here, signal)).toBe(false)
 	})
 })
 

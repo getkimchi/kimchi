@@ -65,6 +65,10 @@ export function getOrgReportingRevision(): number {
 	return reportingRevision
 }
 
+export function getOrgReportingIdentity(): string | undefined {
+	return reportingIdentity
+}
+
 export function onOrgPolicyChange(listener: () => void): () => void {
 	policyListeners.add(listener)
 	return () => {

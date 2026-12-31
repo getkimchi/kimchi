@@ -13,7 +13,7 @@ vi.mock("../utils.js", () => ({
 	getGitBranch: () => getGitBranchMock(),
 }))
 
-const { LogoHeader, overlaySnow, snowCells } = await import("./logo.js")
+const { LOGO_SNOW_INTERVAL_MS, LogoHeader, overlaySnow, snowCells } = await import("./logo.js")
 const { buildCompactLogoLines, buildLogoLines } = await import("./logo-art.js")
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape stripping in test assertions
@@ -240,17 +240,29 @@ describe("LogoHeader christmas rendering", () => {
 	})
 
 	it("is deterministic for a fixed frame", () => {
-		const a = new LogoHeader(createMockTheme()).render(60)
-		const b = new LogoHeader(createMockTheme()).render(60)
+		// Both headers share one frozen clock.
+		const clock = { now: () => 12_000 }
+		const a = new LogoHeader(createMockTheme(), clock).render(60)
+		const b = new LogoHeader(createMockTheme(), clock).render(60)
 		expect(a).toEqual(b)
 	})
 
-	it("advances the animation on tick()", () => {
-		const header = new LogoHeader(createMockTheme())
+	it("rebuilds the frame on invalidate() as the clock moves, never on render alone", () => {
+		let now = 0
+		const header = new LogoHeader(createMockTheme(), { now: () => now })
 		const before = header.render(80)
-		for (let i = 0; i < 12; i++) header.tick()
+		expect(header.renderedHeight()).toBe(before.length)
+		// Same instant: the frame has not moved.
+		header.invalidate()
+		expect(header.render(80)).toEqual(before)
+		// Clock moved: the controller's invalidate() paints the new frame.
+		now += 12 * LOGO_SNOW_INTERVAL_MS
+		header.invalidate()
 		const after = header.render(80)
 		expect(after).not.toEqual(before)
+		// A plain render never advances the frame.
+		now += 12 * LOGO_SNOW_INTERVAL_MS
+		expect(header.render(80)).toEqual(after)
 	})
 
 	it("renders without christmas effects when the gate is off", () => {
@@ -265,16 +277,20 @@ describe("LogoHeader christmas rendering", () => {
 		// An emoji folder makes the info line's code-point count differ from
 		// its visible width — the overlay walker must leave that line untouched.
 		getFolderMock.mockReturnValue("/pr🎁ject")
-		const header = new LogoHeader(createMockTheme())
-		const lines = header.render(80)
-		for (let i = 0; i < 10; i++) header.tick()
-		const emojiLines = lines.filter((line) => stripAnsi(line).includes("🎁"))
-		expect(emojiLines.length).toBeGreaterThan(0)
-		for (const line of emojiLines) {
-			expect([...stripAnsi(line)].some((ch) => UNIQUE_SNOW_GLYPHS.has(ch))).toBe(false)
+		let now = 0
+		const header = new LogoHeader(createMockTheme(), { now: () => now })
+		for (const frame of [0, 7, 23]) {
+			now = frame * LOGO_SNOW_INTERVAL_MS
+			header.invalidate()
+			const lines = header.render(80)
+			const emojiLines = lines.filter((line) => stripAnsi(line).includes("🎁"))
+			expect(emojiLines.length).toBeGreaterThan(0)
+			for (const line of emojiLines) {
+				expect([...stripAnsi(line)].some((ch) => UNIQUE_SNOW_GLYPHS.has(ch))).toBe(false)
+			}
+			// Sanity: the folder with the emoji still renders.
+			expect(lines.some((line) => stripAnsi(line).includes("/pr🎁ject"))).toBe(true)
 		}
-		// Sanity: the folder with the emoji still renders.
-		expect(lines.some((line) => stripAnsi(line).includes("/pr🎁ject"))).toBe(true)
 	})
 })
 
@@ -294,7 +310,6 @@ describe("christmas + promo interop", () => {
 				lines: ["Run Kimchi in an isolated and secure virtual machine."],
 			}),
 		})
-		for (let i = 0; i < 10; i++) header.tick()
 		const lines = header.render(120)
 
 		// The santa hat renders in the left cell...

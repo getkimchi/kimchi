@@ -17,6 +17,7 @@ import { SAFETY_LIMIT_REASON, USER_STOP_REASON } from "../../bash-background/pro
 import { throwIfTerminal } from "../../bash-background/terminal-status.js"
 import {
 	CLASSIFIER_INVALID_OUTPUT_BLOCK_REASON,
+	CLASSIFIER_NO_MODEL_BLOCK_REASON,
 	CLASSIFIER_NOT_CONFIGURED_BLOCK_REASON,
 	CLASSIFIER_SUBAGENT_GUIDANCE,
 	CLASSIFIER_UNAVAILABLE_BLOCK_REASON,
@@ -264,6 +265,33 @@ describe("classifyToolError — tool scoping (negative cases)", () => {
 	})
 })
 
+describe("classifyToolError — set_model refusals", () => {
+	const setModelFixtures = typedFixtures.filter((f) => f.tool === "set_model")
+
+	it("keeps API-key and session-load failures on the raw fallback", () => {
+		const messages = [
+			"Failed to switch to private/model — no API key available for this model's provider.",
+			"Could not load the latest session context. Retry the model switch after the current session update finishes.",
+		]
+		for (const message of messages) {
+			expect(classifyToolError("set_model", message)).toEqual({ kind: "failure", message })
+		}
+	})
+
+	it("does not apply set_model rules to another tool", () => {
+		expect(setModelFixtures).toHaveLength(4)
+		for (const f of setModelFixtures) {
+			expect(classifyToolError("bash", f.message)).toEqual({ kind: "failure", message: f.message.slice(0, 300) })
+		}
+	})
+
+	it("emits no attributes for recognized set_model refusals", () => {
+		for (const f of setModelFixtures) {
+			expect(classifyToolError("set_model", f.message).attrs).toBeUndefined()
+		}
+	})
+})
+
 describe("classifyToolError — fallback", () => {
 	it("keeps today's behavior for unknown messages (first 300 chars)", () => {
 		const long = "y".repeat(500)
@@ -438,6 +466,18 @@ describe("classifyToolError — classifier outage fixed reasons", () => {
 		)
 		expect(invalid.kind).toBe("blocked")
 		expect(invalid.attrs?.failure_code).toBe("invalid_output")
+	})
+
+	it.each([
+		"",
+		CLASSIFIER_SUBAGENT_GUIDANCE,
+	])("keeps a missing-model block in the blocked bucket (guidance: %j)", (guidance) => {
+		const c = classifyToolError(
+			"bash",
+			CLASSIFIER_NO_MODEL_BLOCK_REASON + guidance + classifierBlockReasonCodeTail("no_candidates"),
+		)
+		expect(c.kind).toBe("blocked")
+		expect(c.attrs?.failure_code).toBe("no_candidates")
 	})
 
 	it("does not absorb unknown text appended to a known base", () => {

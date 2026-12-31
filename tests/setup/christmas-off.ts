@@ -1,7 +1,7 @@
 /**
  * Vitest global setup — keep unit tests hermetic against the Christmas season.
  *
- * Christmas mode auto-activates December 1–26, so tests that render seasonal
+ * Christmas mode auto-activates December 1–31, so tests that render seasonal
  * surfaces (logo, status line, spinner) would silently change behavior depending
  * on the real calendar date — a suite green in November and red in December.
  * Pin the season off unconditionally: tests that exercise Christmas mode set

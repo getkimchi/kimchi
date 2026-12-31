@@ -1,13 +1,22 @@
 // ACP extension method handler for the `_kimchi.dev/set_project_trust`
-// trust-survey answer (LLM-3628). Extracted verbatim from server.ts — the
+// trust-survey decision (LLM-3628). Extracted verbatim from server.ts — the
 // server wires in its session map and the shared
 // refreshTrustAffectedSessions tail via a host object.
 
 import { RequestError } from "@agentclientprotocol/sdk/unstable"
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent"
-import { setProjectScopeTrusted, setProjectWorkspaceCodeAllowed } from "../../../project-scope-trust.js"
+import {
+	isProjectScopeAllowed,
+	setProjectScopeTrusted,
+	setProjectWorkspaceCodeAllowed,
+} from "../../../project-scope-trust.js"
 import type { SessionRecord } from "../session-record.js"
-import { buildProjectTrustUpdate, parentTrustPath, parseProjectTrustDecision } from "../trust-updates.js"
+import {
+	computeBlockedTrustCategories,
+	parentTrustPath,
+	parseProjectTrustDecision,
+	projectTrustResponse,
+} from "../trust-updates.js"
 
 /**
  * Server-side dependencies `handleSetProjectTrust` needs. The server supplies
@@ -31,11 +40,12 @@ export interface ProjectTrustHost {
 		root: string,
 		grant: boolean,
 		inMemoryOverride?: { cwd: string; trusted: boolean },
+		sessionDecisionRecord?: SessionRecord,
 	) => Promise<void>
 }
 
 /**
- * `_kimchi.dev/set_project_trust` — record the client's trust-survey answer
+ * `_kimchi.dev/set_project_trust` — record the client's trust-survey decision
  * for the session's project (LLM-3628).
  *
  * - "trust" / "deny_persist" persist via pi's ProjectTrustStore (canonical
@@ -78,6 +88,10 @@ export async function handleSetProjectTrust(
 	const decision = parseProjectTrustDecision(params.decision)
 	const trusted = decision === "trust" || decision === "trust_session" || decision === "trust_parent"
 	const cwd = record.cwd
+	const store = new ProjectTrustStore(host.agentDir)
+	// Validate the store before changing any live state. Persisted writes know
+	// their result on success; session-only decisions reuse this snapshot.
+	const persistedEntry = store.getEntry(cwd)
 
 	// The directory whose stored decision governs the requesting session —
 	// the cwd for every decision except trust_parent, which grants the
@@ -133,13 +147,29 @@ export async function handleSetProjectTrust(
 	// of a store lookup. Sessions AT affectedRoot are included: without
 	// them a session pinned untrusted at the parent would keep shadowing a
 	// trust_parent grant.
-	await host.refreshAffectedSessions(
-		new ProjectTrustStore(host.agentDir),
+	const refresh = host.refreshAffectedSessions(
+		store,
 		affectedRoot,
 		trusted,
 		decision === "trust_session" || decision === "deny" ? { cwd, trusted } : undefined,
+		record,
 	)
 
-	const update = buildProjectTrustUpdate(sessionId, cwd)
-	return { trusted: update.trusted, blocked: [...update.blocked] }
+	// refreshAffectedSessions repins synchronously before its first teardown
+	// await. Snapshot the requester's actual post-repin state now, rather than
+	// deriving trusted/blocked from the requested decision or letting a later
+	// concurrent write change the response. Session-only persisted state keeps
+	// the pre-write snapshot; persisted writes use the canonical nearest entry.
+	const responseTrusted = isProjectScopeAllowed(cwd)
+	const response = {
+		sessionId,
+		trusted: responseTrusted,
+		hasPersistedDecision:
+			decision === "trust_session" || decision === "deny" ? persistedEntry !== null : store.getEntry(cwd) !== null,
+		hasSessionDecision: true,
+		blocked: responseTrusted ? [] : computeBlockedTrustCategories(cwd),
+	}
+
+	await refresh
+	return projectTrustResponse(response)
 }

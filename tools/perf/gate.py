@@ -147,6 +147,7 @@ NIGHTLY_REPS = 2
 # from measured run-to-run ranges.
 RATCHET_STEP = {
     "session": {"instr": 0.03, "disk_w_mb": 0.02, "peak_mem_mb": 0.05},
+    "skills": {"instr": 0.03, "prompt_instr": 0.03},
     # load is a small number with the widest spread (6.95-7.17G across runs and
     # both SoCs); turn is the large, stable side (71.7-72.1G).
     "resume": {"load_instr": 0.05, "turn_instr": 0.03, "peak_mem_mb": 0.05},
@@ -209,6 +210,15 @@ EXTRACTORS = {
         # so the SKIP can never mask a measurement failure.
         "submit_echo_max_ms": (lambda r: r.get("submit_echo_max_ms"), "ms",
                                  "Enter to message-entry (blocking pre-request work)", (ABS, 250.0)),
+    },
+    "skills": {
+        "instr": (lambda r: _wu((r.get("total") or {}).get("instr"), (r.get("total") or {}).get("cycles"),
+                                (r.get("total") or {}).get("cpu_ms")), "work units",
+                  "whole one-prompt session work with 160 user skills, startup included", (RATIO, WORK)),
+        "prompt_instr": (lambda r: _wu((r.get("prompt") or {}).get("instr"), (r.get("prompt") or {}).get("cycles"),
+                                       (r.get("prompt") or {}).get("cpu_ms")), "work units",
+                         "first-prompt work with 160 user skills; catches superlinear skill-registry construction",
+                         (RATIO, WORK)),
     },
     "resume": {
         # load ends at READY, so it covers the work of opening the session and
@@ -302,7 +312,7 @@ EXTRACTORS = {
 
 # Named scenario groups keep workflows, calibration and the ratchet on one list.
 SCENARIO_GROUPS = {
-    "standard": ("cold", "session", "resume", "idle"),
+    "standard": ("cold", "session", "skills", "resume", "idle"),
     "all": tuple(EXTRACTORS),
 }
 DEFAULT_SCENARIOS = "standard"
@@ -400,7 +410,31 @@ def measurement_identity_mismatch(records):
     return None
 
 
-def run_selfcheck():
+def committed_generation_problems(committed, allow_stale_generations=False):
+    """Whether the committed budgets' ledger generations block this run.
+
+    A stale value is expected between a generation bump and its CI-measured
+    recalibration: gate mode refuses to run against it and calibration
+    re-baselines one. Ordinary selfchecks stay fatal, so a bump cannot merge
+    without its recalibrated budgets; only the calibrate dispatch passes
+    --allow-stale-generations. A missing key is structural, always fatal."""
+    problems, stale = [], []
+    meta = committed.get("_meta", {})
+    for scenario, (expected_const, meta_key) in LEDGER_GENERATIONS.items():
+        if meta_key not in meta:
+            problems.append(f"committed budgets: missing {meta_key}")
+        elif meta[meta_key] != expected_const:
+            stale.append(f"{meta_key} = {meta[meta_key]!r}")
+    if stale:
+        note = "; ".join(stale)
+        if allow_stale_generations:
+            print(f"[selfcheck] calibrating against stale committed budgets ({note}); re-baselining them")
+        else:
+            problems.append(f"committed budgets: stale {note}; recalibrate via the perf-gate calibrate dispatch")
+    return problems
+
+
+def run_selfcheck(allow_stale_generations=False):
     """Contract test for the classifier: synthetic records + budgets through
     compare(), asserting every fail-closed branch fires. The gate has no
     other unit tests (no Python test infra in the repo); this is its suite."""
@@ -409,6 +443,10 @@ def run_selfcheck():
                     "total": {"instr": 100, "cycles": 0, "cpu_ms": 0, "disk_w": 2e6, "disk_r": 1e6,
                               "logical_w": 0, "peak_mem": 100e6},
                     "think_instr": 6e9, "submit_timing": False},
+        "skills": {"scenario": "skills", "ok": True, "counter": "cgroup-instructions",
+                   "total": {"instr": 100, "cycles": 0, "cpu_ms": 0},
+                   "prompt": {"instr": 100, "cycles": 0, "cpu_ms": 0},
+                   "submit_timing": True, "submit_echo_max_ms": 42.0},
         "resume": {"scenario": "resume", "ok": True, "counter": "cgroup-instructions",
                    "load": {"instr": 100, "cycles": 0, "cpu_ms": 0, "disk_r": 5e6},
                    "turn": {"instr": 100, "cycles": 0, "cpu_ms": 0}, "peak_mem": 100e6},
@@ -470,9 +508,7 @@ def run_selfcheck():
 
     problems = []
     committed = json.load(open(os.path.join(HERE, "budgets.json")))
-    committed_generation = generation_mismatch([rec_tpl["ledger"]], committed)
-    if committed_generation is not None:
-        problems.append(f"committed budgets: {committed_generation}")
+    problems.extend(committed_generation_problems(committed, allow_stale_generations))
     for scenario, metrics in EXTRACTORS.items():
         if set(metrics) != set(committed.get(scenario, {})):
             missing = sorted(set(metrics) - set(committed.get(scenario, {})))
@@ -559,6 +595,18 @@ def run_selfcheck():
     _, fails = classify("session", rec_tpl["session"], budgets_for({("session", "instr"): 50}))
     if not any(f[1] == "instr" for f in fails):
         problems.append("session: a 2x instr breach did not fail")
+    # The many-skills lane gates work but keeps wall-clock submit timing advisory.
+    skills_metrics, skills_advisory = collect([rec_tpl["skills"]])
+    if skills_metrics != {"instr": [100], "prompt_instr": [100]}:
+        problems.append(f"skills: session and prompt work were not the only gated metrics: {skills_metrics}")
+    if skills_advisory.get("submit_echo_max_ms") != [42.0]:
+        problems.append(f"skills: submit echo was not advisory: {skills_advisory}")
+    skills_budget = budgets_for({("skills", "instr"): 100, ("skills", "prompt_instr"): 100})
+    for phase, metric in (("total", "instr"), ("prompt", "prompt_instr")):
+        breach = dict(rec_tpl["skills"], **{phase: {"instr": 200, "cycles": 0, "cpu_ms": 0}})
+        _, fails = classify("skills", breach, skills_budget)
+        if [f[1] for f in fails] != [metric]:
+            problems.append(f"skills: a 2x {phase} breach was not attributed to {metric}: {fails}")
     # 3. A zero counter reading fails as broken, never passes.
     zero = dict(rec_tpl["session"])
     zero["total"] = {"instr": 0, "cycles": 0, "cpu_ms": 0, "disk_w": 2e6, "disk_r": 1e6,
@@ -745,6 +793,15 @@ ADVISORY = {  # reported, never gated: wall-clock is contention noise
         "startup_rss_mb": lambda r: ((r.get("startup") or {}).get("rss") or 0) / 1e6,
         "home_mb": lambda r: ((r.get("home_bytes") or {}).get("total") or 0) / 1e6,
     },
+    "skills": {
+        "ready_s": lambda r: r.get("ready_s"),
+        "startup_instr": lambda r: ((r.get("startup") or {}).get("instr")
+                                    or (r.get("startup") or {}).get("cycles")
+                                    or (r.get("startup") or {}).get("cpu_ms")),
+        "startup_rss_mb": lambda r: ((r.get("startup") or {}).get("rss") or 0) / 1e6,
+        "home_mb": lambda r: ((r.get("home_bytes") or {}).get("total") or 0) / 1e6,
+        "submit_echo_max_ms": lambda r: r.get("submit_echo_max_ms"),
+    },
     "resume": {"ready_s": lambda r: r.get("ready_s"), "turn_s": lambda r: r.get("turn_s"),
                "home_mb": lambda r: ((r.get("home_bytes") or {}).get("total") or 0) / 1e6},
     "idle": {"ready_s": lambda r: r.get("ready_s"),
@@ -786,9 +843,11 @@ def collect(records):
     return out, adv
 
 
-def compare(scenario, metrics, budgets):
+def compare(scenario, metrics, budgets, only=None):
     rows, failures = [], []
     for m in sorted(EXTRACTORS.get(scenario, {})):
+        if only is not None and m not in only:
+            continue
         values = metrics.get(m, [])
         mode = EXTRACTORS[scenario][m][3][0]
         if not values:
@@ -999,6 +1058,9 @@ def main():
     ap.add_argument("--calibrate", action="store_true", help="rewrite budgets.json from this run")
     ap.add_argument("--allow-budget-increase", action="store_true",
                     help="explicitly approve previously reviewed limit increases (otherwise refused)")
+    ap.add_argument("--allow-stale-generations", action="store_true",
+                    help="with --selfcheck: report, but do not fail on, a stale committed budget generation "
+                         "(the calibrate dispatch replaces it; ordinary checks stay fatal)")
     ap.add_argument("--dry-run", action="store_true", help="classify --runs JSONL files, no execution")
     ap.add_argument("--runs", default=None, help="with --dry-run: comma list of JSONL files")
     ap.add_argument("--expect-version", default=None, help="passed to scenarios.py; refuse other self-reported versions")
@@ -1006,7 +1068,7 @@ def main():
                     help="contract-test the classifier on synthetic records (no binary needed)")
     args = ap.parse_args()
     if args.selfcheck:
-        sys.exit(run_selfcheck())
+        sys.exit(run_selfcheck(args.allow_stale_generations))
     scenarios = parse_scenarios(args.scenarios)
 
     if args.dry_run and args.calibrate:
@@ -1139,12 +1201,45 @@ def main():
             raise SystemExit("refusing to calibrate: records lack a work-counter tier; "
                              "a hidden sampler regression must not stamp a bogus _meta.counter")
         previous = json.load(open(args.budgets))
+        # A scenario whose budgets were calibrated on an older measurement
+        # generation is not comparable against those limits: the whole point
+        # of bumping a generation is that the old limits no longer describe
+        # the measurement, so comparing would deadlock the recalibration the
+        # bump exists to request. Skip them here; the write below replaces
+        # their limits and stamps the new generation, where --allow-budget-
+        # increase and review still gate any raise.
+        re_baselined = {}
         for sc, recs in ok_by_scenario.items():
+            generation = LEDGER_GENERATIONS.get(sc)
+            if generation is not None and previous.get("_meta", {}).get(generation[1]) != generation[0]:
+                # Stale limits describe a different measurement, so comparing
+                # RATIO work/read budgets against them would deadlock the
+                # recalibration the bump exists to request. The scenario is
+                # not dropped wholesale, though: every rep must still produce
+                # a complete measurement, and the generation-independent ABS
+                # detectors (failed passes, missing indexes, resource
+                # ceilings) still gate before anything is written.
+                re_baselined[sc] = generation[1]
+                abs_only = {m for m, meta in EXTRACTORS[sc].items() if meta[3][0] == ABS}
+                for record in recs:
+                    metrics, _ = collect([record])
+                    missing = sorted(m for m in EXTRACTORS[sc]
+                                     if m != "submit_echo_max_ms" and m not in metrics)
+                    if missing:
+                        raise SystemExit(f"refusing to calibrate {sc}: a rep never measured {missing}")
+                    failures = compare(sc, metrics, previous, only=abs_only)[1]
+                    if failures:
+                        raise SystemExit(f"refusing to calibrate because the exact source failed its guards: {sc}: {failures}")
+                continue
             for record in recs:
                 metrics, _ = collect([record])
                 failures = compare(sc, metrics, previous)[1]
                 if failures:
                     raise SystemExit(f"refusing to calibrate because the exact source failed its guards: {sc}: {failures}")
+        if re_baselined:
+            print("[gate] re-baselining scenarios with stale budget generations: "
+                  + ", ".join(f"{sc} (budgets pinned to an older {key})" for sc, key in sorted(re_baselined.items())),
+                  flush=True)
         # A rep that reconciled in a different implementation than the one
         # requested measures a different system. Stamping its numbers into
         # the budgets would calibrate the limits against the wrong

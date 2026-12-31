@@ -32,8 +32,6 @@ export interface PendingImage {
 	image: ImageContent
 	/** Inline `[Image #N]` number assigned at paste/drop time. */
 	inlineId: number | null
-	/** Absolute file path for dropped-path images. */
-	sourcePath?: string
 }
 
 /** A submission retained between the gate intercepting it and its outcome. */

@@ -27,6 +27,7 @@ import { resolveReviewTarget } from "../review-targets/resolve.js"
 import type { ExplicitReviewRequest, ResolvedReviewTarget } from "../review-targets/types.js"
 import { resolveReviewPanel } from "./lenses.js"
 import {
+	type ReviewOrchestrationState,
 	ReviewOrchestrationStore,
 	type ReviewSetupState,
 	readReviewOrchestrationState,
@@ -2119,6 +2120,68 @@ describe("review orchestrator with real runner and scripted model", { timeout: 6
 		expect(JSON.stringify(followUp?.context.messages)).not.toContain("the orchestrator did not produce a change brief")
 		const request = JSON.parse(readFileSync(reviewPanelPaths(outputDir).reconciliationRequestPath, "utf8"))
 		expect(request.change_brief).toBe(brief)
+	})
+
+	it("keeps the cutoff brief when a late start_lenses write wins the lens worker race", async () => {
+		let specProfile: { toolNames?: readonly string[]; prompt: string } | undefined
+		const brief = "Stated source: scripted fixture intent. Preserve the pinned export contract; no non-goals stated."
+		const script: PanelScript = (call) => {
+			if (call.agent !== "orchestrator") return defaultScript(call)
+			if (call.turn === 1)
+				return { toolCalls: [{ name: "wait_for_results", arguments: { timeout_seconds: 1 } }], delayMs: 50 }
+			return nextOrchestratorStep({ ...call, turn: 1 })
+		}
+		const updateOrchestration = ReviewOrchestrationStore.prototype.updateOrchestration
+		let releaseCutoffWrite: (() => void) | undefined
+		const briefWritten = new Promise<void>((resolve) => {
+			releaseCutoffWrite = resolve
+		})
+		let heldCutoffWrite = false
+		vi.spyOn(ReviewOrchestrationStore.prototype, "updateOrchestration").mockImplementation(function (
+			this: ReviewOrchestrationStore,
+			mutator: (state: ReviewOrchestrationState) => void,
+		) {
+			const isCutoffWrite =
+				!heldCutoffWrite && this.setupState.cutoffFired === true && this.orchestrationState.changeBrief === undefined
+			if (!isCutoffWrite) {
+				const operation = updateOrchestration.call(this, mutator)
+				void operation.then(() => {
+					if (this.orchestrationState.changeBrief !== undefined) releaseCutoffWrite?.()
+				})
+				return operation
+			}
+			heldCutoffWrite = true
+			// The cutoff's own orchestration write lands after the late brief, so
+			// start_lenses wins the race to launch the lens workers.
+			return (async () => {
+				await briefWritten
+				return updateOrchestration.call(this, mutator)
+			})()
+		})
+		const { ctx } = await scriptedContext(script)
+		const result = await runReviewPanel(
+			runOptions(ctx, await target(), {
+				lenses: ["spec"],
+				deadline: Date.now() + 2000,
+				finalWriteHeadroomMs: 50,
+				reconciliationReserveMs: 0,
+				spawnAgent: ({ ctx: parent, type, prompt, options }) => {
+					if (options.description === "Review writer spec") {
+						specProfile = { toolNames: options.toolNames, prompt }
+					}
+					return runAgent(parent, type, prompt, options)
+				},
+			}),
+		)
+		expect(heldCutoffWrite).toBe(true)
+		expect(result.findings.length).toBeGreaterThan(0)
+		// The cutoff fired before the brief existed, so the lens it launched
+		// reviews without a brief even though a late brief was reported.
+		expect(specProfile?.prompt).toContain("purpose unclear")
+		expect(specProfile?.prompt).not.toContain(brief)
+		expect(specProfile?.prompt).toContain("This lens is read-only because its worktree could not be prepared")
+		// The late brief still serves follow-ups and reconciliation.
+		expect((await readReviewOrchestrationState(outputDir))?.changeBrief).toBe(brief)
 	})
 
 	it("keeps cutoff setup outcomes authoritative when a late start_lenses write finishes", async () => {

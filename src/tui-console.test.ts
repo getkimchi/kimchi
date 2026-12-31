@@ -5,6 +5,10 @@ import { fileURLToPath } from "node:url"
 import { getAgentDir } from "@earendil-works/pi-coding-agent"
 import { ProcessTerminal } from "@earendil-works/pi-tui"
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest"
+import { rememberedConsoleLines, startConsoleLineCapture, stopConsoleLineCapture } from "./reporting/console-lines.js"
+import { renderConsoleLines, setLogTextsForTests } from "./reporting/log-texts.js"
+import type { ProblemRecord } from "./reporting/record.js"
+import { scrubEvent, toEvent } from "./reporting/sentry.js"
 import { installTuiConsoleLogging, logTuiNotice } from "./tui-console.js"
 
 const getAgentDirProbe = vi.hoisted(() => ({
@@ -62,6 +66,8 @@ describe("TUI console logging", () => {
 	})
 
 	afterEach(() => {
+		stopConsoleLineCapture()
+		setLogTextsForTests(undefined)
 		restore?.()
 		globalThis.console = originalConsole
 		vi.restoreAllMocks()
@@ -194,6 +200,87 @@ describe("TUI console logging", () => {
 		console.log("after reinstall")
 		expect(getAgentDirProbe.calls).toBe(2)
 		terminal.stop()
+	})
+
+	it("remembers both process and replaced console lines with their own levels", () => {
+		vi.spyOn(console, "info").mockImplementation(() => {})
+		startConsoleLineCapture()
+		console.info("process value %s", "one")
+		const terminal = new ProcessTerminal()
+		terminal.start(vi.fn(), vi.fn())
+		console.error("terminal value %s", "two")
+		terminal.stop()
+
+		expect(rememberedConsoleLines()).toEqual([
+			{ at: expect.any(Number), level: "info", text: "process value one" },
+			{ at: expect.any(Number), level: "error", text: "terminal value two" },
+		])
+		expect(readFileSync(join(directory, "logs", "tui.log"), "utf8")).toContain("terminal value two")
+	})
+
+	it("remembers exactly one notice in terminal mode", () => {
+		const terminal = new ProcessTerminal()
+		terminal.start(vi.fn(), vi.fn())
+		startConsoleLineCapture()
+
+		logTuiNotice("terminal diagnostic")
+
+		expect(rememberedConsoleLines()).toEqual([
+			{ at: expect.any(Number), level: "warn", text: "kimchi: terminal diagnostic" },
+		])
+	})
+
+	it("remembers exactly one notice without terminal logging", () => {
+		restore?.()
+		restore = undefined
+		vi.spyOn(console, "warn").mockImplementation(() => {})
+		startConsoleLineCapture()
+
+		logTuiNotice("headless diagnostic")
+
+		expect(rememberedConsoleLines()).toEqual([
+			{ at: expect.any(Number), level: "warn", text: "kimchi: headless diagnostic" },
+		])
+	})
+
+	it("does not remember notices when reporting is not configured", () => {
+		logTuiNotice("terminal diagnostic")
+		restore?.()
+		restore = undefined
+		vi.spyOn(console, "warn").mockImplementation(() => {})
+
+		logTuiNotice("headless diagnostic")
+
+		expect(rememberedConsoleLines()).toEqual([])
+	})
+
+	it("renders a template notice without retaining its path in the final event", () => {
+		restore?.()
+		restore = undefined
+		vi.spyOn(console, "warn").mockImplementation(() => {})
+		startConsoleLineCapture()
+		setLogTextsForTests([["kimchi: could not read ", ""]])
+		const path = join(directory, "private-report-path", "credentials.json")
+
+		logTuiNotice(`could not read ${path}`)
+
+		const rendered = renderConsoleLines(rememberedConsoleLines())
+		expect(rendered).toEqual({
+			logLines: [{ at: expect.any(String), level: "warn", text: "kimchi: could not read <…>" }],
+			unmatchedLogLines: 0,
+		})
+		const record: ProblemRecord = {
+			v: 1,
+			at: new Date(0).toISOString(),
+			site: "model_request",
+			reason: "bad_request",
+			class: "issue",
+			values: {},
+			logLines: rendered.logLines,
+			unmatchedLogLines: rendered.unmatchedLogLines,
+		}
+		const event = scrubEvent(toEvent(record))
+		expect(JSON.stringify(event)).not.toContain(path)
 	})
 
 	it("replaces a full log and bounds an oversized diagnostic", () => {

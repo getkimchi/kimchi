@@ -8,7 +8,6 @@
  */
 
 import type { OAuthLoginCallbacks } from "@earendil-works/pi-ai/oauth"
-import open from "open"
 import { readE2eSeam } from "../extensions/e2e-seam.js"
 import {
 	LOGIN_METHOD_SELECTOR_TITLE,
@@ -20,6 +19,7 @@ import {
 import type { KimchiRegion, RegionId, SelfHostedEndpoints } from "../regions.js"
 import type { fetchSelfHostedEndpoints } from "../self-hosted-discovery.js"
 import { type Outcome, password, select, text } from "../setup-wizard/prompt.js"
+import { openUrlInBrowser } from "../utils/open-url-in-browser.js"
 
 /**
  * The auth-method menu: Kimchi SSO first (the recommended login) when the
@@ -129,7 +129,7 @@ export function createCliSsoCallbacks(controller: AbortController): OAuthLoginCa
 				console.log("If the browser did not open automatically, visit the URL above.")
 				return
 			}
-			open(info.url).catch(() => {
+			openUrlInBrowser(info.url).catch(() => {
 				console.log("Couldn't open your browser automatically. Please visit the URL above manually.")
 			})
 		},
