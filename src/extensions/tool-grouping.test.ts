@@ -2547,12 +2547,10 @@ describe("fold render patches", () => {
 		}
 	}
 
-	/** The cell width of the first Kitty transmission in `output`. */
 	function imageWidth(output: string): number {
 		return Number(/\bc=(\d+)/.exec(output)?.[1])
 	}
 
-	/** A full TuiMouseEvent at (x, y) in a `width`-100 component. */
 	function mouseEvent(type: "move" | "click", x: number, y: number, height: number): TuiMouseEvent {
 		return {
 			type,
@@ -2674,7 +2672,6 @@ describe("fold render patches", () => {
 			expect(after).not.toContain("Image loaded")
 			expect(after).toContain("reading 1 file")
 
-			// A click beside the gallery, on the row's padding, reaches nothing.
 			expect(owner.handleMouse(mouseEvent("click", 60, frame - 1, lines.length))).toBeUndefined()
 		} finally {
 			await restore()

@@ -820,8 +820,6 @@ export function handleImagePreviewMouse(
 	return undefined
 }
 
-/** Render `entries` as one gallery under `lines`, recording its hit regions in
- * `regions`, offset by the blank separator line above the gallery. */
 /** Render `entries` as one gallery under `lines`, returning its hit regions
  * offset by the blank separator line above the gallery. */
 function appendImagePreviewGallery(
@@ -4369,9 +4367,7 @@ function renderReadImageResult(
 	const mimeType = image?.mimeType ?? "image"
 	const summary = `${theme.fg("success", "Image loaded")} ${theme.fg("muted", `[${mimeType}]`)}`
 	if (!expanded) {
-		// The gallery below shows without ctrl+o, so the key expands details
-		// rather than revealing the image — decided by the same condition that
-		// decides whether the preview draws.
+		// The hint follows the condition that gates the gallery below.
 		const hint =
 			readPreviewDisplayActive(getUserImagePreviewRenderState()) && ctx.showImages
 				? "ctrl+o to expand"

@@ -93,9 +93,7 @@ type RenderedEntry = { entry: UserImagePreviewEntry; lines: readonly string[]; c
 export function createUserImagePreviewGalleryRenderer(): UserImagePreviewGalleryRenderer {
 	const images: UserImagePreviewImageCache = new Map()
 	let imageKey: string | undefined
-	// The last complete render, returned as-is while its key holds: entry ids and
-	// visibilities, hover, cell size and the theme's colour output all feed the
-	// key, so an unchanged key means an unchanged gallery.
+	// The last complete render, returned while its key holds.
 	let resultKey: string | undefined
 	let lastResult: UserImagePreviewGallery | undefined
 	return {

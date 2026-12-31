@@ -586,7 +586,6 @@ export function patchToolGroupRendering(): void {
 						row,
 						role.segment.tools.map((tool) => tool.ref),
 					)
-			// selfStart counts the gallery lines the append just added.
 			rowMouseRegions.set(this, {
 				header: { segment: role.segment, start: 0, height: rowHeight },
 				images,
@@ -605,17 +604,14 @@ export function patchToolGroupRendering(): void {
 
 	proto.handleMouse = function patchedToolGroupHandleMouse(event: TuiMouseEvent) {
 		const regions = rowMouseRegions.get(this)
-		// The folded gallery sits below the row box, in row-relative coordinates.
 		const gallery = regions?.images ? handleImagePreviewMouse(this, event, regions.images) : undefined
 		if (gallery) return gallery
 		const hit = rowRegionMouse(this, event)
 		if (hit !== OUTSIDE_ROW_REGION) return hit
 		if (regions?.header === undefined) {
-			// No row: the classic render's own regions and children take the event.
 			return handleImagePreviewMouse(this, event) ?? originalHandleMouse.call(this, event)
 		}
-		// A row swallows the padding around it; below selfStart the owner's
-		// classic lines start, so shift the event to them.
+		// A row swallows its padding; below selfStart the owner's lines begin.
 		const selfStart = regions.selfStart
 		if (selfStart === undefined || event.y < selfStart) return undefined
 		const toolEvent = { ...event, y: event.y - selfStart, height: Math.max(0, event.height - selfStart) }
@@ -775,7 +771,7 @@ export function patchAssistantTextFolding(): void {
 		const self = owner.renderSelf ? owner.part.render(width) : []
 		if (self.length > 0) ownerLines.set(component, { part: owner.part, start: content.length, height: self.length })
 		// The row's tools come after this message, so its footer is never drawn here.
-		// Its height counts the row box, its gallery and the owner's lines — not the text above.
+		// Only the row and its own lines count toward the footer height.
 		recordOpenMemberHeight(plan, owner.part, content.length - before.length + self.length)
 		return [...content, ...self]
 	}
