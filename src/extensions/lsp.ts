@@ -150,6 +150,9 @@ export default function (pi: ExtensionAPI) {
 	// controller is combined with ctx.signal so user/session aborts also unwind
 	// the wait, but we never abort ctx.signal ourselves.
 	let pendingRefresh: { abort: AbortController } | undefined
+	// Reports for files edited in the current turn, keyed by URI: the snapshot
+	// taken with the edit plus what is needed to re-check it at `turn_end`.
+	const pendingDiagnostics = new Map<string, { client: LspClient; relativePath: string; snapshot: string }>()
 
 	// Servers that failed (e.g. typescript-language-server with no resolvable
 	// tsserver.js — common in fresh worktrees without node_modules) are
@@ -381,6 +384,7 @@ export default function (pi: ExtensionAPI) {
 		revokedStatusShown = false
 		failedClients = new Map()
 		reportedFailures = new Set()
+		pendingDiagnostics.clear()
 		activeServers = detectServers(cwd, executionScope)
 		activationRoot = undefined
 
@@ -507,8 +511,8 @@ export default function (pi: ExtensionAPI) {
 		// Distinguish why the sync failed: a server that never started
 		// ("start") vs one that started and then broke while syncing
 		// ("sync") — the status bar says which instead of calling every
-		// failure a start failure. Diagnostics delivery to the agent
-		// (sendMessage below) rides in the same best-effort sync bucket.
+		// failure a start failure. Diagnostic snapshots for the turn ride in the
+		// same best-effort sync bucket and are sent at `turn_end`.
 		let phase: FailurePhase = "start"
 		try {
 			const client = await getOrCreateClient(server, root, executionScope)
@@ -535,20 +539,21 @@ export default function (pi: ExtensionAPI) {
 						timeoutMs: DIAG_WAIT_TIMEOUT_MS,
 					})
 				}
-				// The catch below skips trust errors, so a revoked chain neither
-				// steers stale diagnostics nor overwrites the blocked status.
+				// The catch below skips trust errors, so a revoked chain throws here
+				// instead of reporting or overwriting the blocked status.
 				if (client.revoked) throw new TypeScriptRevocationError()
 				if (gotDiagnostics) {
-					const entry = client.diagnostics.get(uri)
-					const diags = entry?.diagnostics ?? []
+					const diags = client.diagnostics.get(uri)?.diagnostics ?? []
 					if (diags.length > 0) {
-						const lines = diags.map((d) => formatDiagnostic(d))
 						const relativePath = path.relative(cwd, resolved)
-						// Inject diagnostics as a hidden custom message so the model
-						// sees them as context (not as a visible user turn). Plain
-						// text — no terminal coloring, since this is model-facing.
-						const content = markHarnessSteer(`[LSP diagnostics for ${relativePath}]\n${lines.join("\n")}`)
-						pi.sendMessage({ customType: LSP_DIAGNOSTICS_CUSTOM_TYPE, content, display: false }, { deliverAs: "steer" })
+						const lines = diags.map((d) => formatDiagnostic(d))
+						pendingDiagnostics.set(uri, {
+							client,
+							relativePath,
+							snapshot: `[LSP diagnostics for ${relativePath}]\n${lines.join("\n")}`,
+						})
+					} else {
+						pendingDiagnostics.delete(uri)
 					}
 				}
 
@@ -572,6 +577,48 @@ export default function (pi: ExtensionAPI) {
 			}
 		}
 	})
+
+	// ── Diagnostics delivery: one message per turn, after the edits settle ──────
+
+	// One report per turn: steering per edit queued a reminder per edit (codemode
+	// fires an inner tool_result per write) and each drained as its own turn
+	// minutes later, quoting a document version that no longer existed.
+	// `triggerTurn: false` queues the message for the turn-end flush, which
+	// appends it to the transcript and to the live context before the next model
+	// call — a steer would wait behind any other queued steer.
+	pi.on("turn_end", () => {
+		if (pendingDiagnostics.size === 0) return
+		const blocks: string[] = []
+		for (const [uri, pending] of pendingDiagnostics) {
+			const report = currentReport(uri, pending)
+			if (report) blocks.push(report)
+		}
+		pendingDiagnostics.clear()
+		if (blocks.length === 0) return
+		const content = markHarnessSteer(blocks.join("\n\n"))
+		// Hidden custom message so the model sees it as context, not a visible
+		// turn. Plain text — no terminal coloring, since this is model-facing.
+		pi.sendMessage({ customType: LSP_DIAGNOSTICS_CUSTOM_TYPE, content, display: false }, { triggerTurn: false })
+	})
+
+	/** The file's diagnostics as of now when the server still holds its current
+	 *  version (a later edit may have fixed them, e.g. through another file), else
+	 *  the snapshot taken with the edit so a cache eviction cannot drop it. */
+	function currentReport(
+		uri: string,
+		pending: { client: LspClient; relativePath: string; snapshot: string },
+	): string | undefined {
+		const { client, relativePath, snapshot } = pending
+		// A revoked chain reports nothing, live or snapshotted.
+		if (client.revoked) return undefined
+		const entry = client.diagnostics.get(uri)
+		const openVersion = client.openFiles?.get(uri)?.version
+		if (entry && (entry.version == null || openVersion == null || entry.version === openVersion)) {
+			const lines = entry.diagnostics.map((d) => formatDiagnostic(d))
+			return lines.length > 0 ? `[LSP diagnostics for ${relativePath}]\n${lines.join("\n")}` : undefined
+		}
+		return snapshot
+	}
 
 	// ── Tool: lsp_diagnostics ─────────────────────────────────────────────────
 

@@ -62,6 +62,7 @@ interface PiStub extends ExtensionAPI {
 	fireToolResult: (event: unknown) => Promise<void>
 	fireSessionStart: (ctx?: Partial<SessionStartCtx>) => Promise<void>
 	fireBeforeAgentStart: () => Promise<void>
+	fireTurnEnd: () => Promise<void>
 	capturedBlocks: SystemPromptBlockStub[]
 }
 
@@ -144,6 +145,11 @@ function makePi(): PiStub {
 				await h({}, {})
 			}
 		},
+		fireTurnEnd: async () => {
+			for (const h of handlers.get("turn_end") ?? []) {
+				await h({}, {})
+			}
+		},
 	} as unknown as PiStub
 
 	return pi
@@ -168,6 +174,35 @@ function makeClient(
 ) {
 	return { diagnostics: diagMap }
 }
+
+/** Diagnostics custom messages the extension sent, flattened to their text. */
+function sentDiagnostics(pi: PiStub): { text: string; options: unknown }[] {
+	return vi
+		.mocked(pi.sendMessage)
+		.mock.calls.filter(([message]) => (message as { customType?: string }).customType === "lsp_diagnostics")
+		.map(([message, options]) => ({ text: String((message as { content?: unknown }).content ?? ""), options }))
+}
+
+function errorDiagnostic(message: string, line = 4) {
+	return { range: { start: { line, character: 2 } }, message, severity: 1 }
+}
+
+type DiagnosticsMap = Map<string, { diagnostics: ReturnType<typeof errorDiagnostic>[] }>
+
+/** Session wired for a diagnostics test against one fake LSP client. */
+async function diagnosticsSession(diagMap: DiagnosticsMap) {
+	vi.mocked(serversMod.detectServers).mockReturnValue([FAKE_SERVER])
+	vi.mocked(serversMod.serverForFile).mockReturnValue(FAKE_SERVER)
+	vi.mocked(clientMod.waitForDiagnostics).mockResolvedValue(true)
+	const fakeClient = makeClient(diagMap as never)
+	vi.mocked(clientMod.getOrCreateClient).mockResolvedValue(fakeClient as never)
+	const pi = makePi()
+	lspExtension(pi)
+	await pi.fireSessionStart({ hasUI: true })
+	return pi
+}
+
+const editA = (pi: PiStub) => pi.fireToolResult({ toolName: "edit", isError: false, input: { path: "/project/a.ts" } })
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -792,40 +827,112 @@ describe("tool_result handler", () => {
 		expect(setStatus).toHaveBeenCalledWith("lsp", expect.stringContaining("1 diag"))
 	})
 
-	it("sends diagnostics as a hidden custom message when waitForDiagnostics resolves true", async () => {
-		vi.mocked(serversMod.detectServers).mockReturnValue([FAKE_SERVER])
-		vi.mocked(serversMod.serverForFile).mockReturnValue(FAKE_SERVER)
-		vi.mocked(clientMod.waitForDiagnostics).mockResolvedValue(true)
-		const diagMap = new Map([
-			[
-				"file:///project/a.ts",
-				{
-					diagnostics: [
-						{ range: { start: { line: 4, character: 2 } }, message: "Type 'string' is not assignable", severity: 1 },
-					],
-				},
-			],
-		])
-		const fakeClient = makeClient(diagMap)
-		vi.mocked(clientMod.getOrCreateClient).mockResolvedValue(fakeClient as never)
-		const pi = makePi()
-		lspExtension(pi)
-		await pi.fireSessionStart({ hasUI: true })
+	it("sends diagnostics once at turn_end as a hidden custom message, not per edit", async () => {
+		const pi = await diagnosticsSession(
+			new Map([["file:///project/a.ts", { diagnostics: [errorDiagnostic("Type 'string' is not assignable")] }]]),
+		)
 
-		await pi.fireToolResult({ toolName: "edit", isError: false, input: { path: "/project/a.ts" } })
+		await editA(pi)
+		// Nothing is sent mid-turn: each steered message drains as its own turn.
+		expect(sentDiagnostics(pi)).toHaveLength(0)
 
-		expect(pi.sendMessage).toHaveBeenCalledTimes(1)
-		const [message, options] = vi.mocked(pi.sendMessage).mock.calls[0]
-		expect(message).toMatchObject({
-			customType: "lsp_diagnostics",
-			display: false,
-		})
-		expect(message.content).toContain("[LSP diagnostics for a.ts]")
-		expect(message.content).toContain("Type 'string' is not assignable")
+		await pi.fireTurnEnd()
+		const sent = sentDiagnostics(pi)
+		expect(sent).toHaveLength(1)
+		// Queued for the turn-end flush, so it does not wait behind other steers.
+		expect(sent[0].options).toEqual({ triggerTurn: false })
+		expect(sent[0].text).toContain("[LSP diagnostics for a.ts]")
+		expect(sent[0].text).toContain("Type 'string' is not assignable")
 		// Plain text only: no ANSI/theme color escapes in the model-facing content.
 		// biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape sequences are required to detect terminal color codes
-		expect(message.content).not.toMatch(/\x1b\[/)
-		expect(options).toEqual({ deliverAs: "steer" })
+		expect(sent[0].text).not.toMatch(/\x1b\[/)
+		const [message] = vi.mocked(pi.sendMessage).mock.calls[0]
+		expect(message).toMatchObject({ customType: "lsp_diagnostics", display: false })
+	})
+
+	it("20 serial edits in one turn deliver one message, not 20 steered reminders", async () => {
+		// The codemode shape: its inner edits each emit a tool_result mid-turn.
+		const diagMap: DiagnosticsMap = new Map([["file:///project/a.ts", { diagnostics: [errorDiagnostic("line 1", 1)] }]])
+		const pi = await diagnosticsSession(diagMap)
+
+		for (let i = 1; i <= 20; i++) {
+			diagMap.set("file:///project/a.ts", { diagnostics: [errorDiagnostic(`line ${i}`, i)] })
+			await editA(pi)
+		}
+
+		expect(sentDiagnostics(pi)).toHaveLength(0)
+		await pi.fireTurnEnd()
+		const sent = sentDiagnostics(pi)
+		expect(sent).toHaveLength(1)
+		expect(sent[0].text).toContain("line 20")
+		expect(sent[0].text).not.toContain("line 19")
+		await pi.fireTurnEnd()
+		expect(sentDiagnostics(pi)).toHaveLength(1)
+	})
+
+	it("reports the same diagnostics again when a later turn hits the same error", async () => {
+		const pi = await diagnosticsSession(
+			new Map([["file:///project/a.ts", { diagnostics: [errorDiagnostic("same error")] }]]),
+		)
+
+		await editA(pi)
+		await pi.fireTurnEnd()
+		await editA(pi)
+		await pi.fireTurnEnd()
+		const sent = sentDiagnostics(pi)
+		expect(sent).toHaveLength(2)
+		expect(sent[1].text).toContain("same error")
+	})
+
+	it("keeps the report when the diagnostics cache is cleared after the edit", async () => {
+		// LRU eviction or an async publish replaces the cache entry before the
+		// turn ends; the snapshot taken with the edit must survive.
+		const diagMap: DiagnosticsMap = new Map([
+			["file:///project/a.ts", { diagnostics: [errorDiagnostic("kept error")] }],
+		])
+		const pi = await diagnosticsSession(diagMap)
+
+		await editA(pi)
+		diagMap.delete("file:///project/a.ts")
+		await pi.fireTurnEnd()
+		const sent = sentDiagnostics(pi)
+		expect(sent).toHaveLength(1)
+		expect(sent[0].text).toContain("kept error")
+	})
+
+	it("drops an error that a later edit in the same turn fixed", async () => {
+		// a.ts calls a helper that b.ts defines: once the server reports a.ts
+		// clean, the snapshot's error must not be reported.
+		const diagMap: DiagnosticsMap = new Map([
+			["file:///project/a.ts", { diagnostics: [errorDiagnostic("undefined: helper")] }],
+		])
+		const pi = await diagnosticsSession(diagMap)
+
+		await editA(pi)
+		diagMap.set("file:///project/a.ts", { diagnostics: [] })
+		await pi.fireToolResult({ toolName: "edit", isError: false, input: { path: "/project/b.ts" } })
+		await pi.fireTurnEnd()
+		expect(sentDiagnostics(pi)).toHaveLength(0)
+	})
+
+	it("drops a pending report when the file becomes clean within the same turn, and reports again once it breaks", async () => {
+		const diagMap: DiagnosticsMap = new Map([
+			["file:///project/a.ts", { diagnostics: [errorDiagnostic("same error")] }],
+		])
+		const pi = await diagnosticsSession(diagMap)
+
+		await editA(pi)
+		diagMap.set("file:///project/a.ts", { diagnostics: [] })
+		await editA(pi)
+		await pi.fireTurnEnd()
+		expect(sentDiagnostics(pi)).toHaveLength(0)
+
+		diagMap.set("file:///project/a.ts", { diagnostics: [errorDiagnostic("same error")] })
+		await editA(pi)
+		await pi.fireTurnEnd()
+		const sent = sentDiagnostics(pi)
+		expect(sent).toHaveLength(1)
+		expect(sent[0].text).toContain("same error")
 	})
 
 	it("pulls diagnostics explicitly for pull-model servers (e.g. TypeScript 7 native)", async () => {
@@ -852,24 +959,35 @@ describe("tool_result handler", () => {
 		// Pull path: no waiting for a publishDiagnostics notification.
 		expect(clientMod.waitForDiagnostics).not.toHaveBeenCalled()
 		expect(clientMod.pullDiagnostics).toHaveBeenCalledWith(fakeClient, "file:///project/a.ts")
-		expect(pi.sendMessage).toHaveBeenCalledTimes(1)
-		const [message, options] = vi.mocked(pi.sendMessage).mock.calls[0]
-		expect(message.content).toContain("[LSP diagnostics for a.ts]")
-		expect(message.content).toContain("Type 'number' is not assignable")
-		expect(options).toEqual({ deliverAs: "steer" })
+		expect(sentDiagnostics(pi)).toHaveLength(0)
+		await pi.fireTurnEnd()
+		const sent = sentDiagnostics(pi)
+		expect(sent).toHaveLength(1)
+		expect(sent[0].text).toContain("[LSP diagnostics for a.ts]")
+		expect(sent[0].text).toContain("Type 'number' is not assignable")
 	})
 
 	it("does not send diagnostics when the pull request fails (best-effort)", async () => {
 		vi.mocked(serversMod.detectServers).mockReturnValue([FAKE_NATIVE_SERVER])
 		vi.mocked(serversMod.serverForFile).mockReturnValue(FAKE_NATIVE_SERVER)
-		vi.mocked(clientMod.pullDiagnostics).mockRejectedValue(new Error("Method not found"))
-		const fakeClient = makeClient()
+		const pull = clientMod.pullDiagnostics as unknown as ReturnType<typeof vi.fn>
+		pull.mockRejectedValue(new Error("Method not found"))
+		// A stale cache entry the failed pull must not fall back to.
+		const fakeClient = makeClient(
+			new Map([
+				[
+					"file:///project/a.ts",
+					{ diagnostics: [{ range: { start: { line: 0, character: 0 } }, message: "old err", severity: 1 }] },
+				],
+			]),
+		)
 		vi.mocked(clientMod.getOrCreateClient).mockResolvedValue(fakeClient as never)
 		const pi = makePi()
 		lspExtension(pi)
 		await pi.fireSessionStart({ hasUI: true })
 
 		await pi.fireToolResult({ toolName: "edit", isError: false, input: { path: "/project/a.ts" } })
+		await pi.fireTurnEnd()
 		expect(pi.sendMessage).not.toHaveBeenCalled()
 	})
 
@@ -891,6 +1009,7 @@ describe("tool_result handler", () => {
 		await pi.fireSessionStart({ hasUI: true })
 
 		await pi.fireToolResult({ toolName: "edit", isError: false, input: { path: "/project/a.ts" } })
+		await pi.fireTurnEnd()
 		expect(pi.sendMessage).not.toHaveBeenCalled()
 	})
 
