@@ -126,8 +126,16 @@ describe("perfSubmitObserver", () => {
 		const subagentExtension = () => {}
 		const factories = composeAcpExtensionFactories([perfSubmitObserver, perfExtension], mcpExtension, subagentExtension)
 
-		expect(factories).toEqual([perfSubmitObserver, perfExtension, mcpExtension, subagentExtension, perfSubmitConfirmer])
-		expect(factories.filter((factory) => factory === perfSubmitConfirmer)).toHaveLength(1)
+		expect(factories.map((extension) => (typeof extension === "function" ? undefined : extension.name))).toEqual([
+			"perf-submit-observer",
+			"perf",
+			"mcp-adapter",
+			"acp-subagents",
+			"perf-submit-confirmer",
+		])
+		expect(
+			factories.filter((extension) => typeof extension !== "function" && extension.name === "perf-submit-confirmer"),
+		).toHaveLength(1)
 	})
 
 	it("counts awaited work after the ACP MCP position as input, not setup", async () => {

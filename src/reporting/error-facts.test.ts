@@ -139,6 +139,18 @@ describe("content-free error facts", () => {
 		})
 	})
 
+	it("describes stack text with a fixed message only", () => {
+		const fixedMessage = "Callback server returned no code"
+		setFixedErrorMessagesForTests([fixedMessage])
+		const stack = `heading\n    at run (${OWN_FILE}:1:2)`
+		expect(describeErrorText(stack, undefined, fixedMessage)).toMatchObject({ message: fixedMessage })
+
+		const seed = ["private", "RuntimeStackMessageSeed"].join("")
+		const dynamic = describeErrorText(stack, undefined, `failure: ${seed}`)
+		expect(dynamic).not.toHaveProperty("message")
+		expect(JSON.stringify(dynamic)).not.toContain(seed)
+	})
+
 	it("does not describe thrown strings or other non-errors", () => {
 		expect(describeError("private prompt")).toEqual({ type: "NonError" })
 		expect(describeError({ message: "private prompt" })).toEqual({ type: "NonError" })

@@ -9,6 +9,7 @@ import {
 	type SettingsManager,
 	type Skill,
 } from "@earendil-works/pi-coding-agent"
+import { nameExtensions } from "../../extensions/extension-names.js"
 import { perfSubmitConfirmer } from "../../extensions/telemetry/perf/submit-mark.js"
 import {
 	buildSkillListBlock,
@@ -34,12 +35,18 @@ export function composeAcpExtensionFactories(
 	mcpExtension: ExtensionFactory | undefined,
 	subagentExtension: InlineExtension | undefined,
 ): InlineExtension[] {
-	return [
+	return nameExtensions([
 		...extensionFactories,
-		...(mcpExtension ? [mcpExtension] : []),
-		...(subagentExtension ? [subagentExtension] : []),
+		...(mcpExtension ? [{ name: "mcp-adapter", factory: mcpExtension }] : []),
+		...(subagentExtension
+			? [
+					typeof subagentExtension === "function"
+						? { name: "acp-subagents", factory: subagentExtension }
+						: { ...subagentExtension, name: "acp-subagents" },
+				]
+			: []),
 		perfSubmitConfirmer,
-	]
+	])
 }
 
 /**

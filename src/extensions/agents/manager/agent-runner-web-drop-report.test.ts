@@ -388,8 +388,9 @@ describe("runAgent — bundled web tool registration & drop report", () => {
 		})
 
 		const ctorArg = mockDefaultResourceLoader.mock.calls[0]?.[0]
-		expect(ctorArg?.extensionFactories).toContain(webFetchStub)
-		expect(ctorArg?.extensionFactories).toContain(webSearchStub)
+		const names = ctorArg?.extensionFactories?.map((entry) => (typeof entry === "function" ? "" : entry.name))
+		expect(names).toContain("web-fetch-stub")
+		expect(names).toContain("web-search-stub")
 	})
 
 	it("does not register web tool factories when extensions are disabled", async () => {
@@ -415,7 +416,8 @@ describe("runAgent — bundled web tool registration & drop report", () => {
 		})
 
 		const ctorArg = mockDefaultResourceLoader.mock.calls[0]?.[0]
-		expect(ctorArg?.extensionFactories).not.toContain(webFetchStub)
+		const names = ctorArg?.extensionFactories?.map((entry) => (typeof entry === "function" ? "" : entry.name))
+		expect(names).not.toContain("web-fetch-stub")
 	})
 
 	it("reports a runner-excluded name (e.g. steer_subagent) even though the child registered it", async () => {

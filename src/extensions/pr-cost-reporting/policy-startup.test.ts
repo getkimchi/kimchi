@@ -11,6 +11,7 @@ import { policyManagedExtensionFactories } from "../../resources/filter.js"
 import { createContext } from "../__mocks__/context.js"
 import { createExtensionApi } from "../__mocks__/extension-api.js"
 import { writeLegacyReportingConsent } from "../__mocks__/legacy-reporting-consent.js"
+import { nameExtensions } from "../extension-names.js"
 import { installKimchiHostPorts } from "../work-attribution/host-ports.js"
 import { choosePrReportingConsent, reconcilePrReportingConsent } from "./consent-migration.js"
 import { prReportingPolicyStartupExtension } from "./startup.js"
@@ -44,8 +45,12 @@ async function startSession(policy: "ON" | "OFF" | "FORCE_ON" | "FORCE_OFF") {
 	const factory = () => {
 		loaded = true
 	}
-	for (const load of policyManagedExtensionFactories([{ id: COST_PER_PR_RESOURCE_ID, factory }])) await load(api.api)
-	prReportingPolicyStartupExtension(api.api)
+	for (const entry of policyManagedExtensionFactories([{ id: COST_PER_PR_RESOURCE_ID, factory }])) {
+		await entry.factory(api.api)
+	}
+	const [startup] = nameExtensions([prReportingPolicyStartupExtension])
+	if (typeof startup === "function") throw new Error("expected a named startup extension")
+	await startup.factory(api.api)
 	await api.emit("session_start", { type: "session_start", reason: "new" }, createContext())
 	return { loaded }
 }

@@ -9,6 +9,7 @@ import type { ResourceDefinition } from "./types.js"
 
 export interface ManagedExtensionFactory {
 	id: string
+	name?: string
 	factory: ExtensionFactory
 }
 
@@ -17,10 +18,15 @@ export function enabledExtensionFactories(factories: readonly ManagedExtensionFa
 }
 
 /** Keep the list stable so Pi can re-evaluate policy on reload. */
-export function policyManagedExtensionFactories(factories: readonly ManagedExtensionFactory[]): ExtensionFactory[] {
-	return factories.map(({ id, factory }) => (pi) => {
-		if (isResourceEnabled(id)) return factory(pi)
-	})
+export function policyManagedExtensionFactories(
+	factories: readonly ManagedExtensionFactory[],
+): Array<{ name: string; factory: ExtensionFactory }> {
+	return factories.map(({ id, name, factory }) => ({
+		name: name ?? id.replace(/^extensions\./, ""),
+		factory: (pi) => {
+			if (isResourceEnabled(id)) return factory(pi)
+		},
+	}))
 }
 
 interface PolicyBinding {
