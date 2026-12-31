@@ -37,7 +37,8 @@ import { createContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
 import { createReadImageComponent } from "./__mocks__/read-image-tool.js"
 import { createSideChatHost } from "./__mocks__/side-chat-host.js"
-import { finishNextThumbnail, resetPreviewThumbnailMock } from "./__mocks__/thumbnail-preview.js"
+import { sizedPng } from "./__mocks__/sized-png.js"
+import { finishNextThumbnail, finishThumbnails, resetPreviewThumbnailMock } from "./__mocks__/thumbnail-preview.js"
 import { createToolRenderContext } from "./__mocks__/tool-render-context.js"
 import clipboardImageExtension, { __resetClipboardImageForTest } from "./clipboard-image.js"
 import { FERMENT_V2_TOOL_NAMES } from "./ferment-v2/constants.js"
@@ -256,15 +257,6 @@ describe("user image previews", () => {
 	beforeAll(() => patchToolGroupRendering())
 
 	const sessionId = "user-image-preview-test"
-	function sizedPng(widthPx: number, heightPx: number): string {
-		const data = Buffer.from(
-			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-			"base64",
-		)
-		data.writeUInt32BE(widthPx, 16)
-		data.writeUInt32BE(heightPx, 20)
-		return data.toString("base64")
-	}
 	const png = sizedPng(400, 250)
 	const secondPng = sizedPng(400, 250)
 	let cacheDir: string
@@ -1033,11 +1025,9 @@ describe("user image previews", () => {
 		const [text] = setup()
 		const component = new UserMessageComponent(text)
 
-		let lines = component.render(80)
-		if (thumbnailMock.jobs.length > 0) {
-			await finishNextThumbnail(thumbnailMock)
-			lines = component.render(80)
-		}
+		component.render(80)
+		await finishThumbnails(thumbnailMock)
+		const lines = component.render(80)
 
 		expect(stripSgr(lines.join("\n"))).toContain(text)
 		expect(lines.some((line) => line.includes("\x1b_G"))).toBe(false)

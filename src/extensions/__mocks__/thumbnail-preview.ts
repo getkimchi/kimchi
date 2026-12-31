@@ -28,7 +28,14 @@ export function resetPreviewThumbnailMock(mock: PreviewThumbnailMock): void {
 }
 
 export async function finishNextThumbnail(mock: PreviewThumbnailMock): Promise<void> {
-	const job = mock.jobs.shift()
+	const job = mock.jobs.pop()
 	if (!job) throw new Error("thumbnail job missing")
 	await job()
+}
+
+/** Finish every queued job, unlike finishNextThumbnail, which demands one. */
+export async function finishThumbnails(mock: PreviewThumbnailMock): Promise<void> {
+	while (mock.jobs.length > 0) {
+		await mock.jobs.pop()?.()
+	}
 }

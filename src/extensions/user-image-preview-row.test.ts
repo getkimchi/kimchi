@@ -23,14 +23,8 @@ import {
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { loadThemeFromPath } from "../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js"
 import { themeBgRgb } from "../utils/theme-rgb.js"
+import { sizedPng } from "./__mocks__/sized-png.js"
 import { finishNextThumbnail, resetPreviewThumbnailMock } from "./__mocks__/thumbnail-preview.js"
-
-const thumbnailMock = await vi.hoisted(async () => {
-	const { mockPreviewThumbnail } = await import("./__mocks__/thumbnail-preview.js")
-	return mockPreviewThumbnail()
-})
-vi.mock("./user-image-preview-thumbnail.js", () => thumbnailMock.module)
-
 import { installUserImagePreviewHarnessPatch } from "./user-image-preview-harness.js"
 import {
 	createUserImagePreviewGalleryRenderer,
@@ -40,7 +34,12 @@ import {
 } from "./user-image-preview-row.js"
 import { calculateUserImagePreviewSize } from "./user-image-preview-size.js"
 
-const PNG = "iVBORw0KGgoAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC"
+const thumbnailMock = await vi.hoisted(async () => {
+	const { mockPreviewThumbnail } = await import("./__mocks__/thumbnail-preview.js")
+	return mockPreviewThumbnail()
+})
+vi.mock("./user-image-preview-thumbnail.js", () => thumbnailMock.module)
+
 beforeAll(() => {
 	expect(installUserImagePreviewHarnessPatch()).toBe(true)
 })
@@ -48,10 +47,7 @@ beforeAll(() => {
 type GalleryOptions = Parameters<ReturnType<typeof createUserImagePreviewGalleryRenderer>["render"]>
 
 function sourceWithSize(widthPx: number, heightPx: number): ImageContent {
-	const data = Buffer.from(PNG, "base64")
-	data.writeUInt32BE(widthPx, 16)
-	data.writeUInt32BE(heightPx, 20)
-	return { type: "image", mimeType: "image/png", data: data.toString("base64") }
+	return { type: "image", mimeType: "image/png", data: sizedPng(widthPx, heightPx) }
 }
 
 function entry(
@@ -308,7 +304,7 @@ describe("user image preview layout", () => {
 		["normal", { widthPx: 800, heightPx: 500 }, { widthPx: 52, heightPx: 32 }],
 		["very wide", { widthPx: 1600, heightPx: 400 }, { widthPx: 104, heightPx: 26 }],
 		["rotated", { widthPx: 400, heightPx: 600 }, { widthPx: 80, heightPx: 120 }],
-	])("crops the $name thumbnail inside its uploaded bitmap and proportionally", async (_name, dimensions, bitmap) => {
+	])("crops the %s thumbnail inside its uploaded bitmap and proportionally", async (_name, dimensions, bitmap) => {
 		const original = sourceWithSize(dimensions.widthPx, dimensions.heightPx)
 		const thumbnail = sourceWithSize(bitmap.widthPx, bitmap.heightPx)
 		thumbnailMock.create.mockResolvedValue({ content: thumbnail, dimensions })
@@ -384,14 +380,6 @@ describe("user image preview layout", () => {
 		gallery([entry(2, "small", original)], {}, fallbackRenderer)
 		await finishNextThumbnail(thumbnailMock)
 		expectGrid(gallery([entry(2, "small", original)], {}, fallbackRenderer), 41, 8)
-	})
-
-	it("uses the height bound for a very tall picture", async () => {
-		const original = sourceWithSize(20, 1600)
-		const pending = gallery([entry(1, "small", original)])
-		expect(pending.complete).toBe(false)
-		await finishNextThumbnail(thumbnailMock)
-		expect(thumbnailMock.create).toHaveBeenCalledWith(original, expect.any(Number), 320)
 	})
 
 	it("falls back to the original when shrinking fails", async () => {

@@ -5,7 +5,7 @@ import {
 	compositeTuiLine,
 	getCapabilities,
 	Image,
-	ScrollView,
+	type ScrollView,
 	setCapabilities,
 	stripTerminalSequences,
 	type TerminalCapabilities,
@@ -22,6 +22,7 @@ import {
 import { makeBackspaceKeybindings, makeEditor } from "../components/__mocks__/editor.js"
 import { liveTheme } from "../components/live-theme.js"
 import { createSideChatHost, frameBox, frameOf } from "./__mocks__/side-chat-host.js"
+import { sizedPng } from "./__mocks__/sized-png.js"
 import { finishNextThumbnail, resetPreviewThumbnailMock } from "./__mocks__/thumbnail-preview.js"
 import { createDraftImagePreviewOverlay, draftImagePreviewIdAtCursor } from "./draft-image-preview.js"
 import type { FrameBox, LayoutRect } from "./side-chat/harness.js"
@@ -68,13 +69,6 @@ function editorWithMarkers(text: string) {
 	const { editor } = makeEditor(makeBackspaceKeybindings())
 	editor.setText(text)
 	return editor
-}
-
-function sizedPng(widthPx: number, heightPx: number): string {
-	const data = Buffer.from(PNG, "base64")
-	data.writeUInt32BE(widthPx, 16)
-	data.writeUInt32BE(heightPx, 20)
-	return data.toString("base64")
 }
 
 describe("draft image preview cursor selection", () => {
