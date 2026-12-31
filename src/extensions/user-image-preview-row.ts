@@ -7,7 +7,7 @@ import {
 	Image,
 	type ImageDimensions,
 } from "@earendil-works/pi-tui"
-import { getImageLineExtent } from "@earendil-works/pi-tui/dist/terminal-image.js"
+import { getImageLineExtent, registerKittyImageMetadata } from "@earendil-works/pi-tui/dist/terminal-image.js"
 import { themeBgRgb } from "../utils/theme-rgb.js"
 import { calculateUserImagePreviewSize } from "./user-image-preview-size.js"
 import { createPreviewThumbnail, type PreviewThumbnail, queuePreviewThumbnail } from "./user-image-preview-thumbnail.js"
@@ -166,7 +166,7 @@ function renderEntry(
 		}
 	const cell = getCellDimensions()
 	const size = calculateUserImagePreviewSize(dimensions, cell, maxInnerColumns, maxImageRows)
-	const sizeKey = `${size.columns}:${size.rows}`
+	const sizeKey = `${entry.visibility}:${size.columns}:${size.rows}`
 	const cached = existing ?? {
 		source,
 		dimensions,
@@ -202,6 +202,13 @@ function renderEntry(
 		if (!body.some((line) => line.includes(KITTY_IMAGE_PREFIX) || line.includes(ITERM2_IMAGE_PREFIX))) {
 			cached.images.delete(sizeKey)
 			return undefined
+		}
+		if (prepared?.content && !cached.images.has(sizeKey)) {
+			const bitmap = getImageDimensions(prepared.content.data, prepared.content.mimeType)
+			const imageId = image.getImageId()
+			if (bitmap && imageId !== undefined) {
+				registerKittyImageMetadata({ imageId, columns: size.columns, rows: size.rows, ...bitmap })
+			}
 		}
 		cached.images.set(sizeKey, image)
 	}

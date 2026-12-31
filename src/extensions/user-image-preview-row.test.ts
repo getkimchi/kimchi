@@ -23,11 +23,12 @@ import {
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { loadThemeFromPath } from "../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js"
 import { themeBgRgb } from "../utils/theme-rgb.js"
+import { finishNextThumbnail, resetPreviewThumbnailMock } from "./__mocks__/thumbnail-preview.js"
 
-const thumbnailMock = vi.hoisted(() => ({
-	jobs: [] as Array<() => void | Promise<void>>,
-	create: vi.fn(),
-}))
+const thumbnailMock = await vi.hoisted(async () => {
+	const { mockPreviewThumbnail } = await import("./__mocks__/thumbnail-preview.js")
+	return mockPreviewThumbnail()
+})
 vi.mock("./user-image-preview-thumbnail.js", () => ({
 	createPreviewThumbnail: thumbnailMock.create,
 	queuePreviewThumbnail: (job: () => void | Promise<void>) => thumbnailMock.jobs.push(job),
@@ -65,8 +66,7 @@ function entry(
 }
 
 beforeEach(() => {
-	thumbnailMock.jobs.length = 0
-	thumbnailMock.create.mockReset()
+	resetPreviewThumbnailMock(thumbnailMock)
 	thumbnailMock.create.mockImplementation((source: ImageContent) =>
 		Promise.resolve({
 			content: sourceWithSize(52, 32),
@@ -74,12 +74,6 @@ beforeEach(() => {
 		}),
 	)
 })
-
-async function finishNextThumbnail(): Promise<void> {
-	const job = thumbnailMock.jobs.shift()
-	if (!job) throw new Error("thumbnail job missing")
-	await job()
-}
 
 function entries(count: number, visibility: UserImagePreviewVisibility): UserImagePreviewEntry[] {
 	return Array.from({ length: count }, (_, index) => entry(index + 1, visibility))
@@ -311,6 +305,45 @@ describe("user image preview layout", () => {
 		const expanded = gallery([entry(1, "expanded", original)], { onImageReady }, renderer)
 		expect(expanded.lines.join("\n")).toContain(original.data)
 		expect(expanded.lines.join("\n")).not.toContain(thumbnail.data)
+	})
+
+	it.each([
+		["normal", { widthPx: 800, heightPx: 500 }, { widthPx: 52, heightPx: 32 }],
+		["very wide", { widthPx: 1600, heightPx: 400 }, { widthPx: 104, heightPx: 26 }],
+		["rotated", { widthPx: 400, heightPx: 600 }, { widthPx: 80, heightPx: 120 }],
+	])("crops the $name thumbnail inside its uploaded bitmap and proportionally", async (_name, dimensions, bitmap) => {
+		const original = sourceWithSize(dimensions.widthPx, dimensions.heightPx)
+		const thumbnail = sourceWithSize(bitmap.widthPx, bitmap.heightPx)
+		thumbnailMock.create.mockResolvedValue({ content: thumbnail, dimensions })
+		const renderer = createUserImagePreviewGalleryRenderer()
+		gallery([entry(1, "small", original)], {}, renderer)
+		await finishNextThumbnail()
+		const rendered = gallery([entry(1, "small", original)], {}, renderer)
+		const image = rendered.lines.find((line) => line.includes("\x1b_G"))
+		if (!image) throw new Error("prepared image line missing")
+		const imageRows = calculateUserImagePreviewSize(dimensions, getCellDimensions(), 41, 8).rows
+
+		for (const hiddenRows of [2, imageRows - 3]) {
+			const cropped = cropKittyImageLine(image, hiddenRows, 3)
+			const y = Number(/(?:^|,)y=(\d+)(?:,|$)/.exec(cropped)?.[1] ?? 0)
+			const h = Number(/(?:^|,)h=(\d+)(?:,|$)/.exec(cropped)?.[1])
+			const expectedY = Math.floor((bitmap.heightPx * hiddenRows) / imageRows)
+			const expectedHeight = Math.ceil((bitmap.heightPx * (hiddenRows + 3)) / imageRows) - expectedY
+			expect({ y, h }).toEqual({ y: expectedY, h: expectedHeight })
+			expect(y + h).toBeLessThanOrEqual(bitmap.heightPx)
+		}
+	})
+
+	it("keeps enlarged-original cropping at its original pixel dimensions", () => {
+		const dimensions = { widthPx: 800, heightPx: 500 }
+		const original = sourceWithSize(dimensions.widthPx, dimensions.heightPx)
+		const rendered = gallery([entry(1, "expanded", original)])
+		const image = rendered.lines.find((line) => line.includes("\x1b_G"))
+		if (!image) throw new Error("expanded original image line missing")
+		const cropped = cropKittyImageLine(image, 2, 3)
+
+		expect(cropped).toContain("y=33")
+		expect(cropped).toContain("h=51")
 	})
 
 	it("uses EXIF-rotated proportions for small, enlarged, and fallback previews with one job", async () => {

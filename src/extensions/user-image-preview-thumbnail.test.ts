@@ -76,5 +76,6 @@ describe("preview thumbnail queue", () => {
 		finishNewest?.()
 		await vi.advanceTimersByTimeAsync(8)
 		expect(order).toEqual(["newest:start", "newest:end", "middle", "oldest"])
+		await vi.runAllTimersAsync()
 	})
 })

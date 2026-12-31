@@ -22,12 +22,16 @@ import {
 import { makeBackspaceKeybindings, makeEditor } from "../components/__mocks__/editor.js"
 import { liveTheme } from "../components/live-theme.js"
 import { createSideChatHost, frameBox, frameOf } from "./__mocks__/side-chat-host.js"
+import { finishNextThumbnail, resetPreviewThumbnailMock } from "./__mocks__/thumbnail-preview.js"
 import { createDraftImagePreviewOverlay, draftImagePreviewIdAtCursor } from "./draft-image-preview.js"
 import type { FrameBox, LayoutRect } from "./side-chat/harness.js"
 import { installUserImagePreviewHarnessPatch } from "./user-image-preview-harness.js"
 import { userImagePreviewFrameColor } from "./user-image-preview-row.js"
 
-const thumbnailMock = vi.hoisted(() => ({ jobs: [] as Array<() => void | Promise<void>>, create: vi.fn() }))
+const thumbnailMock = await vi.hoisted(async () => {
+	const { mockPreviewThumbnail } = await import("./__mocks__/thumbnail-preview.js")
+	return mockPreviewThumbnail()
+})
 vi.mock("./user-image-preview-thumbnail.js", () => ({
 	createPreviewThumbnail: thumbnailMock.create,
 	queuePreviewThumbnail: (job: () => void | Promise<void>) => thumbnailMock.jobs.push(job),
@@ -43,8 +47,7 @@ beforeAll(() => {
 })
 
 beforeEach(() => {
-	thumbnailMock.jobs.length = 0
-	thumbnailMock.create.mockReset()
+	resetPreviewThumbnailMock(thumbnailMock)
 	thumbnailMock.create.mockResolvedValue({
 		content: { type: "image", data: PNG, mimeType: "image/png" },
 		dimensions: { widthPx: 800, heightPx: 500 },
@@ -75,12 +78,6 @@ function sizedPng(widthPx: number, heightPx: number): string {
 	data.writeUInt32BE(widthPx, 16)
 	data.writeUInt32BE(heightPx, 20)
 	return data.toString("base64")
-}
-
-async function finishNextThumbnail(): Promise<void> {
-	const job = thumbnailMock.jobs.shift()
-	if (!job) throw new Error("thumbnail job missing")
-	await job()
 }
 
 describe("draft image preview cursor selection", () => {

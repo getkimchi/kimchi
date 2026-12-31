@@ -37,6 +37,7 @@ import { createContext } from "./__mocks__/context.js"
 import { createExtensionApi } from "./__mocks__/extension-api.js"
 import { createReadImageComponent } from "./__mocks__/read-image-tool.js"
 import { createSideChatHost } from "./__mocks__/side-chat-host.js"
+import { finishNextThumbnail, resetPreviewThumbnailMock } from "./__mocks__/thumbnail-preview.js"
 import { createToolRenderContext } from "./__mocks__/tool-render-context.js"
 import clipboardImageExtension, { __resetClipboardImageForTest } from "./clipboard-image.js"
 import { FERMENT_V2_TOOL_NAMES } from "./ferment-v2/constants.js"
@@ -101,7 +102,10 @@ vi.mock("./side-chat/harness.js", async (importOriginal) => {
 	}
 })
 
-const thumbnailMock = vi.hoisted(() => ({ jobs: [] as Array<() => void | Promise<void>>, create: vi.fn() }))
+const thumbnailMock = await vi.hoisted(async () => {
+	const { mockPreviewThumbnail } = await import("./__mocks__/thumbnail-preview.js")
+	return mockPreviewThumbnail()
+})
 vi.mock("./user-image-preview-thumbnail.js", () => ({
 	createPreviewThumbnail: thumbnailMock.create,
 	queuePreviewThumbnail: (job: () => void | Promise<void>) => thumbnailMock.jobs.push(job),
@@ -273,8 +277,7 @@ describe("user image previews", () => {
 	let context: ReturnType<typeof createContext>
 
 	beforeEach(async () => {
-		thumbnailMock.jobs.length = 0
-		thumbnailMock.create.mockReset()
+		resetPreviewThumbnailMock(thumbnailMock)
 		thumbnailMock.create.mockImplementation((source: { mimeType: string }) =>
 			Promise.resolve(
 				source.mimeType === "image/png"
@@ -328,12 +331,6 @@ describe("user image previews", () => {
 		__resetUserImagePreviewSettingsForTest()
 		vi.unstubAllEnvs()
 	})
-
-	async function finishNextThumbnail(): Promise<void> {
-		const job = thumbnailMock.jobs.shift()
-		if (!job) throw new Error("thumbnail job missing")
-		await job()
-	}
 
 	function clickAt(component: UserMessageComponent | ToolExecutionComponent, x: number, y: number, width = 80) {
 		const height = component.render(width).length
