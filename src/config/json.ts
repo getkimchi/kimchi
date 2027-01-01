@@ -164,19 +164,6 @@ export function writeJson(path: string, data: unknown): void {
 	jsonReadCache.delete(resolve(path))
 }
 
-export async function writeJsonAsync(path: string, data: unknown): Promise<void> {
-	return new Promise((resolve, reject) => {
-		try {
-			// Delegates to writeJson, so it inherits writeJson's cache
-			// invalidation — no separate write-through needed here.
-			writeJson(path, data)
-			resolve()
-		} catch (err) {
-			reject(err)
-		}
-	})
-}
-
 /**
  * Crash-safe replacement: syncs a private temporary file, lets the caller confirm
  * it still owns the write, then renames it over `path`.
