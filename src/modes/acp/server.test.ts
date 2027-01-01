@@ -15093,6 +15093,66 @@ describe("setSessionConfigOption", () => {
 			releasePrompt()
 			await promptP
 		})
+
+		it("rejects a second concurrent prompt arriving during the pre-turn await window without hanging the first", async () => {
+			const fake = new FakeAgentSession("test-session-concurrent-prompt")
+			let promptCalls = 0
+			let releaseFirst!: () => void
+			const firstReleased = new Promise<void>((resolve) => {
+				releaseFirst = resolve
+			})
+			fake.promptImpl = async () => {
+				promptCalls++
+				fake.emit({ type: "agent_start" })
+				await firstReleased
+				fake.emit({ type: "agent_end", messages: [], willRetry: false })
+			}
+			const agent = new KimchiAcpAgent(makeConn(), {
+				extensionFactories: [],
+				agentDir: "/tmp/fake-agent-dir",
+				sessionFactory: async () => asSession(fake),
+			})
+			await agent.newSession({ cwd: "/tmp", mcpServers: [] })
+
+			// Fire two prompts back-to-back before the first finishes `await tryParseSkillCommand`.
+			const firstP = agent.prompt({
+				sessionId: "test-session-concurrent-prompt",
+				prompt: [{ type: "text", text: "first" }],
+			})
+			const secondP = agent.prompt({
+				sessionId: "test-session-concurrent-prompt",
+				prompt: [{ type: "text", text: "second" }],
+			})
+
+			await expect(secondP).rejects.toThrow(/a prompt is already in progress for this session/)
+
+			// Model switch during the same pre-turn/in-flight window is also rejected.
+			await expect(
+				agent.setSessionConfigOption({
+					sessionId: "test-session-concurrent-prompt",
+					configId: "model",
+					value: "provider-b/model-b",
+				}),
+			).rejects.toThrow(/a prompt is already in progress for this session/)
+
+			releaseFirst()
+			const firstRes = await firstP
+			expect(firstRes.stopReason).toBe("end_turn")
+			expect(promptCalls).toBe(1)
+
+			// Once the first prompt finishes, a subsequent prompt succeeds cleanly.
+			fake.promptImpl = async () => {
+				promptCalls++
+				fake.emit({ type: "agent_start" })
+				fake.emit({ type: "agent_end", messages: [], willRetry: false })
+			}
+			const thirdRes = await agent.prompt({
+				sessionId: "test-session-concurrent-prompt",
+				prompt: [{ type: "text", text: "third" }],
+			})
+			expect(thirdRes.stopReason).toBe("end_turn")
+			expect(promptCalls).toBe(2)
+		})
 	})
 
 	it("emits config_option_update when permission mode changes", async () => {
