@@ -27,8 +27,6 @@ import { contentWords, selectDiverseFacts } from "./diversity.js"
 import { factClassesEnabled, staleAwareDigestEnabled } from "./flags.js"
 import { type MemoryMetadata, memoryEvidencePrefix } from "./metadata.js"
 
-export { contentWords } from "./diversity.js"
-
 export interface MemorySearchHit {
 	/** Stable fact ID carried into recall evidence without changing memory text. */
 	id?: string
