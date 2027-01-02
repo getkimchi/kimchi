@@ -9,7 +9,6 @@ import {
 	readdirSync,
 	readFileSync,
 	renameSync,
-	rmSync,
 	statSync,
 	unlinkSync,
 	writeFileSync,
@@ -17,7 +16,6 @@ import {
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { SELF_CHECK_FLAG } from "../commands/version.js"
-import { backupDir } from "./paths.js"
 
 /** Generous: a first run of a freshly signed binary can be slow on macOS. */
 const BINARY_CHECK_TIMEOUT_MS = 60_000
@@ -104,14 +102,6 @@ export async function macosCodesignReSign(newPath: string): Promise<void> {
 	}
 }
 
-function removeObsoleteBackups(): void {
-	try {
-		rmSync(backupDir(), { recursive: true, force: true })
-	} catch {
-		// Best-effort one-time cleanup must not fail a successful update.
-	}
-}
-
 /**
  * Replace `currentPath` with `newPath` atomically. Strategy depends on OS:
  *
@@ -193,13 +183,11 @@ export function atomicInstall(newPath: string, currentPath: string): { backupPat
 				// non-fatal — the extract cleanup in applyUpdate will
 				// handle the containing directory.
 			}
-			removeObsoleteBackups()
 			return {}
 		}
 		throw err
 	}
 
-	removeObsoleteBackups()
 	return {}
 }
 

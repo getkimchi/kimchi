@@ -25,7 +25,6 @@ import { backupDir } from "./paths.js"
 const { mocks } = vi.hoisted(() => ({
 	mocks: {
 		renameSync: null as ((oldPath: string, newPath: string) => void) | null,
-		rmSync: null as ((path: string) => void) | null,
 	},
 }))
 
@@ -38,12 +37,6 @@ vi.mock("node:fs", async (importOriginal) => {
 				return mocks.renameSync(oldPath, newPath)
 			}
 			return actual.renameSync(oldPath, newPath)
-		},
-		rmSync: (path: string, options: { recursive?: boolean; force?: boolean }) => {
-			if (mocks.rmSync) {
-				return mocks.rmSync(path)
-			}
-			return actual.rmSync(path, options)
 		},
 	}
 })
@@ -104,14 +97,12 @@ describe("atomicInstall", () => {
 		prevXdg = process.env.XDG_CACHE_HOME
 		process.env.XDG_CACHE_HOME = tmp
 		mocks.renameSync = null
-		mocks.rmSync = null
 	})
 
 	afterEach(() => {
 		if (prevXdg === undefined) process.env.XDG_CACHE_HOME = undefined
 		else process.env.XDG_CACHE_HOME = prevXdg
 		mocks.renameSync = null
-		mocks.rmSync = null
 		rmSync(tmp, { recursive: true, force: true })
 		if (prevPlatform) {
 			Object.defineProperty(process, "platform", prevPlatform)
@@ -137,12 +128,6 @@ describe("atomicInstall", () => {
 		return { currentPath, newPath }
 	}
 
-	function createObsoleteBackups(): void {
-		mkdirSync(backupDir(), { recursive: true })
-		writeFileSync(join(backupDir(), "kimchi.100"), "old-binary")
-		writeFileSync(join(backupDir(), "kimchi.200"), "older-binary")
-	}
-
 	it("same-fs rename: replaces current binary on POSIX", () => {
 		setPlatform("linux")
 		const { currentPath, newPath } = createBinaryPair()
@@ -163,31 +148,6 @@ describe("atomicInstall", () => {
 		expect(existsSync(backupDir())).toBe(false)
 	})
 
-	it("removes the existing backups dir after a POSIX install", () => {
-		setPlatform("linux")
-		const { currentPath, newPath } = createBinaryPair()
-		createObsoleteBackups()
-
-		atomicInstall(newPath, currentPath)
-
-		expect(readFileSync(currentPath, "utf-8")).toBe("new-binary")
-		expect(existsSync(backupDir())).toBe(false)
-	})
-
-	it("succeeds when removing the existing backups dir fails", () => {
-		setPlatform("linux")
-		const { currentPath, newPath } = createBinaryPair()
-		createObsoleteBackups()
-		mocks.rmSync = (path: string) => {
-			if (path === backupDir()) throw new Error("EACCES: permission denied")
-		}
-
-		expect(() => atomicInstall(newPath, currentPath)).not.toThrow()
-
-		expect(readFileSync(currentPath, "utf-8")).toBe("new-binary")
-		expect(existsSync(backupDir())).toBe(true)
-	})
-
 	it("rotates the current executable to .old without creating a backups dir on Windows", () => {
 		setPlatform("win32")
 		const { currentPath, newPath } = createBinaryPair()
@@ -203,7 +163,6 @@ describe("atomicInstall", () => {
 	it("EXDEV fallback: copies and renames when rename crosses filesystems", async () => {
 		setPlatform("linux")
 		const { currentPath, newPath } = createBinaryPair()
-		createObsoleteBackups()
 		chmodSync(newPath, 0o755)
 
 		const { renameSync: realRename } = await vi.importActual<typeof import("node:fs")>("node:fs")
@@ -221,7 +180,6 @@ describe("atomicInstall", () => {
 
 		expect(readFileSync(currentPath, "utf-8")).toBe("new-binary")
 		expect(result).toEqual({})
-		expect(existsSync(backupDir())).toBe(false)
 
 		// The temp copy → rename fallback must preserve the executable bit.
 		expect(statSync(currentPath).mode & 0o111).toBeGreaterThan(0)

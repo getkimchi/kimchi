@@ -31,7 +31,8 @@ export function lastInstalledPath(): string {
 	return join(cacheDir(), APP_DIR, "last-installed.json")
 }
 
-/** Obsolete backups dir: ~/.cache/kimchi/backups/. Removed after a successful POSIX install. */
+/** Pre-1.67 backups dir: ~/.cache/kimchi/backups/. No longer written; removed
+ *  at the start of every update attempt (applyUpdate), success or failure. */
 export function backupDir(): string {
 	return join(cacheDir(), APP_DIR, "backups")
 }

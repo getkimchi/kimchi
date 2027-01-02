@@ -84,6 +84,13 @@ file `~/.cache/kimchi/update-result.json` and retried plainly on the next
 30-minute tick — no backoff, and a later success simply replaces the failed
 state.
 
+Updaters before 1.67 also copied the current binary to
+`~/.cache/kimchi/backups/` on every install attempt and only removed it after
+a success — an update failing on every launch collected one binary copy per
+attempt, eventually filling the disk. No backups are written anymore; the
+dir is removed at the start of every update attempt, success or failure, so
+even a persistently failing updater cleans up what the old one left behind.
+
 The updater lock carries the holder's pid, timestamp, and a random ownership
 nonce. The holder heartbeats its timestamp every 5 minutes, so a long
 install (or a user thinking at the `kimchi update` prompt) can't age past
