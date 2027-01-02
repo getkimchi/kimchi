@@ -19,11 +19,32 @@ export interface AllowedPermissionModes {
  * optional: an absent field means no restriction applies (all modes allowed,
  * user's choice on reporting, resources keep their client-side defaults).
  */
+export const PROMPT_STORAGE_SOURCES = ["ORGANIZATION", "TEAM", "USER", "API_KEY"] as const
+export type PromptStorageSource = (typeof PROMPT_STORAGE_SOURCES)[number]
+
+/** Effective storage is supplied by the server; login type must not be used to infer scope. */
+export interface PromptStoragePolicy {
+	enabled: boolean
+	source: PromptStorageSource
+}
+
+/** Parse and validate the output-only resolved toggle and provenance pair. */
+export function parsePromptStoragePolicy(enabled: unknown, source: unknown): PromptStoragePolicy | undefined {
+	if (typeof enabled !== "boolean" || typeof source !== "string") return undefined
+	const normalized = source.startsWith("PROMPT_STORAGE_SOURCE_")
+		? source.slice("PROMPT_STORAGE_SOURCE_".length)
+		: source
+	if (!(PROMPT_STORAGE_SOURCES as readonly string[]).includes(normalized)) return undefined
+	return { enabled, source: normalized as PromptStorageSource }
+}
+
 export interface OrgPolicy {
 	/** The permission modes users may run. */
 	allowedPermissionModes?: AllowedPermissionModes
 	/** Usage reporting (telemetry) control. */
 	usageReporting?: "USER_CHOICE" | "FORCE_ON" | "FORCE_OFF"
+	/** Effective prompt-text storage and the scope at which the server resolved it. */
+	promptStorage?: PromptStoragePolicy
 	/**
 	 * Per-resource control (resource id → policy) from the platform's
 	 * kimchiResources map. FORCE_ON/FORCE_OFF lock the resource; ON/OFF are
@@ -178,6 +199,12 @@ export function parseOrgPolicy(settings: unknown): OrgPolicy | undefined {
 	)
 	if (reporting) policy.usageReporting = reporting
 
+	const promptStorage = parsePromptStoragePolicy(
+		source.promptStorageEnabled ?? source.prompt_storage_enabled,
+		source.promptStorageSource ?? source.prompt_storage_source,
+	)
+	if (promptStorage) policy.promptStorage = promptStorage
+
 	const resources = parseResourcePolicies(source.kimchiResources ?? source.kimchi_resources)
 	if (resources) policy.resources = resources
 
@@ -190,7 +217,13 @@ export function parseOrgPolicy(settings: unknown): OrgPolicy | undefined {
 		if (Object.keys(entries).length > 0) policy.redaction = entries
 	}
 
-	if (!policy.allowedPermissionModes && policy.usageReporting === undefined && !policy.resources && !policy.redaction)
+	if (
+		!policy.allowedPermissionModes &&
+		policy.usageReporting === undefined &&
+		!policy.promptStorage &&
+		!policy.resources &&
+		!policy.redaction
+	)
 		return undefined
 	return policy
 }

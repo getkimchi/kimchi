@@ -29,6 +29,16 @@ const gatewayState = vi.hoisted(() => ({
 
 const authPathState = vi.hoisted(() => ({ value: "/does/not/exist/auth.json" }))
 
+const orgPolicyState = vi.hoisted(() => ({
+	status: { kind: "no-credential" } as
+		| { kind: "no-credential" }
+		| { kind: "unavailable"; reason: string }
+		| { kind: "fresh" | "cached"; orgId: string; fetchedAt: number },
+	policy: undefined as
+		| { promptStorage?: { enabled: boolean; source: "ORGANIZATION" | "TEAM" | "USER" | "API_KEY" } }
+		| undefined,
+}))
+
 vi.mock("../../config.js", () => ({
 	// loadConfig merges the env override, like the real implementation does.
 	loadConfig: () => ({ apiKey: configState.envKey ?? configState.savedKey }),
@@ -42,6 +52,10 @@ vi.mock("../login/flow.js", () => ({ getKimchiAuthPath: () => authPathState.valu
 vi.mock("../../api/me.js", () => ({ getMe: vi.fn() }))
 vi.mock("../../api/organizations.js", () => ({ getOrganization: vi.fn(), verifyApiKey: vi.fn() }))
 vi.mock("../../utils.js", () => ({ getVersion: () => "9.9.9-test" }))
+vi.mock("../../org-policy.js", () => ({
+	getOrgPolicy: () => orgPolicyState.policy,
+	getOrgPolicyStatus: () => orgPolicyState.status,
+}))
 // Credentials: config key wins, otherwise the injected SSO (oauth) state.
 vi.mock("../../auth/gateway-credentials.js", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("../../auth/gateway-credentials.js")>()
@@ -57,6 +71,8 @@ vi.mock("../../auth/gateway-credentials.js", async (importOriginal) => {
 beforeEach(() => {
 	gatewayState.oauth = undefined
 	authPathState.value = "/does/not/exist/auth.json"
+	orgPolicyState.status = { kind: "no-credential" }
+	orgPolicyState.policy = undefined
 })
 
 function model(id: string): Model<string> {
@@ -96,6 +112,7 @@ describe("buildStatusRows", () => {
 			"Version:        1.2.3",
 			"Login method:   Kimchi account",
 			"Email:          you@example.com",
+			"Prompt storage: unavailable",
 			"",
 			"Session name:   my-session",
 			"Session ID:     b3611b12-9c93-4b2a-92d8-29c866db68b8",
@@ -105,11 +122,45 @@ describe("buildStatusRows", () => {
 		])
 	})
 
+	it.each([
+		["ORGANIZATION", "organization default", true],
+		["TEAM", "team", true],
+		["USER", "user", false],
+		["API_KEY", "API key", false],
+	] as const)("renders server-resolved prompt storage for $0", (source, label, enabled) => {
+		orgPolicyState.status = { kind: "fresh", orgId: "org-1", fetchedAt: 1 }
+		orgPolicyState.policy = { promptStorage: { source, enabled } }
+		const rows = gatherStatusRows(createContext({ sessionManager: { getSessionName: () => "my-session" } }))
+		expect(rows).toContain(`Prompt storage: ${enabled ? "enabled" : "disabled"} · ${label}`)
+	})
+
+	it("renders unavailable without policy or during an unresolved lookup", () => {
+		const context = createContext({ sessionManager: { getSessionName: () => "my-session" } })
+		expect(gatherStatusRows(context)).toContain("Prompt storage: unavailable")
+		orgPolicyState.status = { kind: "unavailable", reason: "network" }
+		expect(gatherStatusRows(context)).toContain("Prompt storage: unavailable")
+	})
+
+	it("qualifies cached prompt storage as unconfirmed and clears it after logout", () => {
+		orgPolicyState.status = { kind: "cached", orgId: "org-1", fetchedAt: 1 }
+		orgPolicyState.policy = { promptStorage: { enabled: false, source: "USER" } }
+		const context = createContext({ sessionManager: { getSessionName: () => "my-session" } })
+		expect(gatherStatusRows(context)).toContain(
+			"Prompt storage: disabled · user · cached, last confirmed 1970-01-01T00:00:00.001Z; current state unavailable",
+		)
+
+		// initOrgPolicy clears its in-memory holder and publishes no-credential on logout.
+		orgPolicyState.policy = undefined
+		orgPolicyState.status = { kind: "no-credential" }
+		expect(gatherStatusRows(context)).toContain("Prompt storage: unavailable")
+	})
+
 	it("omits the Email row when no email is available", () => {
 		const rows = buildStatusRows(baseDeps({ email: undefined }))
 		expect(rows.some((r) => r.startsWith("Email:"))).toBe(false)
 		expect(rows[1]).toBe("Login method:   Kimchi account")
-		expect(rows[2]).toBe("")
+		expect(rows[2]).toBe("Prompt storage: unavailable")
+		expect(rows[3]).toBe("")
 	})
 
 	it("renders the Organization row between login method and email when present", () => {
@@ -409,6 +460,7 @@ describe("status command handler", () => {
 		expect(rows).toEqual([
 			"Version:        9.9.9-test",
 			"Login method:   Not logged in",
+			"Prompt storage: unavailable",
 			"",
 			"Session name:   (unnamed — use /name to add a name)",
 			"Session ID:     test-session",

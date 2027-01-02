@@ -161,6 +161,8 @@ export interface FakeOrgPolicy {
 	usageReporting?: "USER_CHOICE" | "FORCE_ON" | "FORCE_OFF"
 	/** Resource directives keyed by the harness resource ID. */
 	resources?: Record<string, "ON" | "OFF" | "FORCE_ON" | "FORCE_OFF">
+	/** Fully resolved prompt storage and its server-reported provenance. */
+	promptStorage?: { enabled: boolean; source: "ORGANIZATION" | "TEAM" | "USER" | "API_KEY" }
 }
 
 export const DEFAULT_MODEL: Required<FakeModel> = {
@@ -343,6 +345,7 @@ export async function startFakeOpenAiServer(options: StartFakeOpenAiServerOption
 			if (options.policy !== undefined && req.method === "GET" && req.url?.includes("/settings:resolve")) {
 				const modes = options.policy.modes
 				const usageReporting = options.policy.usageReporting
+				const promptStorage = options.policy.promptStorage
 				writeJson(res, 200, {
 					settings: {
 						// protojson omits false bools; `default` is a proto reserved-ish
@@ -358,6 +361,12 @@ export async function startFakeOpenAiServer(options: StartFakeOpenAiServerOption
 								}
 							: {}),
 						...(usageReporting ? { kimchiUsageReporting: `KIMCHI_USAGE_REPORTING_${usageReporting}` } : {}),
+						...(promptStorage
+							? {
+									promptStorageEnabled: promptStorage.enabled,
+									promptStorageSource: `PROMPT_STORAGE_SOURCE_${promptStorage.source}`,
+								}
+							: {}),
 						...(options.policy.resources
 							? {
 									kimchiResources: Object.fromEntries(

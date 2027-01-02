@@ -71,6 +71,42 @@ describe("initOrgPolicy", () => {
 		expect(JSON.stringify(cached)).not.toContain("key-1")
 	})
 
+	it("preserves explicit false prompt storage through the cache", async () => {
+		const cachePath = cachePathFor({})
+		const policy: OrgPolicy = { promptStorage: { enabled: false, source: "API_KEY" } }
+		resolveWithPolicy("org-1", policy)
+		await initOrgPolicy({ token: "key-1", source: "api-key" }, { endpoint, cachePath })
+		expect(getOrgPolicy()).toEqual(policy)
+		expect(readCacheFile(cachePath).policy).toEqual(policy)
+
+		resetOrgPolicyForTests()
+		mockedFetchOrgPolicy.mockResolvedValue({ kind: "unavailable", stage: "resolve", reason: "network", orgId: "org-1" })
+		await initOrgPolicy({ token: "key-1", source: "api-key" }, { endpoint, cachePath })
+		expect(getOrgPolicy()).toEqual(policy)
+	})
+
+	it("drops invalid cached prompt storage and keeps a valid policy sibling", async () => {
+		const cachePath = cachePathFor({})
+		const { createHash } = await import("node:crypto")
+		const keyFingerprint = createHash("sha256").update("key-1").digest("hex")
+		writeFileSync(
+			cachePath,
+			JSON.stringify({
+				...cacheScope,
+				keyFingerprint,
+				orgId: "org-1",
+				fetchedAt: 1,
+				policy: {
+					promptStorage: { enabled: false, source: "UNKNOWN" },
+					usageReporting: "FORCE_OFF",
+				},
+			}),
+		)
+		mockedFetchOrgPolicy.mockResolvedValue({ kind: "unavailable", stage: "resolve", reason: "network", orgId: "org-1" })
+		await initOrgPolicy({ token: "key-1", source: "api-key" }, { endpoint, cachePath })
+		expect(getOrgPolicy()).toEqual({ usageReporting: "FORCE_OFF" })
+	})
+
 	it("stores an absent policy and overwrites a stale cached one", async () => {
 		const cachePath = cachePathFor({})
 		writeFileSync(

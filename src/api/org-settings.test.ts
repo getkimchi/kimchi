@@ -155,6 +155,38 @@ describe("parseOrgPolicy", () => {
 			resources: { "tools.web_search": "OFF" },
 		})
 	})
+	it.each([
+		["ORGANIZATION", true],
+		["TEAM", true],
+		["USER", false],
+		["API_KEY", false],
+	] as const)("parses prompt storage resolved at $0 scope", (source, enabled) => {
+		expect(
+			parseOrgPolicy({ promptStorageEnabled: enabled, promptStorageSource: `PROMPT_STORAGE_SOURCE_${source}` }),
+		).toEqual({
+			promptStorage: { enabled, source },
+		})
+	})
+
+	it("accepts snake_case prompt-storage fields and preserves an explicit false", () => {
+		expect(
+			parseOrgPolicy({
+				prompt_storage_enabled: false,
+				prompt_storage_source: "PROMPT_STORAGE_SOURCE_TEAM",
+			}),
+		).toEqual({ promptStorage: { enabled: false, source: "TEAM" } })
+	})
+
+	it("treats incomplete or unknown prompt-storage provenance as unavailable", () => {
+		for (const settings of [
+			{ promptStorageEnabled: true },
+			{ promptStorageSource: "PROMPT_STORAGE_SOURCE_TEAM" },
+			{ promptStorageEnabled: false, promptStorageSource: "PROMPT_STORAGE_SOURCE_UNKNOWN" },
+			{ promptStorageEnabled: "false", promptStorageSource: "PROMPT_STORAGE_SOURCE_TEAM" },
+		]) {
+			expect(parseOrgPolicy(settings)).toBeUndefined()
+		}
+	})
 })
 
 describe("fetchOrgPolicy", () => {
