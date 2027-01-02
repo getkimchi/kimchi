@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 from harbor.models.agent.context import AgentContext
 
-from kimchi_agent.agent import Kimchi
+from kimchi_agent.agent import KIMCHI_BENCHMARK_ROUTER_ASSIGNMENT_ENV, Kimchi
 from kimchi_agent.pi_kimchi import PiKimchi
 from kimchi_agent.pi_workflow import PiWorkflowAgent
 from kimchi_agent.workflow_agent import WorkflowAgent
@@ -64,14 +64,14 @@ def kimchi_test_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("RUN_ID", raising=False)
 
 
-def _construct(agent_cls: type, logs_dir: Path, **kwargs):
+def _construct(agent_cls: type, logs_dir: Path, *, model_name: str = "kimchi-dev/kimi-k2.6", **kwargs):
     # WorkflowAgent's two required kwargs; every other kimchi-family agent
     # needs nothing extra to satisfy this contract — capabilities are added
     # to the base, never to individual agents.
     extra: dict[str, str] = {}
     if issubclass(agent_cls, WorkflowAgent):
         extra = {"extension": "dir:/unused/kimchi-workflows", "workflow": "tb-solver"}
-    return agent_cls(logs_dir=logs_dir, model_name="kimchi-dev/kimi-k2.6", **extra, **kwargs)
+    return agent_cls(logs_dir=logs_dir, model_name=model_name, **extra, **kwargs)
 
 
 def _assistant_session_line(
@@ -147,6 +147,21 @@ async def test_env_dict_carries_the_same_keys_as_stock_kimchi(agent_cls: type, t
         await candidate.run("hello", object(), AgentContext())
 
     assert set(candidate.agent_envs[0].keys()) == set(stock.agent_envs[0].keys())
+
+
+@pytest.mark.parametrize("agent_cls", KIMCHI_FAMILY_AGENTS, ids=KIMCHI_FAMILY_AGENT_IDS)
+@pytest.mark.parametrize(
+    ("model_name", "expected_opt_in"),
+    [("kimchi-dev/auto", "1"), ("kimchi-dev/auto-beta", "1"), ("kimchi-dev/kimi-k3", None)],
+)
+async def test_router_bypass_client_opt_in_is_auto_only(
+    agent_cls: type, tmp_path: Path, model_name: str, expected_opt_in: str | None
+) -> None:
+    agent = _construct(agent_cls, tmp_path, model_name=model_name)
+    with pytest.raises(asyncio.CancelledError):
+        await agent.run("hello", object(), AgentContext())
+
+    assert agent.agent_envs[0].get(KIMCHI_BENCHMARK_ROUTER_ASSIGNMENT_ENV) == expected_opt_in
 
 
 @pytest.mark.parametrize("agent_cls", KIMCHI_FAMILY_AGENTS, ids=KIMCHI_FAMILY_AGENT_IDS)

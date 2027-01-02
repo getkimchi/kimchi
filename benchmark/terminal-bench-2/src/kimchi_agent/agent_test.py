@@ -14,6 +14,7 @@ from kimchi_agent.agent import (
     BINARY_PATH,
     CONTAINER_AGENT_PGID_FILE,
     CONTAINER_HARNESS_SKILLS_DIR,
+    KIMCHI_BENCHMARK_ROUTER_ASSIGNMENT_TYPE,
     KIMCHI_EXIT_OUTPUT_TAIL_LINES,
     KIMCHI_INFRA_BREAKER_THRESHOLD_ENV,
     Kimchi,
@@ -514,6 +515,170 @@ def test_populate_context_bills_evaluator_child_session(tmp_path: Path) -> None:
     assert context.n_output_tokens == 4
     assert context.n_cache_tokens == 2
     assert context.cost_usd == 1.3
+
+
+def _auto_assistant_entry(*, served_model: str = "kimi-k3", input_tokens: int = 10) -> str:
+    return json.dumps(
+        {
+            "type": "message",
+            "message": {
+                "role": "assistant",
+                "provider": "kimchi-dev",
+                "model": "auto",
+                "responseModel": served_model,
+                "usage": {"input": input_tokens, "output": 3},
+            },
+        }
+    )
+
+
+def _router_audit_entry(*, source: str | None = "router", applied: bool = True, version: int = 1) -> str:
+    return json.dumps(
+        {
+            "type": "custom",
+            "customType": KIMCHI_BENCHMARK_ROUTER_ASSIGNMENT_TYPE,
+            "data": {"version": version, "requestedModel": "auto", "source": source, "bypassApplied": applied},
+        }
+    )
+
+
+def test_auto_router_bypass_metadata_requires_complete_router_acknowledgements(tmp_path: Path) -> None:
+    logs_dir = tmp_path / "jobs" / "run-1" / "task__trial" / "agent"
+    nested_sessions = logs_dir / "sessions" / "workflow"
+    nested_sessions.mkdir(parents=True)
+    (logs_dir / "sessions" / "main.jsonl").write_text(
+        f"{_router_audit_entry()}\n{_auto_assistant_entry(served_model='glm-5.3')}\n"
+    )
+    (nested_sessions / "step.jsonl").write_text(
+        f"{_router_audit_entry()}\n{_auto_assistant_entry(input_tokens=8)}\n"
+    )
+
+    agent = Kimchi(logs_dir=logs_dir, model_name="kimchi-dev/auto")
+    context = AgentContext()
+    agent.populate_context_post_run(context)
+
+    assert context.metadata == {
+        "bypass_verified": True,
+        "random_assignment_count": 0,
+        "invalid_reason": None,
+        "model_assignments": [
+            {"requested_model": "auto", "served_model": "glm-5.3"},
+            {"requested_model": "auto", "served_model": "kimi-k3"},
+        ],
+        "router_assignment_audits": [
+            {"version": 1, "requestedModel": "auto", "source": "router", "bypassApplied": True},
+            {"version": 1, "requestedModel": "auto", "source": "router", "bypassApplied": True},
+        ],
+    }
+    assert context.n_input_tokens == 18
+    assert context.n_output_tokens == 6
+
+
+@pytest.mark.parametrize(
+    ("audits", "random_count", "reason"),
+    [
+        ([_router_audit_entry(source="random")], 1, "random assignment"),
+        ([_router_audit_entry(source="unknown")], 0, "unknown assignment source"),
+        ([_router_audit_entry(applied=False)], 0, "did not acknowledge the bypass"),
+        ([_router_audit_entry(), _router_audit_entry(source=None)], 0, "unknown assignment source"),
+        ([_auto_assistant_entry()], 0, "no router assignment acknowledgements"),
+    ],
+)
+def test_auto_router_bypass_marks_contaminated_or_incomplete_trials_invalid(
+    tmp_path: Path, audits: list[str], random_count: int, reason: str
+) -> None:
+    logs_dir = tmp_path / "jobs" / "run-1" / "task__trial" / "agent"
+    sessions_dir = logs_dir / "sessions"
+    sessions_dir.mkdir(parents=True)
+    (sessions_dir / "main.jsonl").write_text("\n".join(audits) + "\n" + _auto_assistant_entry())
+
+    agent = Kimchi(logs_dir=logs_dir, model_name="kimchi-dev/auto-beta")
+    context = AgentContext()
+    agent.populate_context_post_run(context)
+
+    assert context.metadata["bypass_verified"] is False
+    assert context.metadata["random_assignment_count"] == random_count
+    assert reason in context.metadata["invalid_reason"]
+
+
+def test_auto_router_bypass_requires_an_acknowledgement_for_every_auto_response(tmp_path: Path) -> None:
+    sessions_dir = tmp_path / "logs" / "sessions"
+    sessions_dir.mkdir(parents=True)
+    (sessions_dir / "main.jsonl").write_text(
+        "\n".join(
+            [
+                _auto_assistant_entry(served_model="glm-5.3"),
+                _auto_assistant_entry(served_model="kimi-k3"),
+                _router_audit_entry(),
+            ]
+        )
+    )
+
+    context = AgentContext()
+    Kimchi(logs_dir=tmp_path / "logs", model_name="kimchi-dev/auto").populate_context_post_run(context)
+
+    assert context.metadata["bypass_verified"] is False
+    assert context.metadata["random_assignment_count"] == 0
+    assert (
+        "fewer router assignment acknowledgements than Auto assistant responses"
+        in context.metadata["invalid_reason"]
+    )
+
+
+def test_auto_router_bypass_rejects_unsupported_audit_schema_version(tmp_path: Path) -> None:
+    sessions_dir = tmp_path / "logs" / "sessions"
+    sessions_dir.mkdir(parents=True)
+    (sessions_dir / "main.jsonl").write_text(
+        _auto_assistant_entry() + "\n" + _router_audit_entry(version=2) + "\n"
+    )
+
+    context = AgentContext()
+    Kimchi(logs_dir=tmp_path / "logs", model_name="kimchi-dev/auto").populate_context_post_run(context)
+
+    assert context.metadata["bypass_verified"] is False
+    assert context.metadata["router_assignment_audits"][0]["version"] == 2
+    assert "could not be read completely" in context.metadata["invalid_reason"]
+
+
+def test_auto_router_bypass_random_source_has_only_random_invalidation_reason(tmp_path: Path) -> None:
+    logs_dir = tmp_path / "jobs" / "run-1" / "task__trial" / "agent"
+    sessions_dir = logs_dir / "sessions"
+    sessions_dir.mkdir(parents=True)
+    (sessions_dir / "main.jsonl").write_text(_router_audit_entry(source="random") + "\n")
+
+    context = AgentContext()
+    Kimchi(logs_dir=logs_dir, model_name="kimchi-dev/auto").populate_context_post_run(context)
+
+    assert context.metadata["random_assignment_count"] == 1
+    assert context.metadata["invalid_reason"] == "1 provider response(s) reported random assignment"
+
+
+def test_auto_router_bypass_fails_closed_without_sessions_or_valid_entries(tmp_path: Path) -> None:
+    agent = Kimchi(logs_dir=tmp_path / "missing", model_name="kimchi-dev/auto")
+    missing_context = AgentContext()
+    agent.populate_context_post_run(missing_context)
+    assert missing_context.metadata["bypass_verified"] is False
+    assert "no Kimchi session directory" in missing_context.metadata["invalid_reason"]
+
+    sessions_dir = tmp_path / "logs" / "sessions"
+    sessions_dir.mkdir(parents=True)
+    (sessions_dir / "main.jsonl").write_text("not-json\n" + _router_audit_entry() + "\n")
+    malformed_context = AgentContext()
+    Kimchi(logs_dir=tmp_path / "logs", model_name="kimchi-dev/auto").populate_context_post_run(malformed_context)
+    assert malformed_context.metadata["bypass_verified"] is False
+    assert "could not be read completely" in malformed_context.metadata["invalid_reason"]
+
+
+def test_concrete_model_population_adds_no_router_bypass_metadata(tmp_path: Path) -> None:
+    logs_dir = tmp_path / "jobs" / "run-1" / "task__trial" / "agent"
+    sessions_dir = logs_dir / "sessions"
+    sessions_dir.mkdir(parents=True)
+    (sessions_dir / "main.jsonl").write_text(_router_audit_entry(source="random") + "\n")
+
+    context = AgentContext()
+    Kimchi(logs_dir=logs_dir, model_name="kimchi-dev/kimi-k3").populate_context_post_run(context)
+
+    assert not context.metadata
 
 
 def test_populate_context_skips_unreadable_session_files(tmp_path: Path) -> None:
