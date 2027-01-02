@@ -31,6 +31,10 @@ on:
         description: "Put ripgrep and fd on PATH"
         type: boolean
         default: false
+      shells:
+        description: "Install zsh for the shell-completion tests"
+        type: boolean
+        default: false
       bubblewrap:
         description: "Install bubblewrap for the strong Linux review-command boundary"
         type: boolean
@@ -77,6 +81,7 @@ jobs:
         with:
           bun: "true"
           search-tools: ${{ inputs.search-tools }}
+          shells: ${{ inputs.shells }}
           playwright: ${{ inputs.playwright }}
 
       - name: Download build

@@ -1,5 +1,5 @@
 name: Setup
-description: Enable corepack, set up Node.js 22, install dependencies, and optionally install Bun, Go, ripgrep/fd and Playwright
+description: Enable corepack, set up Node.js 22, install dependencies, and optionally install Bun, Go, ripgrep/fd, extra shells and Playwright
 
 inputs:
   bun:
@@ -12,6 +12,10 @@ inputs:
     default: "false"
   search-tools:
     description: "Put pinned ripgrep and fd binaries on PATH (Linux only)"
+    required: false
+    default: "false"
+  shells:
+    description: "Install zsh for the shell-completion tests (Linux only)"
     required: false
     default: "false"
   playwright:
@@ -53,6 +57,24 @@ runs:
       with:
         go-version-file: tools/proxy-helper/go.mod
         cache-dependency-path: tools/proxy-helper/go.sum
+
+    # The shell-completion tests drive the generated zsh script in a real zsh.
+    # GitHub's ubuntu runners ship bash but not zsh, so those tests would
+    # silently skip there — install zsh so the script is exercised by CI
+    # rather than only on developer machines.
+    #
+    # fish is deliberately NOT installed here. The completion tests skip
+    # gracefully without it, and installing it re-enables an unrelated
+    # pre-existing test (src/config/shell-profile.test.ts guards on fish
+    # being present) that fails on Ubuntu's fish 3.7. That failure belongs to
+    # the shell-profile migration code, not to this command.
+    - name: Install extra shells
+      if: inputs.shells == 'true'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install --yes --no-install-recommends zsh
+        zsh --version
 
     - name: Enable corepack
       shell: bash

@@ -71,6 +71,7 @@ jobs:
       name: unit
       shards: "[1, 2, 3, 4]"
       search-tools: true
+      shells: true
       playwright: true
       command: pnpm run test --shard="$SHARD_INDEX/$SHARD_TOTAL"
 
