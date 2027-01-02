@@ -30,8 +30,9 @@ overrides:
   image-size: ^2.0.3
   ip-address: ^10.7.4
   mem0ai>zod: ^4.6.6
-  # GHSA-g3hv-75wg-m249 (ReDoS). Pi pins the vulnerable 10.x line.
-  "@earendil-works/pi-coding-agent>minimatch": ^11.0.1
+  # GHSA-g3hv-75wg-m249 (ReDoS) and GHSA-cf2h-pxjq-68xw (quadratic compile time).
+  # Keep both Pi and glob on the first release patched for both advisories.
+  minimatch: 11.0.7
   # GHSA-3g3m-2fjr-6pw4 (glob) and GHSA-g3hv-75wg-m249 (its minimatch).
   # glob 10 with minimatch 11 breaks wildcard matching; glob 14 declares 11.
   "@microsoft/tui-test>glob": ^14.0.2
