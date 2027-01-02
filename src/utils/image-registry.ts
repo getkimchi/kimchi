@@ -97,14 +97,6 @@ export function setImageCacheDir(sessionId: string, dir: string | null): void {
 }
 
 /**
- * Get a session's active cache directory. Returns null before
- * setImageCacheDir has been called for that session.
- */
-export function getImageCacheDir(sessionId: string): string | null {
-	return scopes.get(sessionId)?.cacheDir ?? null
-}
-
-/**
  * Write an image to disk and register it under the given ID for the owning
  * session. Returns the registry entry. Idempotent: registering the same ID
  * twice overwrites the previous entry but does NOT re-write the file if
