@@ -236,31 +236,6 @@ export function collectSubAgentTabData(
 	return tabs
 }
 
-/** A sub-agent tab with the base64-encoded iframe payload. */
-export interface SubAgentTab {
-	/** Unique tab id (the sub-agent record id). */
-	id: string
-	/** Display label, e.g. "Reviewer". */
-	label: string
-	/** Tab subtitle, e.g. "completed (109s)". */
-	subtitle: string
-	/** Base64-encoded session-data JSON for the iframe. */
-	sessionDataB64: string
-}
-
-/**
- * Collect sub-agent tabs with base64-encoded session data, ready for iframe
- * embedding. Thin encoding wrapper over `collectSubAgentTabData`.
- */
-export function collectSubAgentTabs(entries: Record<string, unknown>[]): SubAgentTab[] {
-	return collectSubAgentTabData(entries).map((tab) => ({
-		id: tab.id,
-		label: tab.label,
-		subtitle: tab.subtitle,
-		sessionDataB64: Buffer.from(JSON.stringify(tab.sessionData), "utf-8").toString("base64"),
-	}))
-}
-
 /**
  * Enrich `subagents:record` custom entries with full transcripts.
  *
