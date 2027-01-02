@@ -5,6 +5,7 @@ import { waitForWorkspaceReady } from "../../../sandbox/cloud/readiness.js"
 import { RemoteAuthError, type WorkspaceCredentials } from "../../../sandbox/cloud/types.js"
 import { getGitRemoteHost } from "../../../sandbox/git-credentials.js"
 import { WorkerClient } from "../../../sandbox/worker/client.js"
+import { sanitizeTerminalDisplayText } from "../../../utils/terminal-text.js"
 import { getSideChatHost, missingHarnessMembers } from "../../side-chat/harness.js"
 import { SANDBOX_USER } from "../provisioning/constants.js"
 import { provisionGitCredential } from "../provisioning/git-provision.js"
@@ -25,7 +26,7 @@ export interface RunTerminalInternals {
 export interface RunTerminalOptions extends RunTerminalInternals {
 	/** Lets another command keep its own name on the progress overlay. */
 	progressTitle?: string
-	/** The workspace name for the connecting and closing lines; the caller knows it, /terminal only has the ID. */
+	/** The caller-supplied workspace name, preferred over the resolved name for connecting and closing lines. */
 	workspaceName?: string
 	/** Called just before ssh takes the terminal. */
 	onConnecting?: () => void
@@ -33,6 +34,13 @@ export interface RunTerminalOptions extends RunTerminalInternals {
 
 const USAGE_HINT = "Usage: /terminal <workspace>"
 const INTERACTIVE_ONLY = "/terminal needs the interactive terminal."
+
+function cleanWorkspaceLabel(name: string | undefined): string {
+	return sanitizeTerminalDisplayText(name ?? "")
+		.replace(/\p{Cf}/gu, "")
+		.replace(/\s+/g, " ")
+		.trim()
+}
 
 export async function runTerminal(
 	rawArgs: string,
@@ -140,7 +148,8 @@ export async function runTerminal(
 		...buildSshProxyEnv({ credentials: ctx.credentials }),
 	}
 
-	const label = options.workspaceName ?? workspaceId.slice(0, 8)
+	const label =
+		cleanWorkspaceLabel(options.workspaceName) || cleanWorkspaceLabel(workspace.name) || workspaceId.slice(0, 8)
 	info(ctx, `Connecting to ${label}…`)
 	options.onConnecting?.()
 	let code = 0

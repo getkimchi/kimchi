@@ -206,6 +206,54 @@ describe("runTerminal", () => {
 		expect(ui.notify).toHaveBeenCalledWith("Connecting to 33333333…", "info")
 	})
 
+	it("uses the resolved workspace name for both the connecting and closing lines", async () => {
+		listWorkspacesMock.mockResolvedValue([{ id: WORKSPACE_ID, name: "QA Fix 1" }])
+		const { ctx, ui } = makeCtx()
+
+		await runTerminal(WORKSPACE_ID, ctx, { _runChildWithTTYHandoff: vi.fn().mockResolvedValue(0) })
+
+		expect(ui.notify).toHaveBeenCalledWith("Connecting to QA Fix 1…", "info")
+		expect(ui.notify).toHaveBeenCalledWith("Left QA Fix 1.", "info")
+		expect(ui.notify).not.toHaveBeenCalledWith("Connecting to 11111111…", "info")
+		expect(ui.notify).not.toHaveBeenCalledWith("Left 11111111.", "info")
+	})
+
+	it.each([
+		"resolved",
+		"caller",
+	])("cleans terminal sequences and format characters from the %s workspace name", async (source) => {
+		const unsafeName = "  \x1b[31mQA\u202e Fix\x1b[0m  "
+		listWorkspacesMock.mockResolvedValue([{ id: WORKSPACE_ID, name: source === "resolved" ? unsafeName : "Ignored" }])
+		const { ctx, ui } = makeCtx()
+
+		await runTerminal(WORKSPACE_ID, ctx, {
+			_runChildWithTTYHandoff: vi.fn().mockResolvedValue(0),
+			workspaceName: source === "caller" ? unsafeName : undefined,
+		})
+
+		expect(ui.notify).toHaveBeenCalledWith("Connecting to QA Fix…", "info")
+		expect(ui.notify).toHaveBeenCalledWith("Left QA Fix.", "info")
+		expect(ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("\x1b"), "info")
+		expect(ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("\u202e"), "info")
+	})
+
+	it.each([
+		"resolved",
+		"caller",
+	])("uses the short ID when the %s workspace name cleans to whitespace", async (source) => {
+		const blankName = " \x1b[31m\u202e\n\x1b[0m "
+		listWorkspacesMock.mockResolvedValue([{ id: WORKSPACE_ID, name: source === "resolved" ? blankName : undefined }])
+		const { ctx, ui } = makeCtx()
+
+		await runTerminal(WORKSPACE_ID, ctx, {
+			_runChildWithTTYHandoff: vi.fn().mockResolvedValue(0),
+			workspaceName: source === "caller" ? blankName : undefined,
+		})
+
+		expect(ui.notify).toHaveBeenCalledWith("Connecting to 11111111…", "info")
+		expect(ui.notify).toHaveBeenCalledWith("Left 11111111.", "info")
+	})
+
 	it("names the workspace by the name the caller passes in the connecting line", async () => {
 		const { ctx, ui } = makeCtx()
 		await runTerminal("33333333-3333-4333-8333-333333333333", ctx, {

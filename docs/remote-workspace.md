@@ -103,6 +103,8 @@ aliases of unnamed workspaces as before.
 | `/` | Search (see below) |
 | `Esc` / `Ctrl+C` / `q` / `x` | Close details, then the panel |
 
+Opening a raw shell with `Enter` uses the same connecting and closing lines as `/terminal`: after a normal `exit` or Ctrl-D, local Kimchi prints `Left <workspace-name>.`.
+
 `→` on a hibernated or starting workspace opens its session level with only the
 `Resume and load sessions` (or `Load sessions when ready`) and `+ Start new session` rows
 (see [Hibernated and starting workspaces](#hibernated-and-starting-workspaces)). `→` itself

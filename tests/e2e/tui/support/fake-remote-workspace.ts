@@ -10,6 +10,8 @@ export interface FakeWorkspace {
 	description: string
 	status: "ACTIVE" | "INITIALIZING" | "SUSPENDED" | "ARCHIVED"
 	createTime?: string
+	/** Hide this workspace from list responses while keeping direct GET/auth available (stale or paginated listing). */
+	omitFromList?: boolean
 }
 
 export type ProbeAuthenticationStep = "verify" | "get" | "exchange"
@@ -203,7 +205,9 @@ export async function startFakeRemoteWorkspace(options: FakeRemoteWorkspaceOptio
 			if (method === "GET" && path === `${orgPath}/workspaces`) {
 				// Same as the real API: `statuses` filters, no `statuses` lists every status.
 				const statuses = url.searchParams.getAll("statuses")
-				const listed = statuses.length > 0 ? workspaces.filter((w) => statuses.includes(w.status)) : workspaces
+				const listed = workspaces.filter(
+					(w) => !w.omitFromList && (statuses.length === 0 || statuses.includes(w.status)),
+				)
 				workspaceListServed = true
 				return reply(200, { items: listed.map(item) })
 			}
