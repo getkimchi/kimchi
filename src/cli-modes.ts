@@ -25,7 +25,3 @@ export function getCliModeArg(argv: readonly string[]): string | undefined {
 
 /** True when argv contains `--print` or `-p`. */
 export const hasPrintFlag = (argv: readonly string[]): boolean => argv.includes("--print") || argv.includes("-p")
-
-/** True when argv contains `--export` or `--export=<file>`. */
-export const hasExportFlag = (argv: readonly string[]): boolean =>
-	argv.includes("--export") || argv.some((a) => a.startsWith("--export="))
